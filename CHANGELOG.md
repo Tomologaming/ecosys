@@ -10,6 +10,8 @@ and the project currently uses an Unreleased section until the first version is 
 ### Added
 - Introduced this changelog. Future changes should be recorded here under the
   appropriate category.
+- Added an iOS Share Extension that accepts shared text and images from other apps,
+  stores them in the shared Ecosys app-group inbox, and displays the pending items in the app.
 
 ### Security
 - Authenticated, encrypted sessions are not implemented yet. Bluetooth traffic

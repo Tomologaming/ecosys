@@ -9,7 +9,9 @@ share plain-text clipboard content. All three clients keep a history of the devi
 Windows and Android share the clipboard only with devices the user confirmed, sharing is off by
 default and ends with the connection. The encrypted session is designed
 (see [protocol/security.md](protocol/security.md)) but not implemented yet, so clipboard traffic
-is unencrypted and today's build is a development preview.
+is unencrypted and today's build is a development preview. The iOS app includes a Share Extension
+for importing text and images into a local inbox; it does not transmit those items until secure
+sessions are implemented.
 
 | Part | Path | State |
 |------|------|-------|
