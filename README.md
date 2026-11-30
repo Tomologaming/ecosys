@@ -58,3 +58,8 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 
 Current release action:
 [![Safe Windows Release](https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml/badge.svg?branch=main)](https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml)
+
+
+### iOS Share Extension
+
+The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until authenticated encryption and pairing are implemented.
