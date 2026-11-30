@@ -1,5 +1,6 @@
 import UIKit
 import UniformTypeIdentifiers
+import CoreBluetooth
 
 private struct ImportedShare {
     var text: String?
@@ -18,11 +19,20 @@ final class ShareViewController: UIViewController {
     private let sendButton = UIButton(type: .system)
     private let panicButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
+    private let scanButton = UIButton(type: .system)
+    private let bluetoothStatusLabel = UILabel()
+    private let devicesStack = UIStackView()
+    private let scrollView = UIScrollView()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let gradient = CAGradientLayer()
     private var imported = ImportedShare()
     private var isCancelled = false
     private var temporaryFiles: [URL] = []
+    private var central: CBCentralManager!
+    private var discoveredDevices: [UUID: (name: String, peripheral: CBPeripheral)] = [:]
+    private var selectedDeviceID: UUID?
+    private var scanGeneration = 0
+    private let ecosysServiceUUID = CBUUID(string: "6E6F4D4F-0002-4D4F-4D4F-45434F595300")
 
     private let accent = UIColor(red: 0.30, green: 0.78, blue: 0.98, alpha: 1)
     private let muted = UIColor(red: 0.69, green: 0.77, blue: 0.86, alpha: 1)
@@ -30,6 +40,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         buildInterface()
+        central = CBCentralManager(delegate: self, queue: .main)
         importSelectedContent()
     }
 
@@ -121,6 +132,36 @@ final class ShareViewController: UIViewController {
 
         spinner.color = accent
         spinner.startAnimating()
+
+        let devicesTitle = UILabel()
+        devicesTitle.text = "GERÄTE IN DER NÄHE"
+        devicesTitle.font = .systemFont(ofSize: 10, weight: .bold)
+        devicesTitle.textColor = accent
+        devicesTitle.attributedText = NSAttributedString(string: "GERÄTE IN DER NÄHE", attributes: [.kern: 1.5])
+        bluetoothStatusLabel.text = "Bluetooth wird initialisiert …"
+        bluetoothStatusLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        bluetoothStatusLabel.textColor = muted
+        bluetoothStatusLabel.numberOfLines = 0
+        devicesStack.axis = .vertical
+        devicesStack.spacing = 8
+        styleButton(scanButton, title: "Erneut suchen", symbol: "arrow.clockwise")
+        scanButton.addTarget(self, action: #selector(scanAgain), for: .touchUpInside)
+        let discoveryStack = UIStackView(arrangedSubviews: [devicesTitle, bluetoothStatusLabel, devicesStack, scanButton])
+        discoveryStack.axis = .vertical
+        discoveryStack.spacing = 10
+        discoveryStack.translatesAutoresizingMaskIntoConstraints = false
+        let discoveryCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+        discoveryCard.layer.cornerRadius = 18
+        discoveryCard.clipsToBounds = true
+        discoveryCard.contentView.addSubview(discoveryStack)
+        NSLayoutConstraint.activate([
+            discoveryStack.leadingAnchor.constraint(equalTo: discoveryCard.contentView.leadingAnchor, constant: 16),
+            discoveryStack.trailingAnchor.constraint(equalTo: discoveryCard.contentView.trailingAnchor, constant: -16),
+            discoveryStack.topAnchor.constraint(equalTo: discoveryCard.contentView.topAnchor, constant: 16),
+            discoveryStack.bottomAnchor.constraint(equalTo: discoveryCard.contentView.bottomAnchor, constant: -16),
+            scanButton.heightAnchor.constraint(equalToConstant: 42)
+        ])
+
         styleButton(sendButton, title: "Sicheres Senden", symbol: "arrow.up.right")
         sendButton.isEnabled = false
         sendButton.alpha = 0.48
@@ -141,7 +182,7 @@ final class ShareViewController: UIViewController {
         header.spacing = 5
 
         let stack = UIStackView(arrangedSubviews: [
-            header, statusLabel, spinner, contentCard, securityCard, sendButton, panicButton, closeButton
+            header, statusLabel, spinner, contentCard, discoveryCard, securityCard, sendButton, panicButton, closeButton
         ])
         stack.axis = .vertical
         stack.alignment = .fill
@@ -149,11 +190,21 @@ final class ShareViewController: UIViewController {
         stack.setCustomSpacing(26, after: header)
         stack.setCustomSpacing(8, after: statusLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.showsVerticalScrollIndicator = false
+        view.addSubview(scrollView)
+        scrollView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -22),
-            stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -12),
+            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -44),
             sendButton.heightAnchor.constraint(equalToConstant: 52),
             panicButton.heightAnchor.constraint(equalToConstant: 48)
         ])
@@ -177,6 +228,94 @@ final class ShareViewController: UIViewController {
         config.baseForegroundColor = destructive ? UIColor.systemRed : .white
         button.configuration = config
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+    }
+
+    @objc private func scanAgain() {
+        guard central.state == .poweredOn else {
+            bluetoothStatusLabel.text = bluetoothUnavailableMessage(for: central.state)
+            return
+        }
+        scanForEcosysDevices()
+    }
+
+    private func scanForEcosysDevices() {
+        guard central.state == .poweredOn else { return }
+        scanGeneration += 1
+        let generation = scanGeneration
+        discoveredDevices.removeAll()
+        selectedDeviceID = nil
+        renderDiscoveredDevices()
+        bluetoothStatusLabel.text = "Suche nach Ecosys-Geräten …"
+        scanButton.isEnabled = false
+        scanButton.alpha = 0.6
+        central.stopScan()
+        // Match BluetoothManager: scan without a service filter because some Windows
+        // BLE stacks omit the service UUID from the first advertisement.
+        central.scanForPeripherals(withServices: nil, options: [
+            CBCentralManagerScanOptionAllowDuplicatesKey: false
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.scanGeneration == generation else { return }
+            self.central.stopScan()
+            self.scanButton.isEnabled = true
+            self.scanButton.alpha = 1
+            self.bluetoothStatusLabel.text = self.discoveredDevices.isEmpty
+                ? "Keine Ecosys-Geräte gefunden. Prüfe Bluetooth auf dem anderen Gerät."
+                : "\(self.discoveredDevices.count) Ecosys-Gerät(e) gefunden · noch nicht authentifiziert"
+        }
+    }
+
+    private func bluetoothUnavailableMessage(for state: CBManagerState) -> String {
+        switch state {
+        case .poweredOff: return "Bluetooth ist ausgeschaltet."
+        case .unauthorized: return "Bluetooth-Berechtigung fehlt. Bitte in iOS-Einstellungen erlauben."
+        case .unsupported: return "Bluetooth LE wird nicht unterstützt."
+        case .resetting, .unknown: return "Bluetooth wird initialisiert …"
+        case .poweredOn: return "Bluetooth bereit."
+        @unknown default: return "Bluetooth-Status nicht verfügbar."
+        }
+    }
+
+    private func renderDiscoveredDevices() {
+        devicesStack.arrangedSubviews.forEach { view in
+            devicesStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let sorted = discoveredDevices.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+        guard !sorted.isEmpty else {
+            let empty = UILabel()
+            empty.text = "Noch keine Geräte gefunden"
+            empty.font = .systemFont(ofSize: 12)
+            empty.textColor = muted
+            devicesStack.addArrangedSubview(empty)
+            return
+        }
+        for item in sorted {
+            let id = item.peripheral.identifier
+            var config = UIButton.Configuration.filled()
+            config.cornerStyle = .large
+            config.image = UIImage(systemName: "laptopcomputer.and.iphone")
+            config.imagePadding = 10
+            config.title = item.name
+            config.subtitle = selectedDeviceID == id
+                ? "Ausgewählt · noch nicht authentifiziert"
+                : "Bluetooth LE · noch nicht authentifiziert"
+            config.baseBackgroundColor = selectedDeviceID == id
+                ? accent.withAlphaComponent(0.22)
+                : UIColor.white.withAlphaComponent(0.06)
+            config.baseForegroundColor = .white
+            config.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 12, bottom: 11, trailing: 12)
+            let button = UIButton(configuration: config)
+            button.contentHorizontalAlignment = .leading
+            button.addAction(UIAction { [weak self] _ in
+                self?.selectedDeviceID = id
+                self?.renderDiscoveredDevices()
+                self?.bluetoothStatusLabel.text = "\(item.name) ausgewählt. Eine sichere Sitzung ist noch nicht verfügbar."
+            }, for: .touchUpInside)
+            devicesStack.addArrangedSubview(button)
+        }
     }
 
     private func importSelectedContent() {
@@ -240,7 +379,7 @@ final class ShareViewController: UIViewController {
             let textSummary = self.imported.text.map { "Text · \($0.count) Zeichen" }
             let imageSummary = self.imported.imageCount > 0 ? "\(self.imported.imageCount) Bild(er) · \(ByteCountFormatter.string(fromByteCount: Int64(self.imported.totalBytes), countStyle: .file))" : nil
             self.contentLabel.text = [textSummary, imageSummary].compactMap { $0 }.joined(separator: "\n")
-            self.statusLabel.text = "Inhalt bereit. Wähle ein vertrauenswürdiges Gerät, sobald sichere Sitzungen verfügbar sind."
+            self.statusLabel.text = "Inhalt bereit. Wähle ein gefundenes Ecosys-Gerät aus."
             self.sendButton.isEnabled = false
             self.sendButton.alpha = 0.48
             UIView.transition(with: self.contentLabel, duration: 0.3, options: .transitionCrossDissolve) { }
@@ -269,6 +408,7 @@ final class ShareViewController: UIViewController {
 
     @objc private func panic() {
         isCancelled = true
+        central.stopScan()
         temporaryFiles.forEach { try? FileManager.default.removeItem(at: $0) }
         if let directory = imported.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
         imported.text = nil
@@ -276,5 +416,33 @@ final class ShareViewController: UIViewController {
         imported.totalBytes = 0
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         extensionContext?.cancelRequest(withError: NSError(domain: "EcosysShare", code: NSUserCancelledError))
+    }
+}
+
+extension ShareViewController: CBCentralManagerDelegate {
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        bluetoothStatusLabel.text = bluetoothUnavailableMessage(for: central.state)
+        if central.state == .poweredOn {
+            scanForEcosysDevices()
+        } else {
+            central.stopScan()
+            scanButton.isEnabled = false
+            scanButton.alpha = 0.5
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let hasEcosysService = advertisedServices.contains(ecosysServiceUUID)
+        let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let advertisedName = localName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = advertisedName?.isEmpty == false ? advertisedName! : (peripheral.name ?? "Ecosys device")
+        let hasEcosysName = advertisedName?.localizedCaseInsensitiveCompare("Ecosys") == .orderedSame
+        guard hasEcosysService || hasEcosysName else { return }
+        guard discoveredDevices[peripheral.identifier] == nil else { return }
+        discoveredDevices[peripheral.identifier] = (name, peripheral)
+        renderDiscoveredDevices()
+        bluetoothStatusLabel.text = "\(discoveredDevices.count) Ecosys-Gerät(e) gefunden"
     }
 }
