@@ -1,144 +1,108 @@
 # Ecosys Security and Pairing Protocol
 
-## Goals
+**Status:** Normative target design for Ecosys v1. The implementation is not complete.
+**Canonical architecture:** `VERSCHLÜSSLUNG.MD` and ADR-001.
 
-Ecosys connections MUST NOT treat Bluetooth connectivity as authorization. A peer becomes trusted only after an explicit pairing decision and successful cryptographic authentication.
+## Security goals
 
-The security design is transport-independent so the same session protocol can later run over Bluetooth, Wi-Fi/LAN, or USB.
+- Bluetooth discovery and transport connectivity never imply identity or authorization.
+- Application payloads are accepted only after an authenticated encrypted session exists.
+- The same session protocol works over GATT, L2CAP, RFCOMM, Wi-Fi/LAN and USB.
+- Unknown or incompatible peers fail closed. There is no plaintext fallback for sensitive data.
 
-## Cryptographic building blocks
+## Cryptographic protocol
 
-Ecosys v1 security uses platform-standard primitives:
+Ecosys v1 uses the audited Noise implementation `snow` with the exact pattern and suite:
 
-- Long-term device identity: ECDSA P-256 signing key pair.
-- Ephemeral session key agreement: ECDH P-256.
-- Key derivation: HKDF-SHA-256.
-- Payload encryption: AES-256-GCM.
-- Authentication: ECDSA P-256 signatures over the complete handshake transcript.
+`Noise_XX_25519_ChaChaPoly_BLAKE2s`
 
-Implementations MUST use audited platform/library implementations. Ecosys MUST NOT implement these primitives itself.
+Do not implement cryptographic primitives, Noise message processing, nonce management, or key derivation manually.
 
-## Device identity
+- Curve25519 ephemeral and static DH keys are provided by Noise.
+- ChaCha20-Poly1305 protects handshake payloads and transport messages.
+- BLAKE2s provides the Noise handshake hash and HKDF used by the specified SAS derivation.
+- A fresh Noise handshake is required for every connection.
+- The prologue is the UTF-8 bytes of `ecosys/1` followed by the canonical Ecosys service UUID bytes.
+- The responder's and initiator's HELLO payloads are encrypted inside Noise handshake messages.
+- Device names and other identifying metadata MUST NOT be included in BLE advertisements.
 
-Each installation creates a random long-term ECDSA P-256 key pair on first start.
+This replaces the earlier, incompatible ECDSA-P256/ECDH-P256/AES-GCM proposal in this document. Do not mix the two designs or introduce a second custom handshake.
 
-The public key is the stable cryptographic identity. The human-readable device ID is derived from it and is not itself a security credential.
+## Handshake and authentication
 
-Private identity keys MUST remain local to the device and MUST NOT be transmitted.
+Use Noise XX in the prescribed role order:
 
-The Android implementation SHOULD store the private key using Android Keystore-backed protection where the selected crypto provider supports the required ECDSA P-256 operation. Windows SHOULD use the Windows CNG key storage facilities where practical.
+1. Initiator sends Noise message 1 (`e`).
+2. Responder sends Noise message 2 (`e, ee, s, es`) with its encrypted HELLO payload.
+3. Initiator sends Noise message 3 (`s, se`) with its encrypted HELLO payload.
+4. Both sides complete the Noise handshake and obtain the remote static public key and handshake hash.
+5. Each side checks the remote static public key against its local trust store.
+6. A previously unknown key requires explicit user confirmation using the short authentication string below. A rejected or mismatched confirmation closes the connection and stores nothing.
+7. Only after the handshake and required trust decision are complete may the session enter `authenticated`.
 
-## Pairing flow
+A Bluetooth address, advertised service UUID, local name, device ID string, or successful GATT connection is never proof of identity.
 
-A transport connection starts in an untrusted state:
+## First-time pairing and trust
 
-1. The initiator sends `pairing.request` with its identity public key, device metadata, and an ephemeral ECDH P-256 public key.
-2. The responder presents the peer identity to the user.
-3. The responder sends `pairing.response` containing its identity public key, ephemeral public key, an explicit approval result, and a signature.
-4. The initiator verifies the responder signature and transcript.
-5. The initiator signs the transcript and sends the final authentication message.
-6. Both sides derive the same session key using ECDH P-256 + HKDF-SHA-256.
-7. Application messages are accepted only after the session reaches `authenticated`.
+For a new peer, derive the comparison code exactly as specified:
 
-A rejected pairing MUST terminate the session.
+- Input key material: Noise handshake hash.
+- KDF: HKDF-BLAKE2s.
+- Info: UTF-8 `ecosys/sas/1`.
+- Display: first four output bytes interpreted as an unsigned big-endian integer modulo 100,000,000, formatted as eight digits in two groups of four.
 
-## Trust store
+Both users must compare the codes and explicitly confirm. A mismatch, timeout, rejection, disconnect, or malformed handshake aborts pairing. Apply the specified 15-second per-step handshake timeout and maximum three pairing attempts per five minutes.
 
-A trusted peer record contains:
+Trust is pinned to the remote Noise static public key (32 bytes), never to a Bluetooth address or display name. A changed key for a known device is a hard warning and MUST NOT silently replace the stored key. Store local static private material only in the platform's protected secret store; never log or export it.
 
-- identity public key
-- derived device ID
-- user-visible device name
-- first-paired timestamp
-- last-seen timestamp
-- optional user-controlled label
+## Encrypted transport
 
-Trust is keyed by the public identity key, not by Bluetooth MAC address or device name. Bluetooth addresses and names can change and MUST NOT be used as persistent identity.
+After Noise completes, use its two directional transport cipher states for every application message. Let the audited Noise implementation manage AEAD nonces and message counters.
 
-## User verification
+- No application message is sent or accepted before authentication.
+- No custom AES-GCM wrapper, ad-hoc nonce format, or plaintext compatibility fallback is permitted.
+- Authentication-tag failure, replay/out-of-order state errors, malformed frames, size-limit violations, and protocol-version mismatch abort the session.
+- A fresh handshake creates fresh ephemeral keys and transport state. Closing a session discards its cipher states and ephemeral secrets.
+- Apply bounded message sizes and strict parser limits before allocating or processing payloads.
 
-The first pairing MUST require explicit user confirmation on both sides when the platform permits it.
+The transport adapter only moves opaque bytes. Framing and reassembly must not parse application payloads before the secure session layer authenticates and decrypts them.
 
-The UI SHOULD display a short authentication code derived from the handshake transcript. The code is a confirmation aid, not a password and not a replacement for cryptographic verification.
-
-If the displayed codes differ, the user MUST reject the pairing.
-
-## Session framing
-
-After authentication, each application message is encrypted as a binary frame:
-
-```text
-version | direction | counter | nonce | ciphertext | tag
-```
-
-- `version`: security framing version
-- `direction`: initiator-to-responder or responder-to-initiator
-- `counter`: monotonically increasing 64-bit sequence number
-- `nonce`: unique per frame
-- `ciphertext`: encrypted Ecosys envelope
-- `tag`: AEAD authentication tag
-
-Counters MUST be checked for replay and MUST NOT move backwards.
-
-Implementations MUST use a fresh nonce for every encrypted frame. A nonce MUST never be reused with the same session key.
-
-## Session lifecycle
+## Session states
 
 ```text
-transport.connected
-        |
-        v
-pairing.pending
-   |            |
-reject        approve
-   |            |
-closed     authenticating
-               |
-          authenticated
-               |
-             secure
-               |
-            closed
+disconnected
+    -> transport.connected (untrusted)
+    -> noise.handshaking
+    -> pairing.pending (unknown key only)
+    -> authenticated
+    -> secure
+    -> closed
 ```
 
-The session key is ephemeral. Closing the connection discards it.
+Only `secure` sessions may exchange application-level messages. A failed or rejected transition closes the session. There is no transition from a failed handshake to plaintext operation.
 
-## Rekeying and limits
+## Required implementation safeguards
 
-The first implementation should create one session key per connection. Before practical production limits are reached, the protocol SHOULD add explicit rekeying based on message count, byte count, or elapsed time.
+- Use the exact `snow` Noise suite; pin and audit dependencies.
+- Keep long-term static private keys in Keychain, Android Keystore, Windows CNG/DPAPI-backed storage, or the corresponding platform secret store.
+- Zeroize temporary secret material where supported by the selected library and platform.
+- Never log private keys, session keys, SAS derivation material, file contents, or sensitive metadata.
+- Enforce one active session per peer, handshake timeouts, rate limits, and bounded frame/message sizes.
+- Fuzz frame and message parsers; test handshake failure, MITM, replay, truncation, tampering, disconnects, and key changes.
+- Require a structured cryptographic review before production release.
 
-Implementations MUST enforce maximum handshake/message sizes and abort malformed frames instead of attempting to recover from ambiguous input.
+## Implementation status
 
-## Implementation status (v0)
+The authenticated Noise session is **not implemented** in the current clients. Existing Windows, Android, and iOS code still contains legacy unencrypted protocol traffic (including hello/ping and opt-in clipboard paths). A local confirmation list is not cryptographic authentication.
 
-The authenticated session described above is **not** implemented yet. Windows, Android and iOS
-currently exchange `hello`, `ping` and (Windows ↔ Android) clipboard messages over an
-unencrypted RFCOMM/BLE link.
+Until the Noise session is implemented and negotiated by both endpoints:
 
-Because that violates the rule that application data must not travel before authentication, the
-clients apply a temporary gate built on a local trust list:
-
-- The first `hello` from a peer adds it to a local history keyed by the identity ID in the
-  envelope, together with the reported name, the platform and the last-seen time.
-- Clipboard sharing is off by default and can only be enabled while a connection exists.
-- Enabling it requires the peer to be **confirmed** by the user on this device. That confirmation
-  is stored locally, can be revoked at any time, and revoking it stops sharing immediately.
-- Confirming is a local decision, not a cryptographic one: it records "I have seen this device ID
-  before". The client still warns that the link is unencrypted.
-- Windows, Android and iOS keep that list locally (Android `SharedPreferences`, Windows
-  `%APPDATA%\Ecosys\peers.json`, iOS `UserDefaults`) in the same document. iOS has no clipboard
-  sharing yet, so the gate protects nothing there; it still records the decision.
-
-Nothing is shared automatically after connecting, and a peer that was never confirmed cannot
-start clipboard traffic from the other side either: the receiving client drops `clipboard.set`
-while sharing is off.
-
-This gate is a stopgap, not a substitute for the handshake. Until the session described above
-ships, clipboard traffic MUST stay opt-in per connection and MUST NOT be extended to new data
-types (files, notifications, history).
+- Keep new user-content transfers disabled.
+- Do not send files, shared text/images, notifications, or other new payload types.
+- Do not describe a locally confirmed peer as cryptographically trusted.
+- Keep any legacy behavior clearly marked as unencrypted and unsuitable for sensitive data.
+- Never enable a send action merely because discovery or transport connection succeeded.
 
 ## Compatibility
 
-Security framing has its own version. A future incompatible security framing MUST increment that version even if the outer Ecosys protocol remains `ecosys/1`.
-
-A peer that does not support the required security version MUST fail closed and MUST NOT silently fall back to plaintext for sensitive messages.
+Security protocol versioning is independent of the outer `ecosys/1` envelope. A peer that does not support the required security version MUST fail closed. A future incompatible Noise suite or handshake change requires an explicit security-version/upgrade decision and test vectors.
