@@ -18,7 +18,6 @@ final class ShareViewController: UIViewController {
     private let detailLabel = UILabel()
     private let activity = UIActivityIndicatorView(style: .large)
     private let finishButton = UIButton(type: .system)
-    private let workQueue = DispatchQueue(label: "com.tomologaming.ecosys.share", attributes: .concurrent)
     private let lock = NSLock()
     private var sharedText: String?
     private var sharedFiles: [SharedFile] = []
@@ -97,7 +96,7 @@ final class ShareViewController: UIViewController {
                     else if let text = item as? NSString { value = text as String }
                     else if let data = item as? Data { value = String(data: data, encoding: .utf8) }
                     else { value = nil }
-                    if let value, !value.isEmpty {
+                    if let value, !value.isEmpty, value.utf8.count <= 1_048_576 {
                         self.lock.lock()
                         self.sharedText = [self.sharedText, value].compactMap { $0 }.joined(separator: "\n")
                         self.lock.unlock()
