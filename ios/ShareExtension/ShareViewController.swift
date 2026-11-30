@@ -17,6 +17,7 @@ final class ShareViewController: UIViewController {
     private let shieldView = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
     private let sendButton = UIButton(type: .system)
     private let panicButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .large)
     private let gradient = CAGradientLayer()
     private var imported = ImportedShare()
@@ -124,8 +125,12 @@ final class ShareViewController: UIViewController {
         sendButton.isEnabled = false
         sendButton.alpha = 0.48
         sendButton.addTarget(self, action: #selector(sendUnavailable), for: .touchUpInside)
-        styleButton(panicButton, title: "Panik · Abbrechen & löschen", symbol: "xmark.shield.fill", destructive: true)
+        styleButton(panicButton, title: "Panik · abbrechen & löschen", symbol: "xmark.shield.fill", destructive: true)
         panicButton.addTarget(self, action: #selector(panic), for: .touchUpInside)
+        closeButton.setTitle("Schließen", for: .normal)
+        closeButton.setTitleColor(muted, for: .normal)
+        closeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        closeButton.addTarget(self, action: #selector(closeShare), for: .touchUpInside)
 
         let brandRow = UIStackView(arrangedSubviews: [brand, titleLabel])
         brandRow.axis = .horizontal
@@ -136,7 +141,7 @@ final class ShareViewController: UIViewController {
         header.spacing = 5
 
         let stack = UIStackView(arrangedSubviews: [
-            header, statusLabel, spinner, contentCard, securityCard, sendButton, panicButton
+            header, statusLabel, spinner, contentCard, securityCard, sendButton, panicButton, closeButton
         ])
         stack.axis = .vertical
         stack.alignment = .fill
@@ -254,6 +259,12 @@ final class ShareViewController: UIViewController {
         let alert = UIAlertController(title: "Noch nicht verfügbar", message: "Ecosys aktiviert das Senden erst, wenn die Geräteverbindung authentifiziert und verschlüsselt ist.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+
+    @objc private func closeShare() {
+        isCancelled = true
+        if let directory = imported.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
+        extensionContext?.completeRequest(returningItems: nil)
     }
 
     @objc private func panic() {
