@@ -85,6 +85,10 @@ jobs:
           set -euo pipefail
           APP="build/DerivedData/Build/Products/Release-iphoneos/Ecosys.app"
           test -d "$APP"
+          test -d "$APP/PlugIns/EcosysShare.appex"
+          plutil -lint ios/ShareExtension/Info.plist
+          plutil -lint ios/ShareExtension/ShareExtension.entitlements
+          plutil -lint ios/Ecosys/Ecosys.entitlements
           # Sideloadly must apply the device-specific Apple signature itself.
           # Remove any stale signatures from nested code objects as well.
           find "$APP" -type d -name "_CodeSignature" -prune -exec rm -rf {} +
