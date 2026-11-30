@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothManager()
     @StateObject private var shareInbox = ShareInboxStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -32,6 +33,9 @@ struct ContentView: View {
         .preferredColorScheme(.light)
         .tint(blue)
         .onAppear { shareInbox.refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { shareInbox.refresh() }
+        }
     }
 
     private var background: some View {
