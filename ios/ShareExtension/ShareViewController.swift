@@ -61,7 +61,7 @@ final class ShareViewController: UIViewController {
         subtitleLabel.text = "PRIVAT. DIREKT. DEINS."
         subtitleLabel.font = .systemFont(ofSize: 10, weight: .bold)
         subtitleLabel.textColor = accent
-        subtitleLabel.letterSpacing = 2
+        subtitleLabel.attributedText = NSAttributedString(string: "PRIVAT. DIREKT. DEINS.", attributes: [.kern: 2])
 
         statusLabel.text = "Geteilten Inhalt wird vorbereitet …"
         statusLabel.font = .systemFont(ofSize: 14, weight: .medium)
