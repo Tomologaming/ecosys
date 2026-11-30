@@ -3,8 +3,6 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothManager()
-    @StateObject private var shareInbox = ShareInboxStore()
-    @Environment(\.scenePhase) private var scenePhase
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -19,7 +17,6 @@ struct ContentView: View {
                     hero
                     statusCard
                     deviceCard
-                    shareInboxSection
                     nearbySection
                     testSection
                     knownPeersSection
@@ -32,10 +29,6 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .tint(blue)
-        .onAppear { shareInbox.refresh() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { shareInbox.refresh() }
-        }
     }
 
     private var background: some View {
@@ -150,79 +143,6 @@ struct ContentView: View {
                     .foregroundStyle(green)
                     .font(.system(size: 18))
                     .accessibilityLabel("Bereit")
-            }
-            .padding(16)
-            .liquidGlass(cornerRadius: 22)
-        }
-    }
-
-    private var shareInboxSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("GETEILTE INHALTE")
-
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(blue)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Share-Eingang")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(ink)
-                        Text(shareInbox.entries.isEmpty
-                             ? "Teile Text oder Bilder aus anderen Apps mit Ecosys."
-                             : "\(shareInbox.entries.count) lokale Freigabe(n) bereit")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ink.opacity(0.62))
-                    }
-                    Spacer()
-                    Button {
-                        shareInbox.refresh()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .padding(10)
-                            .liquidGlass(cornerRadius: 13)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(blue)
-                    .accessibilityLabel("Freigaben aktualisieren")
-                }
-
-                ForEach(shareInbox.entries) { entry in
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let text = entry.text, !text.isEmpty {
-                            Text(text)
-                                .font(.system(size: 13))
-                                .foregroundStyle(ink)
-                                .lineLimit(4)
-                                .textSelection(.enabled)
-                        }
-                        if !entry.files.isEmpty {
-                            Label("\(entry.files.count) Bild(er)", systemImage: "photo")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(blue)
-                        }
-                        HStack {
-                            Text(entry.createdAt.formatted(date: .abbreviated, time: .shortened))
-                                .font(.system(size: 10))
-                                .foregroundStyle(ink.opacity(0.5))
-                            Spacer()
-                            Button("Löschen") {
-                                shareInbox.delete(entry)
-                            }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.red)
-                        }
-                    }
-                    .padding(12)
-                    .liquidGlass(cornerRadius: 16)
-                }
-
-                Text("Die Inhalte liegen nur lokal in Ecosys. Sie werden noch nicht an andere Geräte gesendet, bis die verschlüsselte Sitzung verfügbar ist.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.58))
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
             .liquidGlass(cornerRadius: 22)

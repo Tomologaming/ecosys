@@ -7,6 +7,10 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
+### Changed
+- Reworked the iOS Share Extension into a standalone, animated share surface that handles the selected content in its own sandbox and no longer requires an App Group entitlement.
+- Added a panic action that cancels the share flow and removes temporary imported content. Secure device transmission remains disabled until authenticated encryption is implemented.
+
 ### Added
 - Introduced this changelog. Future changes should be recorded here under the
   appropriate category.
