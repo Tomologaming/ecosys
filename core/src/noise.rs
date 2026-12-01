@@ -5,6 +5,7 @@
 //! Ecosys service UUID from VERSCHLÜSSLUNG.MD.
 
 use snow::{Builder, HandshakeState, params::NoiseParams};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     CoreError,
@@ -20,12 +21,43 @@ pub const ECOSYS_SERVICE_UUID_BYTES: [u8; 16] = [
     0x4D, 0x4F, 0x45, 0x43, 0x4F, 0x59, 0x53, 0x00,
 ];
 
+/// Long-term identity generated once during device setup. Its private key is
+/// zeroized when this value is dropped. Persist it in the platform secret
+/// store before dropping it; never log, export, or regenerate it on reconnect.
+pub struct GeneratedIdentity {
+    public_key: [u8; 32],
+    private_key: Zeroizing<[u8; 32]>,
+}
+
+impl GeneratedIdentity {
+    pub fn public_key(&self) -> &[u8; 32] {
+        &self.public_key
+    }
+
+    pub fn private_key(&self) -> &[u8; 32] {
+        &self.private_key
+    }
+}
+
 /// Generate a long-term static identity keypair once during device setup.
-/// The caller must persist the private half in the platform secret store and
-/// must not regenerate it on reconnect or expose it in logs/backups.
-pub fn generate_static_keypair() -> Result<snow::Keypair, CoreError> {
+pub fn generate_static_keypair() -> Result<GeneratedIdentity, CoreError> {
     let params: NoiseParams = NOISE_PATTERN.parse().map_err(|_| CoreError::InvalidState)?;
-    Ok(Builder::new(params).generate_keypair()?)
+    let mut keypair = Builder::new(params).generate_keypair()?;
+
+    let private: [u8; 32] = keypair.private.as_slice()
+        .try_into()
+        .map_err(|_| CoreError::MissingRemoteStatic)?;
+    let public: [u8; 32] = keypair.public.as_slice()
+        .try_into()
+        .map_err(|_| CoreError::MissingRemoteStatic)?;
+
+    keypair.private.zeroize();
+    keypair.public.zeroize();
+
+    Ok(GeneratedIdentity {
+        public_key: public,
+        private_key: Zeroizing::new(private),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
