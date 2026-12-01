@@ -6,6 +6,7 @@ security protocol. It is designed to be shared by the native platform shells.
 ## Implemented in this initial M1 slice
 
 - Noise_XX_25519_ChaChaPoly_BLAKE2s handshake via the snow library.
+- Persistent Noise identity key generation with in-memory zeroization on drop; callers must store private keys in the platform secret store.
 - Protocol prologue binding to the Ecosys v1 label and canonical BLE service UUID.
 - Pairing-code derivation using HKDF-BLAKE2s and the specified eight-digit format.
 - Encrypted CONFIRM_PAIR exchange; unknown peers cannot become trusted until
