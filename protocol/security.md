@@ -93,9 +93,9 @@ Only `secure` sessions may exchange application-level messages. A failed or reje
 
 ## Implementation status
 
-The authenticated Noise session is **not implemented** in the current clients. Existing Windows, Android, and iOS code still contains legacy unencrypted protocol traffic (including hello/ping and opt-in clipboard paths). A local confirmation list is not cryptographic authentication.
+An initial Rust M1 core now implements the Noise XX handshake state, SAS derivation, encrypted mutual CONFIRM_PAIR, a trust-store interface, and transport encryption with in-memory tests. It is not yet integrated into any shipping client. Existing Windows, Android, and iOS code still contains legacy unencrypted protocol traffic (including hello/ping and opt-in clipboard paths). The in-memory trust store is test-only; platform-protected persistent key storage and native bindings are not implemented. A local confirmation list is not cryptographic authentication.
 
-Until the Noise session is implemented and negotiated by both endpoints:
+Until the Rust core is integrated, platform keys are protected, and the Noise session is negotiated by both endpoints:
 
 - Keep new user-content transfers disabled.
 - Do not send files, shared text/images, notifications, or other new payload types.
