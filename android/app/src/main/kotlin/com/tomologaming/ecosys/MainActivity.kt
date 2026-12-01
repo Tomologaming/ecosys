@@ -653,8 +653,6 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------- clipboard
 
-"
-
     /**
      * User-content sharing remains unavailable until both endpoints use the
      * authenticated Rust Noise XX session. These handlers are intentionally
