@@ -5,11 +5,13 @@
 //! Application data must only be sent through an authorized SecureSession.
 
 pub mod frame;
+pub mod hello;
 pub mod noise;
 pub mod pairing;
 pub mod session;
 pub mod trust;
 
+pub use hello::HelloPayload;
 pub use noise::{HandshakeRole, NoiseHandshake, PendingSession};
 pub use pairing::PairingCode;
 pub use session::SecureSession;
