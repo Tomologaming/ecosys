@@ -15,7 +15,7 @@ use crate::{
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PROTOCOL_LABEL: &[u8] = b"ecosys/1";
-const SERVICE_UUID: [u8; 16] = [
+pub const ECOSYS_SERVICE_UUID_BYTES: [u8; 16] = [
     0x6E, 0x6F, 0x4D, 0x4F, 0x00, 0x02, 0x4D, 0x4F,
     0x4D, 0x4F, 0x45, 0x43, 0x4F, 0x59, 0x53, 0x00,
 ];
@@ -31,13 +31,21 @@ pub struct NoiseHandshake {
 }
 
 impl NoiseHandshake {
-    pub fn new(role: HandshakeRole) -> Result<Self, CoreError> {
+    /// Construct a handshake using the device's persistent 32-byte Noise
+    /// static private key, loaded by the platform from its protected secret
+    /// store. Never generate a new identity for each connection.
+    pub fn new(
+        role: HandshakeRole,
+        local_static_private_key: &[u8; 32],
+    ) -> Result<Self, CoreError> {
         let params: NoiseParams = NOISE_PATTERN.parse().map_err(|_| CoreError::InvalidState)?;
-        let mut prologue = Vec::with_capacity(PROTOCOL_LABEL.len() + SERVICE_UUID.len());
+        let mut prologue = Vec::with_capacity(PROTOCOL_LABEL.len() + ECOSYS_SERVICE_UUID_BYTES.len());
         prologue.extend_from_slice(PROTOCOL_LABEL);
-        prologue.extend_from_slice(&SERVICE_UUID);
+        prologue.extend_from_slice(&ECOSYS_SERVICE_UUID_BYTES);
 
-        let builder = Builder::new(params).prologue(&prologue)?;
+        let builder = Builder::new(params)
+            .local_private_key(local_static_private_key)?
+            .prologue(&prologue)?;
         let state = match role {
             HandshakeRole::Initiator => builder.build_initiator()?,
             HandshakeRole::Responder => builder.build_responder()?,
@@ -174,8 +182,10 @@ mod tests {
     use crate::InMemoryTrustStore;
 
     fn complete_handshake() -> (PendingSession, PendingSession) {
-        let mut initiator = NoiseHandshake::new(HandshakeRole::Initiator).unwrap();
-        let mut responder = NoiseHandshake::new(HandshakeRole::Responder).unwrap();
+        let initiator_key = [0x11u8; 32];
+        let responder_key = [0x22u8; 32];
+        let mut initiator = NoiseHandshake::new(HandshakeRole::Initiator, &initiator_key).unwrap();
+        let mut responder = NoiseHandshake::new(HandshakeRole::Responder, &responder_key).unwrap();
 
         let message1 = initiator.write_message(&[]).unwrap();
         assert!(responder.read_message(&message1).unwrap().is_empty());
