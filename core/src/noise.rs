@@ -244,6 +244,14 @@ mod tests {
     }
 
     #[test]
+    fn generated_identity_contains_32_byte_keys() {
+        let identity = generate_static_keypair().unwrap();
+        assert_eq!(identity.public_key().len(), 32);
+        assert_eq!(identity.private_key().len(), 32);
+        assert_ne!(identity.public_key(), identity.private_key());
+    }
+
+    #[test]
     fn noise_xx_establishes_matching_sas_and_encrypted_channel() {
         let (initiator_pending, responder_pending) = complete_handshake();
         assert_eq!(initiator_pending.pairing_code(), responder_pending.pairing_code());
