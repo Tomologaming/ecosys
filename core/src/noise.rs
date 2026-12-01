@@ -97,6 +97,8 @@ impl NoiseHandshake {
             transport,
             remote_static_key,
             pairing_code,
+            local_confirmed: false,
+            remote_confirmed: false,
         })
     }
 }
@@ -106,6 +108,8 @@ pub struct PendingSession {
     transport: snow::TransportState,
     remote_static_key: [u8; 32],
     pairing_code: PairingCode,
+    local_confirmed: bool,
+    remote_confirmed: bool,
 }
 
 impl PendingSession {
@@ -117,17 +121,44 @@ impl PendingSession {
         self.pairing_code
     }
 
+    /// Send the encrypted CONFIRM_PAIR control message only after the local
+    /// user has compared and approved the SAS on both screens.
+    pub fn send_pair_confirmation(&mut self, local_user_confirmed: bool) -> Result<Vec<u8>, CoreError> {
+        if !local_user_confirmed || self.local_confirmed {
+            return Err(CoreError::PairingNotConfirmed);
+        }
+        let mut ciphertext = [0u8; 64];
+        let length = self.transport.write_message(&[0x02], &mut ciphertext)?;
+        self.local_confirmed = true;
+        Ok(ciphertext[..length].to_vec())
+    }
+
+    /// Accept only an authenticated, encrypted CONFIRM_PAIR message from the
+    /// remote peer. Arbitrary booleans from a platform shell cannot authorize
+    /// a new peer.
+    pub fn receive_pair_confirmation(&mut self, ciphertext: &[u8]) -> Result<(), CoreError> {
+        if self.remote_confirmed || ciphertext.is_empty() || ciphertext.len() > 64 {
+            return Err(CoreError::InvalidState);
+        }
+        let mut plaintext = [0u8; 64];
+        let length = self.transport.read_message(ciphertext, &mut plaintext)?;
+        if &plaintext[..length] != [0x02] {
+            return Err(CoreError::PairingNotConfirmed);
+        }
+        self.remote_confirmed = true;
+        Ok(())
+    }
+
     /// Known keys may proceed without a new prompt. Unknown keys are persisted
-    /// only after explicit confirmation on both devices.
+    /// only after the local user approved and the encrypted CONFIRM_PAIR
+    /// control message was received from the remote user.
     pub fn authorize(
         self,
         trust_store: &mut dyn TrustStore,
-        local_confirmed: bool,
-        remote_confirmed: bool,
     ) -> Result<SecureSession, CoreError> {
         let already_trusted = trust_store.contains(&self.remote_static_key)?;
         if !already_trusted {
-            if !(local_confirmed && remote_confirmed) {
+            if !(self.local_confirmed && self.remote_confirmed) {
                 return Err(CoreError::PairingNotConfirmed);
             }
             trust_store.remember(self.remote_static_key)?;
@@ -167,14 +198,17 @@ mod tests {
         let (initiator_pending, responder_pending) = complete_handshake();
         assert_eq!(initiator_pending.pairing_code(), responder_pending.pairing_code());
 
+        let mut initiator_pending = initiator_pending;
+        let mut responder_pending = responder_pending;
+        let initiator_confirmation = initiator_pending.send_pair_confirmation(true).unwrap();
+        let responder_confirmation = responder_pending.send_pair_confirmation(true).unwrap();
+        initiator_pending.receive_pair_confirmation(&responder_confirmation).unwrap();
+        responder_pending.receive_pair_confirmation(&initiator_confirmation).unwrap();
+
         let mut initiator_store = InMemoryTrustStore::default();
         let mut responder_store = InMemoryTrustStore::default();
-        let mut initiator = initiator_pending
-            .authorize(&mut initiator_store, true, true)
-            .unwrap();
-        let mut responder = responder_pending
-            .authorize(&mut responder_store, true, true)
-            .unwrap();
+        let mut initiator = initiator_pending.authorize(&mut initiator_store).unwrap();
+        let mut responder = responder_pending.authorize(&mut responder_store).unwrap();
 
         let ciphertext = initiator.encrypt(b"secret payload").unwrap();
         assert_ne!(ciphertext, b"secret payload");
@@ -185,7 +219,9 @@ mod tests {
     fn unknown_peer_cannot_send_before_both_confirmations() {
         let (pending, _) = complete_handshake();
         let mut store = InMemoryTrustStore::default();
-        let result = pending.authorize(&mut store, true, false);
+        let mut pending = pending;
+        pending.send_pair_confirmation(true).unwrap();
+        let result = pending.authorize(&mut store);
         assert!(matches!(result, Err(CoreError::PairingNotConfirmed)));
     }
 
@@ -194,6 +230,6 @@ mod tests {
         let (pending, _) = complete_handshake();
         let mut store = InMemoryTrustStore::default();
         store.remember(*pending.remote_static_key()).unwrap();
-        assert!(pending.authorize(&mut store, false, false).is_ok());
+        assert!(pending.authorize(&mut store).is_ok());
     }
 }
