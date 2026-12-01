@@ -3,6 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
+using Ecosys.Windows.Sync;
 using Ecosys.Windows.Transport;
 
 namespace Ecosys.Windows.UI;
