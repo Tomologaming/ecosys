@@ -1,0 +1,14 @@
+[package]
+name = "ecosys-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+description = "Transport-independent security and framing core for Ecosys"
+
+[dependencies]
+blake2 = "=0.10.6"
+hkdf = "=0.12.4"
+snow = { version = "=0.9.6", default-features = false, features = ["default-resolver"] }
+thiserror = "=2.0.0"
+zeroize = "=1.8.1"
