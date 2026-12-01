@@ -216,6 +216,26 @@ mod tests {
     }
 
     #[test]
+    fn modified_ciphertext_is_rejected() {
+        let (initiator_pending, responder_pending) = complete_handshake();
+        let mut initiator_pending = initiator_pending;
+        let mut responder_pending = responder_pending;
+        let initiator_confirmation = initiator_pending.send_pair_confirmation(true).unwrap();
+        let responder_confirmation = responder_pending.send_pair_confirmation(true).unwrap();
+        initiator_pending.receive_pair_confirmation(&responder_confirmation).unwrap();
+        responder_pending.receive_pair_confirmation(&initiator_confirmation).unwrap();
+
+        let mut initiator_store = InMemoryTrustStore::default();
+        let mut responder_store = InMemoryTrustStore::default();
+        let mut initiator = initiator_pending.authorize(&mut initiator_store).unwrap();
+        let mut responder = responder_pending.authorize(&mut responder_store).unwrap();
+
+        let mut ciphertext = initiator.encrypt(b"tamper test").unwrap();
+        ciphertext[0] ^= 0x80;
+        assert!(responder.decrypt(&ciphertext).is_err());
+    }
+
+    #[test]
     fn unknown_peer_cannot_send_before_both_confirmations() {
         let (pending, _) = complete_handshake();
         let mut store = InMemoryTrustStore::default();
