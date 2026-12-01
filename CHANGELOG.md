@@ -7,18 +7,15 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
-### Security
-- Aligned the normative security protocol with the v1 Noise XX design in `VERSCHLÜSSLUNG.MD`, replacing the conflicting ECDSA-P256/ECDH-P256/AES-GCM proposal.
-- Recorded ADR-001: use a shared Rust security core with the audited `snow` Noise implementation; explicitly keep new user-content transfers disabled until both endpoints authenticate and encrypt sessions.
-
 ### Added
-- Added live Bluetooth LE discovery to the iOS Share Extension using the same Ecosys service UUID, advertisement-name fallback, and unfiltered scan strategy as the main iOS app. Found devices are selectable and explicitly marked as not yet authenticated.
-- Introduced this changelog. Future changes should be recorded here under the appropriate category.
-- Added an iOS Share Extension that accepts shared text and images from other apps and handles them locally in its own sandbox.
+- Added the initial transport-independent Rust core crate with the Noise XX handshake, HKDF-BLAKE2s pairing-code derivation, encrypted mutual pairing confirmation, a trust-store interface, encrypted session messages, bounded framing, and the encrypted HELLO payload codec.
+- Added in-memory handshake tests covering matching pairing codes, encrypted round-trips, rejection of unconfirmed peers, trusted-peer reconnects, and modified ciphertext.
 
 ### Changed
-- Reworked the iOS Share Extension into a standalone, animated share surface that handles selected content in its own sandbox and no longer requires an App Group entitlement.
-- Added a panic action that cancels the share flow and removes temporary imported content. Secure device transmission remains disabled until authenticated encryption is implemented.
+- Aligned the normative security protocol with VERSCHLÜSSLUNG.MD: Noise_XX_25519_ChaChaPoly_BLAKE2s is the single v1 handshake suite; the conflicting ECDSA-P256/ECDH-P256/AES-GCM proposal is no longer the target design.
+- Recorded ADR-001 for a shared Rust security core with thin native platform shells.
 
 ### Security
-- Authenticated, encrypted sessions are not implemented yet. Existing Bluetooth traffic is not fully protected by an Ecosys authenticated session; clipboard sharing remains opt-in but is still unencrypted. Do not use legacy sharing for sensitive information.
+- The Rust core is an initial M1 slice only. Platform bindings, protected persistent secret stores, native transports, timeouts/rate limits, transfer/resume, fuzzing, and an independent cryptographic review are not complete.
+- The iOS Share Extension send action must remain disabled until both endpoints use the authenticated encrypted session and platform trust storage.
+- Existing app traffic has not yet been migrated to the secure core. Legacy Bluetooth traffic, including clipboard paths, must not be treated as end-to-end encrypted or used for sensitive information.
