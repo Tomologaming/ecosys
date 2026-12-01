@@ -8,8 +8,8 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
-- Added the initial transport-independent Rust core crate with the Noise XX handshake, HKDF-BLAKE2s pairing-code derivation, encrypted mutual pairing confirmation, a trust-store interface, encrypted session messages, bounded framing, and the encrypted HELLO payload codec.
-- Added in-memory handshake tests covering matching pairing codes, encrypted round-trips, rejection of unconfirmed peers, trusted-peer reconnects, and modified ciphertext.
+- Added the initial transport-independent Rust core crate with the Noise XX handshake, zeroizing persistent identity-key type, HKDF-BLAKE2s pairing-code derivation, encrypted mutual pairing confirmation, a trust-store interface, encrypted session messages, bounded framing, and the encrypted HELLO payload codec.
+- Added in-memory handshake tests covering identity-key generation, matching pairing codes, encrypted round-trips, rejection of unconfirmed peers, trusted-peer reconnects, and modified ciphertext.
 
 ### Changed
 - Aligned the normative security protocol with VERSCHLÜSSLUNG.MD: Noise_XX_25519_ChaChaPoly_BLAKE2s is the single v1 handshake suite; the conflicting ECDSA-P256/ECDH-P256/AES-GCM proposal is no longer the target design.
