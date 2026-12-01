@@ -5,18 +5,18 @@ other over Bluetooth and talk to each other; no cloud, no account, no relay serv
 
 Current status: Windows, Android and iOS can discover and establish Bluetooth transport
 connections, but all three native clients now fail closed on legacy application traffic. Plaintext
-Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX
-core exists, but is not integrated into any shipping client; no app-level transfer is available
-until the secure handshake, protected identity storage, peer-key pinning, encrypted framing and
-authenticated receive validation are wired end to end. Historical device approvals are local-only,
+Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX core is now loaded by Android through a narrow JNI boundary. Android
+creates and persists its static Noise identity using an Android Keystore AES-GCM wrapping key.
+The live RFCOMM handshake driver, encrypted framing/receive loop and end-to-end peer-key pinning
+are not connected yet; no app-level transfer is available until both endpoints complete that work. Historical device approvals are local-only,
 not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
 disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
 file transfer and message parsing are also disabled.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; app-data path fail-closed pending Noise integration |
-| Android app (Kotlin, RFCOMM) | [android/](android) | Bluetooth discovery/connection; app-data path fail-closed pending Noise integration |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; .NET Noise binding and protected identity storage not implemented |
+| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity; live handshake and app-data path still fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | BLE discovery/connection; legacy app messages fail-closed; Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
@@ -54,6 +54,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/adr/ADR-001-secure-core-noise-xx.md](docs/adr/ADR-001-secure-core-noise-xx.md) — shared Rust Noise XX core
 - [docs/adr/ADR-002-fail-closed-legacy-transports.md](docs/adr/ADR-002-fail-closed-legacy-transports.md) — fail-closed migration and compatibility impact
 - [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
+- [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — what runs on which platform and how to test it
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall

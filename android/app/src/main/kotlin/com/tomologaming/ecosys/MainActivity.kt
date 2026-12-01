@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionDetail: TextView
     private lateinit var activityText: TextView
     private lateinit var deviceIdText: TextView
+    private lateinit var noiseCoreDetail: TextView
     private lateinit var scanButton: Button
     private lateinit var sendButton: Button
     private lateinit var disconnectButton: Button
@@ -57,6 +58,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: SharedPreferences
     private var transport: BluetoothTransport? = null
     private var identity: DeviceIdentity? = null
+    private var nativeNoise: NativeNoise? = null
+    private var noiseIdentityStore: NoiseIdentityStore? = null
+    private var noiseIdentity: NoiseIdentityMaterial? = null
     private val knownPeers = KnownPeers()
         private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
@@ -127,7 +131,18 @@ class MainActivity : ComponentActivity() {
         identity = runCatching { DeviceIdentity() }.getOrNull()
         deviceIdText.text = identity?.deviceId?.let(::shortId) ?: "nicht verfügbar"
 
-         updateClipboardUi()
+        nativeNoise = runCatching { NativeNoise() }.getOrNull()
+        noiseIdentityStore = NoiseIdentityStore(this)
+        noiseIdentity = runCatching {
+            nativeNoise?.let { noiseIdentityStore?.loadOrCreate(it) }
+        }.getOrNull()
+        noiseCoreDetail.text = when {
+            nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
+            noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
+            else -> "Noise XX bereit · statischer Schlüssel geschützt im Android Keystore · Handshake noch nicht mit dem Transport verbunden"
+        }
+
+        updateClipboardUi()
 
         registerDiscoveryReceiver()
         addLog("Ecosys gestartet")
@@ -157,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
         content.addView(sectionLabel("DIESES GERÄT"), topMargin(0))
         content.addView(buildIdentityCard(), topMargin(8))
+        content.addView(buildNoiseCoreCard(), topMargin(10))
 
         content.addView(buildNearbyHeader(), topMargin(22))
         content.addView(buildDeviceCard(), topMargin(8))
@@ -296,6 +312,18 @@ class MainActivity : ComponentActivity() {
         row.addView(idColumn)
 
         card.addView(row)
+        return card
+    }
+
+    private fun buildNoiseCoreCard(): View {
+        val card = cardContainer()
+        card.addView(label("RUST NOISE XX · ANDROID", 10f, color(R.color.ecosys_faint), medium = true))
+        noiseCoreDetail = label(
+            "Native Sicherheitskern wird initialisiert …",
+            12f,
+            color(R.color.ecosys_muted)
+        ).apply { setPadding(0, 6.dp, 0, 0) }
+        card.addView(noiseCoreDetail)
         return card
     }
 
@@ -811,6 +839,8 @@ class MainActivity : ComponentActivity() {
         }
         transport?.close()
         transport = null
+        noiseIdentity?.close()
+        noiseIdentity = null
         super.onDestroy()
     }
 

@@ -28,6 +28,9 @@
 - [x] Diagnostics/logging
 - [x] Explicit peer confirmation (legacy local UI approval only; not cryptographic trust)
 - [x] Fail-closed legacy plaintext message migration on Android, Windows, iOS and Web Bluetooth
+- [x] Android Rust JNI bridge and Android Keystore-backed Noise identity/trust persistence
+- [ ] Live Android RFCOMM Noise XX handshake, SAS UI and authenticated framing
+- [ ] Windows .NET binding and protected Noise identity/trust storage
 - [ ] Secure session
 
 ## Phase 5 — Useful features
