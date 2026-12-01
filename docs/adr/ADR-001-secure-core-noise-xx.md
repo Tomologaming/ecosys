@@ -28,12 +28,12 @@ The first implementation uses Noise XX for all peers. Do not introduce the older
 - Each platform still needs a native BLE transport and secure secret-store adapter.
 - Existing clients remain unencrypted until the core is integrated on both ends. New user data types remain blocked until then.
 - The current iOS Share Extension cannot send securely by itself; it must use the same authenticated session implementation as the receiving peer.
-- M0 must add the Rust crate, dependency auditing, cross-platform build strategy, and test harness before transport integration.
+- An initial M1 Rust crate now exists with the Noise handshake, SAS derivation, mutual encrypted pairing confirmation, encrypted transport API, framing, and in-memory tests. The native clients do not use it yet.
 - The SAS display is a confirmation aid for the first pairing, not a substitute for Noise authentication.
 
 ## Required follow-up milestones
 
-1. M0: create the Rust workspace/core, pin `snow`, configure CI, and define protocol/test vectors.
-2. M1: implement and test the Noise XX handshake, encrypted transport states, SAS, and trust-store interface over an in-memory transport.
-3. M2+: integrate the same core with Android and Windows BLE/RFCOMM adapters, then iOS/macOS and Linux.
+1. Finish M1: run cargo tests, add fixed protocol test vectors, property/fuzz tests, and validate failure paths.
+2. M2: integrate the same core with Android and Windows BLE/GATT adapters and protected secret stores.
+3. M4/M6: add iOS Keychain and Share Extension integration, followed by macOS and Linux.
 4. Do not enable file or share sending until both communicating endpoints pass authenticated-session and negative security tests.
