@@ -23,8 +23,8 @@ const BLAKE2S_OUTPUT_BYTES: usize = 32;
 fn hmac_blake2s(key: &[u8], data: &[u8]) -> [u8; BLAKE2S_OUTPUT_BYTES] {
     let mut key_block = [0u8; BLAKE2S_BLOCK_BYTES];
     if key.len() > BLAKE2S_BLOCK_BYTES {
-        let digest = Blake2s256::digest(key);
-        key_block[..BLAKE2S_OUTPUT_BYTES].copy_from_slice(&digest);
+        let digest = Zeroizing::new(<[u8; BLAKE2S_OUTPUT_BYTES]>::from(Blake2s256::digest(key)));
+        key_block[..BLAKE2S_OUTPUT_BYTES].copy_from_slice(&digest[..]);
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -37,13 +37,13 @@ fn hmac_blake2s(key: &[u8], data: &[u8]) -> [u8; BLAKE2S_OUTPUT_BYTES] {
     }
 
     let mut inner = Blake2s256::new();
-    inner.update(inner_pad);
+    inner.update(&inner_pad);
     inner.update(data);
-    let inner_digest = inner.finalize();
+    let inner_digest = Zeroizing::new(<[u8; BLAKE2S_OUTPUT_BYTES]>::from(inner.finalize()));
 
     let mut outer = Blake2s256::new();
-    outer.update(outer_pad);
-    outer.update(inner_digest);
+    outer.update(&outer_pad);
+    outer.update(&inner_digest[..]);
     let digest = outer.finalize();
 
     let mut output = [0u8; BLAKE2S_OUTPUT_BYTES];
