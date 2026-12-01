@@ -158,7 +158,7 @@ impl PendingSession {
         }
         let mut plaintext = [0u8; 64];
         let length = self.transport.read_message(ciphertext, &mut plaintext)?;
-        if &plaintext[..length] != [0x02] {
+        if length != 1 || plaintext[0] != 0x02 {
             return Err(CoreError::PairingNotConfirmed);
         }
         self.remote_confirmed = true;
@@ -229,8 +229,8 @@ mod tests {
         let mut responder = responder_pending.authorize(&mut responder_store).unwrap();
 
         let ciphertext = initiator.encrypt(b"secret payload").unwrap();
-        assert_ne!(ciphertext, b"secret payload");
-        assert_eq!(responder.decrypt(&ciphertext).unwrap(), b"secret payload");
+        assert_ne!(ciphertext.as_slice(), &b"secret payload"[..]);
+        assert_eq!(responder.decrypt(&ciphertext).unwrap(), b"secret payload".to_vec());
     }
 
     #[test]
