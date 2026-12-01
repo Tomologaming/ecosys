@@ -11,3 +11,4 @@ blake2 = "=0.10.6"
 hkdf = "=0.12.4"
 snow = { version = "=0.9.6", default-features = false, features = ["default-resolver"] }
 thiserror = "=2.0.0"
+zeroize = "=1.8.1"
