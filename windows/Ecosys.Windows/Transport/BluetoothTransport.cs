@@ -1,12 +1,10 @@
-using System.Text;
-using Ecosys.Windows.Protocol;
+using Ecosys.Windows.Security;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Bluetooth.Rfcomm;
 using Windows.Devices.Enumeration;
 using Windows.Networking.Sockets;
-using Windows.Security.Cryptography;
 using Windows.Storage.Streams;
 
 namespace Ecosys.Windows.Transport;
@@ -14,7 +12,6 @@ namespace Ecosys.Windows.Transport;
 public sealed class BluetoothTransport : ITransport
 {
     private StreamSocket? socket;
-    private DataWriter? writer;
     private GattDeviceService? gattService;
     private GattCharacteristic? gattTx;
     private GattCharacteristic? gattRx;
@@ -22,8 +19,11 @@ public sealed class BluetoothTransport : ITransport
     private GattLocalCharacteristic? gattServerTx;
     private GattLocalCharacteristic? gattServerRx;
     private BluetoothLEAdvertisementPublisher? discoveryPublisher;
-    private readonly EcosysFrameAssembler incomingFrames = new();
+    private readonly SecureSessionGate sessionGate = new();
     private bool running;
+    private bool legacyPayloadWarningReported;
+
+    public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
 
     public event EventHandler<string>? StatusChanged;
     public event EventHandler<string>? MessageReceived;
@@ -31,15 +31,20 @@ public sealed class BluetoothTransport : ITransport
 
     public bool IsConnected =>
         gattTx is not null ||
-        writer is not null ||
+        socket is not null ||
         (gattServerRx is not null && gattServerRx.SubscribedClients.Count > 0);
 
     private void ReportStatus(string message) => StatusChanged?.Invoke(this, message);
 
-    private void ReportMessage(ReadOnlySpan<byte> data)
+    private void ReportUntrustedPayload()
     {
-        foreach (var message in incomingFrames.Push(data))
-            MessageReceived?.Invoke(this, message);
+        // Raw transport bytes are discarded at the boundary. No frame assembler,
+        // JSON parser, or application callback sees legacy payload bytes.
+        if (legacyPayloadWarningReported)
+            return;
+
+        legacyPayloadWarningReported = true;
+        ReportStatus(SecureSessionGate.BlockedReason);
     }
 
     private async Task EnsureGattServerAsync()
@@ -124,9 +129,19 @@ public sealed class BluetoothTransport : ITransport
     private void OnGattServerSubscribedClientsChanged(GattLocalCharacteristic sender, object args)
     {
         var count = sender.SubscribedClients.Count;
+        if (count == 0)
+        {
+            sessionGate.OnDisconnected();
+            legacyPayloadWarningReported = false;
+        }
+        else
+        {
+            sessionGate.OnTransportConnected();
+            legacyPayloadWarningReported = false;
+        }
         ReportStatus(count == 0
             ? "Kein BLE-Gerät mehr verbunden"
-            : $"{count} BLE-Gerät{(count == 1 ? "" : "e")} für Nachrichten verbunden");
+            : $"{count} BLE-Gerät{(count == 1 ? "" : "e")} verbunden. {SecureSessionGate.BlockedReason}");
     }
 
     private async void OnGattServerWriteRequested(
@@ -140,11 +155,12 @@ public sealed class BluetoothTransport : ITransport
             if (request is null)
                 return;
 
-            CryptographicBuffer.CopyToByteArray(request.Value, out var bytes);
-            ReportMessage(bytes);
+            ReportUntrustedPayload();
 
+            // Explicitly reject a write that is not part of an authenticated
+            // Noise session, instead of acknowledging discarded app data.
             if (request.Option == GattWriteOption.WriteWithResponse)
-                request.Respond();
+                request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication);
         }
         catch (Exception ex)
         {
@@ -199,13 +215,23 @@ public sealed class BluetoothTransport : ITransport
         await DisconnectAsync();
         running = true;
 
-        if (deviceInfo.Id.StartsWith("gatt:", StringComparison.Ordinal))
+        try
         {
-            await ConnectBleAsync(deviceInfo, cancellationToken);
-            return;
-        }
+            if (deviceInfo.Id.StartsWith("gatt:", StringComparison.Ordinal))
+            {
+                await ConnectBleAsync(deviceInfo, cancellationToken);
+                return;
+            }
 
-        await ConnectRfcommAsync(deviceInfo, cancellationToken);
+            await ConnectRfcommAsync(deviceInfo, cancellationToken);
+        }
+        catch
+        {
+            // A failed partial connection must never leave the transport gate open
+            // or retain a stale socket/GATT session for the next attempt.
+            await DisconnectAsync();
+            throw;
+        }
     }
 
     private async Task ConnectRfcommAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken)
@@ -238,14 +264,15 @@ public sealed class BluetoothTransport : ITransport
             throw new TimeoutException("Die Bluetooth-Verbindung konnte innerhalb von 15 Sekunden nicht aufgebaut werden.");
         }
 
-        writer = new DataWriter(socket.OutputStream);
-        ReportStatus($"Verbunden mit {deviceInfo.Name}");
+        var connectedSocket = socket;
+        if (connectedSocket is null)
+            throw new InvalidOperationException("Die Bluetooth-Verbindung wurde nicht aufgebaut.");
 
-        _ = ReadLoopAsync(socket.InputStream);
-        await SendAsync(
-            EcosysMessage.Hello($"windows-{Environment.MachineName}", Environment.MachineName, "windows")
-                .ToJsonString(),
-            cancellationToken);
+        sessionGate.OnTransportConnected();
+        legacyPayloadWarningReported = false;
+        ReportStatus($"Verbunden mit {deviceInfo.Name}. {SecureSessionGate.BlockedReason}");
+
+        _ = ReadLoopAsync(connectedSocket);
     }
 
     private async Task ConnectBleAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken)
@@ -287,40 +314,17 @@ public sealed class BluetoothTransport : ITransport
                 ReportStatus($"BLE verbunden, Benachrichtigungen konnten nicht aktiviert werden ({notifyStatus}).");
         }
 
-        ReportStatus($"Verbunden mit {deviceInfo.Name}");
-        await SendAsync(
-            EcosysMessage.Hello($"windows-{Environment.MachineName}", Environment.MachineName, "windows")
-                .ToJsonString(),
-            cancellationToken);
+        sessionGate.OnTransportConnected();
+        legacyPayloadWarningReported = false;
+        ReportStatus($"Verbunden mit {deviceInfo.Name}. {SecureSessionGate.BlockedReason}");
     }
 
-    public async Task SendAsync(string message, CancellationToken cancellationToken = default)
+    public Task SendAsync(string message, CancellationToken cancellationToken = default)
     {
-        if (gattTx is not null)
-        {
-            var buffer = CryptographicBuffer.ConvertStringToBinary(message, BinaryStringEncoding.Utf8);
-            var status = await gattTx.WriteValueAsync(buffer, GattWriteOption.WriteWithResponse)
-                .AsTask(cancellationToken);
-            if (status != GattCommunicationStatus.Success)
-                throw new InvalidOperationException($"BLE-Senden fehlgeschlagen: {status}");
-            return;
-        }
-
-        if (gattServerRx is not null && gattServerRx.SubscribedClients.Count > 0)
-        {
-            var buffer = CryptographicBuffer.ConvertStringToBinary(message, BinaryStringEncoding.Utf8);
-            var results = await gattServerRx.NotifyValueAsync(buffer).AsTask(cancellationToken);
-            var failedResult = results.FirstOrDefault(result => result.Status != GattCommunicationStatus.Success);
-            if (failedResult is not null)
-                throw new InvalidOperationException($"BLE-Benachrichtigung fehlgeschlagen: {failedResult.Status}");
-            return;
-        }
-
-        if (writer is null)
-            throw new InvalidOperationException("Keine Bluetooth-Verbindung aktiv.");
-
-        writer.WriteString(message + "\n");
-        await writer.StoreAsync().AsTask(cancellationToken);
+        var reason = !sessionGate.CanExchangeApplicationData
+            ? SecureSessionGate.BlockedReason
+            : "Der verschlüsselte Ecosys-Frame-Writer ist noch nicht integriert.";
+        return Task.FromException(new InvalidOperationException(reason));
     }
 
     public async Task DisconnectAsync()
@@ -343,65 +347,64 @@ public sealed class BluetoothTransport : ITransport
 
         gattTx = null;
         gattRx = null;
+        sessionGate.OnDisconnected();
+        legacyPayloadWarningReported = false;
         gattService?.Dispose();
         gattService = null;
-        incomingFrames.Reset();
 
-        writer?.Dispose();
-        writer = null;
         socket?.Dispose();
         socket = null;
     }
 
     private void OnBleValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
     {
-        CryptographicBuffer.CopyToByteArray(args.CharacteristicValue, out var bytes);
-        ReportMessage(bytes);
+        ReportUntrustedPayload();
     }
 
-    private async Task ReadLoopAsync(IInputStream input)
+    private async Task ReadLoopAsync(StreamSocket connectedSocket)
     {
-        using var reader = new DataReader(input) { InputStreamOptions = InputStreamOptions.Partial };
-        var buffer = new List<byte>();
+        using var reader = new DataReader(connectedSocket.InputStream)
+        {
+            InputStreamOptions = InputStreamOptions.Partial
+        };
 
         try
         {
-            while (running)
+            while (running && ReferenceEquals(socket, connectedSocket))
             {
                 var loaded = await reader.LoadAsync(4096);
                 if (loaded == 0)
                     break;
 
+                // Consume bytes without accumulating lines or allocating payload buffers.
                 for (var index = 0u; index < loaded; index++)
-                {
-                    var value = reader.ReadByte();
-                    if (value == (byte)'\n')
-                    {
-                        if (buffer.Count > 0)
-                        {
-                            ReportMessage(buffer.ToArray());
-                            buffer.Clear();
-                        }
-                    }
-                    else if (value != (byte)'\r' && value != 0)
-                    {
-                        buffer.Add(value);
-                        if (buffer.Count > 256 * 1024)
-                            buffer.Clear();
-                    }
-                }
+                    _ = reader.ReadByte();
+
+                ReportUntrustedPayload();
             }
         }
         catch (Exception ex)
         {
-            if (running)
+            if (running && ReferenceEquals(socket, connectedSocket))
                 ReportStatus($"Bluetooth-Verbindung beendet: {ex.Message}");
+        }
+        finally
+        {
+            // Do not tear down a newer connection if an older read loop finishes late.
+            if (ReferenceEquals(socket, connectedSocket))
+            {
+                sessionGate.OnDisconnected();
+                socket = null;
+                connectedSocket.Dispose();
+                ReportStatus("Bluetooth-Verbindung getrennt. Sicherer Kanal geschlossen.");
+            }
         }
     }
 
     public ValueTask DisposeAsync()
     {
         running = false;
+        sessionGate.OnDisconnected();
         if (gattServerTx is not null)
             gattServerTx.WriteRequested -= OnGattServerWriteRequested;
         if (gattServerRx is not null)
@@ -426,8 +429,6 @@ public sealed class BluetoothTransport : ITransport
         gattTx = null;
         gattService?.Dispose();
         gattService = null;
-        writer?.Dispose();
-        writer = null;
         socket?.Dispose();
         socket = null;
         return ValueTask.CompletedTask;

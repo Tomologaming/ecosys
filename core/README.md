@@ -16,6 +16,15 @@ security protocol. It is designed to be shared by the native platform shells.
 - Bounded two-byte big-endian stream framing.
 - HELLO payload codec for encrypted handshake payloads.
 
+## Current platform status
+
+The Android and Windows clients, the iOS BLE client and the Web Bluetooth bridge intentionally
+keep application messages blocked until both peers use this crate over their live transports.
+A successful RFCOMM/GATT connection is only a transport state; it does not authorize HELLO,
+clipboard, file, or other application data. The clients discard legacy payloads before application
+parsing and reject legacy sends rather than downgrade to plaintext. The secure-session gates in the
+native shells are guardrails only; no native FFI binding or live Noise handshake driver exists yet.
+
 ## Not implemented yet
 
 - Native Keychain, Android Keystore, Windows CNG/DPAPI, or Linux secret-store

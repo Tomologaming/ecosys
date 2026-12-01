@@ -7,9 +7,9 @@ namespace Ecosys.Windows.Sync;
 public sealed record KnownPeer(string Id, string Name, string Platform, long LastSeen, bool Trusted);
 
 /// <summary>
-/// Local history of peers plus the user's confirmation for each of them.
-/// Free of UI types so the rules — cap, ordering, sanitising, tolerant decoding
-/// and the trust check the clipboard gate uses — stay testable.
+/// Local history of peers plus a legacy local-approval flag.
+/// The flag is not a Noise public-key pin and never authenticates a device.
+/// Free of UI types so cap, ordering, sanitising and tolerant decoding stay testable.
 /// </summary>
 public sealed class KnownPeers
 {
@@ -41,11 +41,11 @@ public sealed class KnownPeers
     public KnownPeer? Find(string? id) =>
         id is null ? null : peers.FirstOrDefault(peer => peer.Id == id);
 
-    /// <summary>True only for a device the user confirmed; unknown ids are never trusted.</summary>
+    /// <summary>True only for a local UI approval; this is not cryptographic authentication.</summary>
     public bool IsTrusted(string? id) => Find(id)?.Trusted == true;
 
     /// <summary>
-    /// Records a sighting. Trust survives, the name and the timestamp do not.
+    /// Records a sighting. Local approval survives, the name and timestamp do not.
     /// Returns true when the stored entry changed and the caller should persist.
     /// </summary>
     public bool Record(string? id, string? name, string? platform, long now)

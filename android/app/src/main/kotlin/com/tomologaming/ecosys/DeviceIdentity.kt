@@ -17,8 +17,12 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Long-term ECDSA identity backed by the Android Keystore plus the cryptographic helpers used by the
- * pairing protocol. Only the public key ever leaves the device.
+ * Legacy P-256 display identity stored in Android Keystore.
+ *
+ * Its identifier and ECDSA/ECDH/AES helpers are not the Ecosys v1 Noise identity,
+ * are not used to authenticate Bluetooth peers, and must not be used by the
+ * secure-session implementation. That implementation must use the shared Rust
+ * Noise XX core and its pinned 32-byte static public key instead.
  */
 class DeviceIdentity(private val alias: String = "ecosys.identity") {
     private val keyStore: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

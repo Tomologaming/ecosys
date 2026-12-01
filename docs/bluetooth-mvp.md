@@ -1,56 +1,63 @@
-# Bluetooth MVP
+# Bluetooth MVP: aktueller Sicherheitsstatus
 
-This slice connects the Android RFCOMM server to the Windows client without a server.
+Die frühere Bluetooth-MVP-Implementierung erlaubte Android ↔ Windows HELLO-Nachrichten und
+optionale Zwischenablage-Synchronisierung im Klartext. Dieser Nachrichtenpfad ist auf dem
+Fail-closed-Branch bewusst deaktiviert. Die Anleitung unten beschreibt deshalb den aktuellen
+Stand und nicht mehr den alten manuellen Sendetest.
 
-## Test flow
+## Was weiterhin funktioniert
 
-1. Install/run the Android app.
-2. Tap **Make this device discoverable** and allow the requested 5-minute discoverability window.
-3. On Windows, run the client. It searches paired/visible Bluetooth devices for the Ecosys RFCOMM service UUID.
-4. When connected, Windows sends an Ecosys v1 `hello` message.
-5. Android shows the received message type.
+- Android kann per Bluetooth Classic/RFCOMM sichtbar gemacht werden und Verbindungen annehmen.
+- Windows kann Ecosys-Geräte über RFCOMM und BLE finden und eine Transportverbindung aufbauen. Unauthentifizierte GATT-Schreibvorgänge werden mit einem ATT-Fehler für fehlende Authentifizierung abgelehnt.
+- iOS kann Ecosys-Geräte per BLE finden, verbinden und den BLE-Peripheral-Dienst anbieten. Eingehende GATT-Schreibvorgänge werden als nicht authentifiziert abgelehnt.
+- Die Web-Brücke kann per Web Bluetooth ein BLE-Gerät auswählen und verbinden.
+- Die Web-Brücke und iOS Share Extension können Dateien/Text/Bilder lokal auswählen oder importieren.
 
-The transport currently uses newline-delimited UTF-8 JSON for small control messages.
+Eine erfolgreiche Verbindung bedeutet ausschließlich, dass die Bluetooth-Transportebene steht.
+Sie bedeutet weder, dass das Gegenüber authentifiziert ist, noch dass Nachrichten verschlüsselt
+übertragen werden können.
 
-## Clipboard sharing
+## Was aktuell bewusst gesperrt ist
 
-Section **ZWISCHENABLAGE** in both apps. Sharing is off by default and per connection.
+| Funktion | Aktueller Zustand |
+|---|---|
+| Android/Windows HELLO und sonstige App-Nachrichten | Senden blockiert; eingehende Legacy-JSON-Daten werden verworfen |
+| iOS HELLO-Test | Deaktiviert; eingehende Legacy-Daten werden vor ECS1/JSON verworfen |
+| Windows ↔ Android Zwischenablage | Deaktiviert; kein Klartext-Fallback |
+| Web-Bluetooth-Dateiversand | Senden deaktiviert; keine Datei-Chunks werden geschrieben |
+| Web-Bluetooth-Dateieingang | Eingehende Daten werden vor ECS1/JSON verworfen |
+| iOS Share Extension | Importiert Inhalte lokal; keine Übertragung |
+| Historische Peer-Freigaben | Lokale UI-Freigaben, keine kryptografische Identität oder Noise-Key-Pins |
 
-1. Connect Windows and Android.
-2. Confirm the peer first (see **Gerätebestätigung und Verlauf** below), then tap
-   **Teilen aktivieren**. The app announces `clipboard.state` and sends the current text once.
-3. Copy text on either device — it appears in the other device's clipboard.
-4. **Jetzt senden** pushes the current clipboard even when the other side already has that value.
+Alte Clients und dieser Branch sind absichtlich nicht mehr anwendungsdaten-kompatibel. Ein
+automatischer Fallback auf Klartext darf nicht wieder eingeführt werden.
 
-Limits and behaviour:
+## Gerätehistorie
 
-- at most 65 536 characters per value; longer or empty text is not sent
-- identical values are not re-sent, and a value that arrived from the peer is never echoed back
-- the peer validates `hash` and `bytes`, so a corrupted or edited message is dropped
-- disabling sharing stops both directions; a disconnect disables it as well
+Die bestehenden Einträge bleiben erhalten, damit ein Update keine lokal gespeicherten
+Benutzerdaten löscht. Das alte Feld `trusted` ist jedoch nur eine historische lokale Freigabe.
+Es beweist keine Identität, ist nicht an einen Noise-Static-Key gebunden und darf keine
+Nachrichten- oder Clipboard-Aktion autorisieren. Neue Einträge dürfen erst nach einer sicheren
+Noise-Kopplung angelegt werden.
 
-## Gerätebestätigung und Verlauf
+## Was für die Wiederfreigabe fehlt
 
-Section **BEKANNTE GERÄTE** in all three apps. Every `hello` adds the peer to a local history; the
-entry shows platform, when it was last seen and whether it is confirmed.
+1. Rust Noise XX Core über stabile native Bindings in Android, Windows und iOS einbinden.
+2. Noise Static Keys in Android Keystore, Windows geschütztem CNG/DPAPI-Speicher und Apple
+   Keychain dauerhaft und sicher speichern.
+3. Remote Noise Static Public Keys pinnen; nicht Bluetooth-Adressen, Gerätenamen oder alte IDs.
+4. Noise XX über die tatsächlichen RFCOMM/GATT-Bytekanäle aushandeln und HELLO ausschließlich
+   innerhalb verschlüsselter Handshake-Payloads transportieren.
+5. Encrypted Frame Writer und authentifizierten Receive Decoder auf allen Plattformen integrieren.
+6. SAS-Vergleich, beidseitiges verschlüsseltes Pairing-Confirm, Zeitlimits und Fehlersperren
+   durch die UI führen.
+7. Testvektoren, negative Sicherheits-Tests, Fuzzing und echte Geräteinteroperabilität validieren.
 
-1. Connect and send `hello` once so the neighbour is known.
-2. Confirm the entry with the button on its right. On Windows the same confirmation is offered
-   when clipboard sharing is enabled for a device that is not confirmed yet.
-3. **Bestätigung entziehen** revokes it; sharing stops immediately if it was active.
-4. **Verlauf leeren** removes unconfirmed entries only. Confirmed devices stay, because deleting
-   them would silently revoke a decision the user made.
+Erst nachdem beide Endpunkte denselben authentifizierten Noise-Kanal verwenden, dürfen
+Zwischenablage, Dateiübertragung und Share-Extension-Senden wieder aktiviert werden.
 
-Storage: Android keeps the list in its private `SharedPreferences`, Windows in
-`%APPDATA%\Ecosys\peers.json` and iOS in `UserDefaults` — all three use the same JSON document.
-Every client keeps at most 20 unconfirmed entries and never prunes a confirmed device. iOS records
-history and confirmation but shares no clipboard yet, so the confirmation there only remembers the
-decision for later. Confirmation is bound to the identity ID from the envelope, so it survives a
-renamed Bluetooth device, but it is not a cryptographic proof — that is what the session handshake
-still has to provide.
+## Validierung
 
-## Current limitation
-
-Windows is the client and Android is the RFCOMM server in this MVP. Cryptographic session
-establishment is intentionally the next security slice — until then the clipboard gate above
-records a user decision, not protection: the traffic is plain text on the Bluetooth link.
+Auf diesem Branch wurden Tests für die Zustands-Gates ergänzt, aber hier nicht ausgeführt.
+Es wurde kein Android-, Windows- oder iOS-Build und kein CI-Workflow gestartet. Die Änderungen
+sind daher nicht als build-verifiziert oder produktionsreif zu verstehen.

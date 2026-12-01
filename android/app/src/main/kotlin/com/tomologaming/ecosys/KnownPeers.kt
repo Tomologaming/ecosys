@@ -16,7 +16,8 @@ data class KnownPeer(
 )
 
 /**
- * Local history of peers plus the user's confirmation for each of them.
+ * Local history of peers plus an optional local UI approval flag. This flag is
+ * not a Noise public-key pin and must never authorize application data.
  *
  * State and rules only — no Android or UI types — so the parts that matter
  * (cap, ordering, sanitising, tolerant decoding and the trust check the
@@ -31,11 +32,11 @@ class KnownPeers {
 
     fun find(id: String?): KnownPeer? = if (id == null) null else peers[id]
 
-    /** True only for a device the user confirmed; unknown ids are never trusted. */
+    /** Local UI approval only; this does not authenticate a device cryptographically. */
     fun isTrusted(id: String?): Boolean = find(id)?.trusted == true
 
     /**
-     * Records a sighting of [id]. Trust survives, the name and the timestamp do not.
+     * Records a sighting of [id]. Local approval survives, the name and timestamp do not.
      * Returns true when the stored entry changed and the caller should persist.
      */
     fun record(

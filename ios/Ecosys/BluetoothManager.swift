@@ -11,116 +11,6 @@ struct EcosysDevice: Identifiable {
     let peripheral: CBPeripheral
 }
 
-/// ECS1 framing shared with the Windows client and the web bridge.
-///
-/// | offset | size | field                     |
-/// |--------|------|---------------------------|
-/// | 0      | 4    | magic "ECS1"              |
-/// | 4      | 2    | frame id (uint16 LE)      |
-/// | 6      | 2    | frame index (uint16 LE)   |
-/// | 8      | 2    | frame count (uint16 LE)   |
-/// | 10     | n    | UTF-8 payload fragment    |
-///
-/// Messages that fit into a single BLE write are sent as plain UTF-8 JSON, which every
-/// peer accepts. Framing is only used when a message exceeds one write.
-enum EcosysFraming {
-    static let headerSize = 10
-    static let maxMessagesBytes = 4 * 1024 * 1024
-
-    static func isFrame(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
-        let bytes = [UInt8](data.prefix(4))
-        return bytes[0] == 0x45 && bytes[1] == 0x43 && bytes[2] == 0x53 && bytes[3] == 0x31
-    }
-
-    static func frames(for payload: Data, payloadSize: Int) -> [Data] {
-        let chunkSize = max(1, payloadSize)
-        let count = max(1, (payload.count + chunkSize - 1) / chunkSize)
-        let frameId = UInt16.random(in: 1...UInt16.max)
-        var frames: [Data] = []
-        frames.reserveCapacity(count)
-
-        for index in 0..<count {
-            let start = payload.startIndex + index * chunkSize
-            let end = min(payload.endIndex, start + chunkSize)
-            var frame = Data()
-            frame.append(contentsOf: [0x45, 0x43, 0x53, 0x31])
-            frame.append(littleEndian: frameId)
-            frame.append(littleEndian: UInt16(index))
-            frame.append(littleEndian: UInt16(count))
-            frame.append(payload[start..<end])
-            frames.append(frame)
-        }
-
-        return frames
-    }
-}
-
-private extension Data {
-    mutating func append(littleEndian value: UInt16) {
-        append(UInt8(value & 0xFF))
-        append(UInt8((value >> 8) & 0xFF))
-    }
-}
-
-/// Reassembles ECS1 frames and passes plain JSON through unchanged.
-struct EcosysFrameAssembler {
-    private var frameId: UInt16 = 0
-    private var frameCount: UInt16 = 0
-    private var nextIndex: UInt16 = 0
-    private var parts: [Data] = []
-
-    mutating func push(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return nil }
-
-        guard EcosysFraming.isFrame(data) else {
-            // Plain UTF-8 JSON from a native peer.
-            return data
-        }
-
-        guard data.count >= EcosysFraming.headerSize else { return nil }
-        let bytes = [UInt8](data)
-        let id = UInt16(bytes[4]) | UInt16(bytes[5]) << 8
-        let index = UInt16(bytes[6]) | UInt16(bytes[7]) << 8
-        let count = UInt16(bytes[8]) | UInt16(bytes[9]) << 8
-
-        guard count > 0, index < count else { return nil }
-
-        if index == 0 {
-            frameId = id
-            frameCount = count
-            nextIndex = 0
-            parts.removeAll(keepingCapacity: true)
-        }
-
-        guard id == frameId, count == frameCount, index == nextIndex else {
-            reset()
-            return nil
-        }
-
-        parts.append(data.subdata(in: EcosysFraming.headerSize..<data.count))
-        nextIndex += 1
-
-        guard nextIndex == frameCount else { return nil }
-
-        let total = parts.reduce(0) { $0 + $1.count }
-        guard total <= EcosysFraming.maxMessagesBytes else {
-            reset()
-            return nil
-        }
-
-        var joined = Data(capacity: total)
-        for part in parts { joined.append(part) }
-        reset()
-        return joined
-    }
-
-    mutating func reset() {
-        parts.removeAll(keepingCapacity: false)
-        nextIndex = 0
-    }
-}
-
 final class BluetoothManager: NSObject, ObservableObject {
     static let serviceUUID = CBUUID(string: "6E6F4D4F-0002-4D4F-4D4F-45434F595300")
     static let txUUID = CBUUID(string: "6E6F4D4F-0003-4D4F-4D4F-45434F595300")
@@ -137,13 +27,15 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var connectedName: String?
     @Published private(set) var hasPeerSubscriber = false
 
-    /// Devices this iPhone has met before, newest first, with the user's confirmation.
+    /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
-    /// Identity from the last hello; keys the history entry and its confirmation.
-    @Published private(set) var currentPeerId: String?
 
-    /// True when a hello can actually reach another device.
-    var canSend: Bool { connectedName != nil || hasPeerSubscriber }
+    /// True only when the secure session exists. It is intentionally false until
+    /// the Rust Noise XX core is integrated and authorized on both endpoints.
+    var canSend: Bool { false }
+
+    /// The BLE transport is connected, but this alone never authorizes messages.
+    var isTransportConnected: Bool { connectedName != nil || hasPeerSubscriber }
 
     private let peerStore: KnownPeers
     private var central: CBCentralManager!
@@ -153,8 +45,6 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var peripheralService: CBMutableService?
     private var peripheralTxCharacteristic: CBMutableCharacteristic?
     private var peripheralRxCharacteristic: CBMutableCharacteristic?
-    private var incomingFrames = EcosysFrameAssembler()
-    private var pendingNotifications: [Data] = []
 
     override init() {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
@@ -221,88 +111,37 @@ final class BluetoothManager: NSObject, ObservableObject {
         connected = nil
         txCharacteristic = nil
         connectedName = nil
-        currentPeerId = nil
-        incomingFrames.reset()
         status = hasPeerSubscriber ? "Windows-Gerät verbunden" : "Bluetooth bereit"
     }
 
     // MARK: - Sending
 
     func sendHello() {
-        let name = UIDevice.current.name
-        let message: [String: Any] = [
-            "protocol": "ecosys/1",
-            "type": "hello",
-            "messageId": UUID().uuidString,
-            "sender": "ios-\(name)",
-            "timestamp": Int(Date().timeIntervalSince1970 * 1000),
-            "payload": [
-                "deviceName": name,
-                "platform": "ios",
-                "capabilities": ["hello", "ping"]
-            ]
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: message) else {
-            lastMessage = "Hello konnte nicht erstellt werden."
-            return
-        }
-
-        if let txCharacteristic, let connected, connected.state == .connected {
-            write(data, to: txCharacteristic, on: connected)
-            return
-        }
-
-        if hasPeerSubscriber {
-            notify(data)
-            return
-        }
-
-        lastMessage = "Kein Gerät verbunden."
+        lastMessage = "Sicherer Kanal fehlt: Hello bleibt bis zur authentifizierten Noise-XX-Sitzung blockiert."
+        status = "Bluetooth ist verbunden, aber Nutzdaten bleiben gesperrt."
     }
 
-    private func write(_ data: Data, to characteristic: CBCharacteristic, on peripheral: CBPeripheral) {
-        let limit = peripheral.maximumWriteValueLength(for: .withResponse)
-        guard data.count > limit else {
-            peripheral.writeValue(data, for: characteristic, type: .withResponse)
-            return
-        }
-
-        // Too large for a single attribute write: split into ECS1 frames.
-        let payloadSize = max(1, limit - EcosysFraming.headerSize)
-        for frame in EcosysFraming.frames(for: data, payloadSize: payloadSize) {
-            peripheral.writeValue(frame, for: characteristic, type: .withResponse)
-        }
-    }
-
-    private func notify(_ data: Data) {
-        guard let characteristic = peripheralRxCharacteristic else { return }
-        if peripheralManager.updateValue(data, for: characteristic, onSubscribedCentrals: nil) {
-            pendingNotifications.removeAll()
-        } else {
-            // The queue is full; retry in peripheralManagerIsReady(toUpdateSubscribers:).
-            pendingNotifications.append(data)
-        }
-    }
-
+    /// Writes opaque transport bytes. Callers must supply authenticated ciphertext only.
+    /// Notifies opaque transport bytes. Callers must supply authenticated ciphertext only.
     // MARK: - Known devices
 
-    /// True only for a device the user confirmed.
+    /// Legacy local approval only; never use this as a cryptographic identity check.
     func isTrusted(_ id: String?) -> Bool {
         peerStore.isTrusted(id)
     }
 
-    /// Stores the user's decision. iOS shares no clipboard yet, so revoking it ends
-    /// no transfer; the decision is kept in the same trust list as the other clients.
+    /// Stores a local UI approval for historical display. This is not a Noise key pin
+    /// and must never authorize data exchange.
     func setTrusted(_ id: String, _ trusted: Bool) {
         guard peerStore.setTrusted(id, trusted) else { return }
         savePeers()
         knownPeers = peerStore.list
         let name = peerStore.find(id)?.name ?? "Gerät"
-        status = trusted ? "\(name) bestätigt" : "Bestätigung für \(name) entzogen"
+        status = trusted ? "\(name) lokal freigegeben (nicht kryptografisch)" : "Lokale Freigabe für \(name) entzogen"
     }
 
-    /// Removes every unconfirmed entry; confirmed devices stay, so a decision the
-    /// user made is never dropped silently.
+    /// Removes entries without a local UI approval; these approvals are not
+    /// cryptographic trust and never authorize data exchange.
     func clearPeerHistory() {
         let removed = peerStore.forgetUntrusted()
         savePeers()
@@ -312,18 +151,6 @@ final class BluetoothManager: NSObject, ObservableObject {
             : "\(removed) Eintrag/Einträge aus dem Verlauf entfernt"
     }
 
-    private func recordPeer(sender: String?, name: String?, platform: String?) {
-        let id = sender?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let id, !id.isEmpty else { return }
-        let changed = peerStore.record(id: id, name: name, platform: platform)
-        // The history caps ids, so the marker uses the stored key; otherwise the
-        // row for a long sender id would never read as connected.
-        currentPeerId = peerStore.find(id)?.id ?? id
-        guard changed else { return }
-        savePeers()
-        knownPeers = peerStore.list
-    }
-
     private func savePeers() {
         UserDefaults.standard.set(peerStore.snapshot(), forKey: BluetoothManager.peersKey)
     }
@@ -331,35 +158,13 @@ final class BluetoothManager: NSObject, ObservableObject {
     // MARK: - Receiving
 
     private func receive(_ data: Data) {
-        guard let assembled = incomingFrames.push(data) else { return }
-        guard let object = try? JSONSerialization.jsonObject(with: assembled) as? [String: Any],
-              let type = object["type"] as? String else {
-            return
+        // Do not reassemble, decode or parse legacy JSON. Once the Noise core is
+        // integrated, only its authenticated decryptor may produce app messages.
+        guard !data.isEmpty else { return }
+        if lastMessage != "Unverschlüsselte BLE-Nutzdaten verworfen – sicherer Kanal fehlt." {
+            lastMessage = "Unverschlüsselte BLE-Nutzdaten verworfen – sicherer Kanal fehlt."
         }
-
-        let payload = object["payload"] as? [String: Any] ?? [:]
-        let deviceName = payload["deviceName"] as? String
-            ?? payload["platform"] as? String
-            ?? object["sender"] as? String
-            ?? "Gerät"
-
-        switch type {
-        case "hello":
-            recordPeer(
-                sender: object["sender"] as? String,
-                name: payload["deviceName"] as? String ?? deviceName,
-                platform: payload["platform"] as? String
-            )
-            lastMessage = "hello · \(deviceName)"
-            status = "Nachricht von \(deviceName)"
-        case "hello.ack":
-            lastMessage = "hello.ack · \(deviceName)"
-        case "error":
-            let message = payload["message"] as? String ?? "unbekannter Fehler"
-            lastMessage = "error · \(message)"
-        default:
-            lastMessage = "\(type) · \(deviceName)"
-        }
+        status = "Eingehende Daten verworfen: keine authentifizierte Noise-XX-Sitzung."
     }
 }
 
@@ -413,7 +218,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        status = "Verbunden mit \(peripheral.name ?? "Ecosys device") – suche Dienste…"
+        status = "Bluetooth verbunden – sichere Noise-XX-Sitzung wird benötigt."
         peripheral.discoverServices([Self.serviceUUID])
     }
 
@@ -431,7 +236,6 @@ extension BluetoothManager: CBCentralManagerDelegate {
         connected = nil
         txCharacteristic = nil
         connectedName = nil
-        currentPeerId = nil
         incomingFrames.reset()
         status = error == nil
             ? "Bluetooth-Verbindung getrennt"
@@ -469,7 +273,7 @@ extension BluetoothManager: CBPeripheralDelegate {
             peripheral.setNotifyValue(true, for: rx)
         }
         connectedName = peripheral.name ?? "Ecosys device"
-        status = "Verbunden mit \(connectedName ?? "Ecosys device")"
+        status = "Bluetooth verbunden. Nutzdaten bleiben bis zur Noise-XX-Authentifizierung gesperrt."
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -561,18 +365,9 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         }
     }
 
-    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        guard !pendingNotifications.isEmpty else { return }
-        for data in pendingNotifications {
-            guard let characteristic = peripheralRxCharacteristic else { break }
-            _ = peripheralManager.updateValue(data, for: characteristic, onSubscribedCentrals: nil)
-        }
-        pendingNotifications.removeAll()
-    }
-
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         // Multiple writes may arrive in one ATT packet; only the first request may
-        // be answered, so the buffered frames are processed before responding.
+        // be answered. Every payload write is rejected before application parsing.
         var failure: CBATTError.Code?
         for request in requests {
             guard request.characteristic.uuid == Self.txUUID, let value = request.value else {
@@ -580,10 +375,12 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
                 continue
             }
             receive(value)
+            // Do not acknowledge dropped legacy payloads as successful writes.
+            failure = .insufficientAuthentication
         }
 
         if let first = requests.first {
-            peripheral.respond(to: first, withResult: failure ?? .success)
+            peripheral.respond(to: first, withResult: failure ?? .requestNotSupported)
         }
     }
 
@@ -591,7 +388,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
                            didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID else { return }
         hasPeerSubscriber = true
-        status = "Ein Gerät ist per BLE verbunden"
+        status = "BLE-Gerät verbunden. Sicherer Noise-XX-Kanal fehlt; Nutzdaten bleiben gesperrt."
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,

@@ -63,10 +63,10 @@ internal sealed class KnownPeersCard : RoundedPanel
 
     public void Refresh(IReadOnlyList<KnownPeer> peers, string? connectedId)
     {
-        var trusted = peers.Count(peer => peer.Trusted);
+        var locallyApproved = peers.Count(peer => peer.Trusted);
         detail.Text = peers.Count == 0
-            ? "Noch keine Geräte bekannt. Nach einem Hello trägt sich die Gegenstelle hier ein."
-            : $"{peers.Count} Gerät{(peers.Count == 1 ? "" : "e")} im Verlauf · {trusted} bestätigt";
+            ? "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung."
+            : $"{peers.Count} Gerät{(peers.Count == 1 ? "" : "e")} im Verlauf · {locallyApproved} lokal freigegeben (kein kryptografischer Nachweis)";
 
         foreach (Control control in rows.Controls)
             control.Dispose();
@@ -99,7 +99,7 @@ internal sealed class KnownPeersCard : RoundedPanel
         var seen = KnownPeers.DescribeLastSeen(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), peer.LastSeen);
         var parts = new List<string> { platform, $"zuletzt {seen}" };
         if (peer.Trusted)
-            parts.Add("bestätigt");
+            parts.Add("lokal freigegeben, nicht kryptografisch");
         if (isConnected)
             parts.Add("verbunden");
         return string.Join(" · ", parts);
@@ -131,8 +131,8 @@ internal sealed class KnownPeersCard : RoundedPanel
 
         var toggle = new RoundedButton
         {
-            Text = peer.Trusted ? "Bestätigung entziehen" : "Vertrauen",
-            Size = new Size(peer.Trusted ? 172 : 96, 30),
+            Text = peer.Trusted ? "Freigabe entziehen" : "Lokal freigeben",
+            Size = new Size(peer.Trusted ? 150 : 116, 30),
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
             FillColor = peer.Trusted ? Color.FromArgb(232, 245, 238) : Theme.Blue,
             HoverColor = peer.Trusted ? Color.FromArgb(219, 238, 228) : Theme.BlueHover,

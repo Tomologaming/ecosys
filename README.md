@@ -3,22 +3,22 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status: Windows, Android and iOS apps exchange `hello` messages, the Windows and iOS
-apps plus the web bridge speak the Ecosys BLE file-transfer messages, and Windows ↔ Android can
-share plain-text clipboard content. All three clients keep a history of the devices they have met;
-Windows and Android share the clipboard only with devices the user confirmed, sharing is off by
-default and ends with the connection. The encrypted session is designed
-(see [protocol/security.md](protocol/security.md)) but not implemented yet, so clipboard traffic
-is unencrypted and today's build is a development preview. The iOS app includes a Share Extension
-for importing text and images into a local inbox; it does not transmit those items until secure
-sessions are implemented.
+Current status: Windows, Android and iOS can discover and establish Bluetooth transport
+connections, but all three native clients now fail closed on legacy application traffic. Plaintext
+Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX
+core exists, but is not integrated into any shipping client; no app-level transfer is available
+until the secure handshake, protected identity storage, peer-key pinning, encrypted framing and
+authenticated receive validation are wired end to end. Historical device approvals are local-only,
+not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
+disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
+file transfer and message parsing are also disabled.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | builds, runs, ships with installer |
-| Android app (Kotlin, RFCOMM) | [android/](android) | builds, runs on device/emulator |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | builds unsigned IPA via CI |
-| Web bridge (static, Web Bluetooth) | [website/](website) | file transfer through ECS1 framing |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; app-data path fail-closed pending Noise integration |
+| Android app (Kotlin, RFCOMM) | [android/](android) | Bluetooth discovery/connection; app-data path fail-closed pending Noise integration |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | BLE discovery/connection; legacy app messages fail-closed; Share Extension sending disabled |
+| Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
 
 ## Build
@@ -51,6 +51,10 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) — layers and the first milestone
+- [docs/adr/ADR-001-secure-core-noise-xx.md](docs/adr/ADR-001-secure-core-noise-xx.md) — shared Rust Noise XX core
+- [docs/adr/ADR-002-fail-closed-legacy-transports.md](docs/adr/ADR-002-fail-closed-legacy-transports.md) — fail-closed migration and compatibility impact
+- [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
+- [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — what runs on which platform and how to test it
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status

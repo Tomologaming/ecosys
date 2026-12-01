@@ -5,29 +5,26 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.PrintWriter
 import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Classic Bluetooth (RFCOMM) transport. The app accepts incoming Ecosys connections and can also
- * connect to a peer. Messages are newline-delimited UTF-8 JSON envelopes.
+ * Classic Bluetooth (RFCOMM) transport. This layer currently handles discovery
+ * and socket lifecycle only. Legacy JSON application messages are deliberately
+ * discarded until the Rust Noise XX session is integrated end to end.
  */
 class BluetoothTransport(
     private val adapter: BluetoothAdapter,
-    private val onMessage: (EcosysMessage) -> Unit,
     private val onState: (String) -> Unit,
     private val onConnected: (Boolean) -> Unit
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
+        private const val MAX_LEGACY_LINE_BYTES = 64 * 1024
     }
 
     @Volatile private var running = false
-    @Volatile private var writer: PrintWriter? = null
+    private val sessionGate = SecureSessionGate()
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var serverSocket: BluetoothServerSocket? = null
 
@@ -35,7 +32,10 @@ class BluetoothTransport(
         private set
 
     val isConnected: Boolean
-        get() = socket?.isConnected == true && writer != null
+        get() = socket?.isConnected == true
+
+    val securityState: SecureSessionGate.State
+        get() = sessionGate.state
 
     @SuppressLint("MissingPermission")
     fun startServer() {
@@ -73,6 +73,7 @@ class BluetoothTransport(
                 client.connect()
                 attach(client)
             } catch (t: Throwable) {
+                sessionGate.onDisconnected()
                 onState("Verbindung fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
                 onConnected(false)
             }
@@ -84,47 +85,63 @@ class BluetoothTransport(
         runCatching { socket?.close() }
         socket = connected
         peerName = connected.remoteDevice.name ?: "Ecosys-Gerät"
-        writer = PrintWriter(connected.outputStream, true)
+        sessionGate.onTransportConnected()
         onConnected(true)
-        onState("Verbunden mit $peerName")
+        onState("Bluetooth verbunden mit $peerName. ${SecureSessionGate.BLOCKED_REASON}")
         thread(name = "ecosys-bt-reader", isDaemon = true) { readLoop(connected) }
     }
 
+    /**
+     * Consume and discard legacy newline-delimited payloads. We deliberately do
+     * not decode JSON or forward callbacks before the Rust Noise XX session is
+     * integrated. The line counter is bounded so an untrusted peer cannot make
+     * this reader accumulate an arbitrarily large string.
+     */
     private fun readLoop(connected: BluetoothSocket) {
+        var lineBytes = 0
+        var warned = false
+        val scratch = ByteArray(4096)
         try {
-            BufferedReader(InputStreamReader(connected.inputStream)).use { reader ->
-                while (running) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) continue
-                    runCatching { EcosysMessage.fromJson(JSONObject(line)) }
-                        .onSuccess(onMessage)
-                        .onFailure { onState("Ungültige Nachricht: ${it.message}") }
+            val input = connected.inputStream
+            while (running && connected.isConnected) {
+                val count = input.read(scratch)
+                if (count < 0) break
+                for (index in 0 until count) {
+                    val value = scratch[index].toInt() and 0xFF
+                    if (value == '\n'.code) {
+                        if (lineBytes > 0 && !warned) {
+                            warned = true
+                            onState(SecureSessionGate.BLOCKED_REASON)
+                        }
+                        lineBytes = 0
+                    } else if (value != '\r'.code && value != 0) {
+                        lineBytes = (lineBytes + 1).coerceAtMost(MAX_LEGACY_LINE_BYTES)
+                    }
                 }
             }
         } catch (t: Throwable) {
             if (running) onState("Verbindung beendet: ${t.message ?: t.javaClass.simpleName}")
         } finally {
             if (socket === connected) {
-                writer = null
                 socket = null
                 peerName = null
+                sessionGate.onDisconnected()
                 onConnected(false)
             }
         }
     }
 
-    fun send(message: EcosysMessage): Boolean {
-        val out = writer ?: return false
-        return runCatching {
-            out.println(message.toJson().toString())
-            out.flush()
-            true
-        }.getOrDefault(false)
+    /**
+     * Legacy JSON is never sent. This method intentionally has no plaintext
+     * fallback, even when a transport socket is connected.
+     */
+    fun send(@Suppress("UNUSED_PARAMETER") message: EcosysMessage): Boolean {
+        onState(SecureSessionGate.BLOCKED_REASON)
+        return false
     }
 
     fun disconnect() {
-        runCatching { writer?.close() }
-        writer = null
+        sessionGate.onDisconnected()
         runCatching { socket?.close() }
         socket = null
         peerName = null

@@ -7,8 +7,6 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -33,7 +31,6 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,14 +57,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: SharedPreferences
     private var transport: BluetoothTransport? = null
     private var identity: DeviceIdentity? = null
-    private var peerId: String? = null
     private val knownPeers = KnownPeers()
-    private val clipboardSync = ClipboardSync()
-    private var clipboardManager: ClipboardManager? = null
-    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        runOnUiThread { shareLocalClipboard() }
-    }
-    private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
+        private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
     private var receiverRegistered = false
     private var hasScanned = false
@@ -136,9 +127,7 @@ class MainActivity : ComponentActivity() {
         identity = runCatching { DeviceIdentity() }.getOrNull()
         deviceIdText.text = identity?.deviceId?.let(::shortId) ?: "nicht verfügbar"
 
-        clipboardManager = getSystemService(ClipboardManager::class.java)
-        clipboardManager?.addPrimaryClipChangedListener(clipboardListener)
-        updateClipboardUi()
+         updateClipboardUi()
 
         registerDiscoveryReceiver()
         addLog("Ecosys gestartet")
@@ -297,7 +286,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.END
         }
         idColumn.addView(
-            label("GERÄTE-ID", 9f, color(R.color.ecosys_faint), medium = true)
+            label("GERÄTE-ID · LEGACY", 9f, color(R.color.ecosys_faint), medium = true)
                 .apply { letterSpacing = 0.08f }
         )
         deviceIdText = label("…", 10f, color(R.color.ecosys_muted)).apply {
@@ -374,7 +363,10 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        sendButton = actionButton("Hello senden", primary = true)
+        sendButton = actionButton("Sicherer Kanal fehlt", primary = true).apply {
+            isEnabled = false
+            alpha = 0.45f
+        }
         sendButton.setOnClickListener { sendHello() }
         buttons.addView(sendButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -560,19 +552,6 @@ class MainActivity : ComponentActivity() {
         if (transport == null) {
             transport = BluetoothTransport(
                 adapter = adapter,
-                onMessage = { message ->
-                    runOnUiThread {
-                        when (message.type) {
-                            "clipboard.set" -> handleIncomingClipboard(message.payload)
-                            "hello" -> handleHello(message)
-                            else -> {
-                                setStatus("Empfangen: ${message.type}")
-                                val name = message.payload.optString("deviceName")
-                                addLog("← ${message.type}${if (name.isEmpty()) "" else " · $name"}")
-                            }
-                        }
-                    }
-                },
                 onState = { state ->
                     runOnUiThread {
                         setStatus(state)
@@ -585,15 +564,11 @@ class MainActivity : ComponentActivity() {
                         val now = transport?.peerName
                         connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
                         connectionDetail.text = if (connected)
-                            "Bluetooth Classic · Nachrichten werden direkt übertragen."
+                            "Bluetooth verbunden. Keine Nutzdaten: authentifizierte Noise-XX-Session fehlt."
                         else "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen."
-                        setStatus(if (connected) "Verbunden mit ${now ?: "Gerät"}" else "Bereit für Geräte in der Nähe")
-                        if (connected) {
-                            announceClipboardState()
-                        } else {
-                            clipboardSync.setEnabled(false)
-                            peerId = null
-                        }
+                        setStatus(if (connected) "Verbunden · sicherer Kanal noch nicht verfügbar" else "Bereit für Geräte in der Nähe")
+                        if (!connected) {
+                                                    }
                         renderKnownPeers()
                         updateClipboardUi()
                     }
@@ -637,27 +612,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendHello() {
-        val active = transport
-        if (active == null || !active.isConnected) {
-            setStatus("Kein Gerät verbunden")
-            return
-        }
-        val sender = identity?.deviceId ?: "android-${Build.MODEL}"
-        val sent = active.send(EcosysMessage.hello(sender, Build.MODEL))
-        setStatus(if (sent) "Hello gesendet" else "Senden fehlgeschlagen")
-        addLog(if (sent) "→ hello gesendet" else "→ hello fehlgeschlagen")
-    }
-
-    private fun announceClipboardState() {
-        val active = transport ?: return
-        if (!active.isConnected) return
-        active.send(EcosysMessage.clipboardState(senderId(), clipboardSync.enabled))
+        setStatus(SecureSessionGate.BLOCKED_REASON)
+        addLog("Hello blockiert: sicherer Noise-XX-Kanal fehlt")
     }
 
     private fun disconnect() {
-        clipboardSync.setEnabled(false)
-        peerId = null
-        transport?.disconnect()
+         transport?.disconnect()
         updateConnectionButtons(false)
         renderKnownPeers()
         updateClipboardUi()
@@ -665,172 +625,49 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------- clipboard
 
-    private fun senderId(): String = identity?.deviceId ?: "android-${Build.MODEL}"
-
-    private fun localClipboardText(): String? {
-        val clip = clipboardManager?.primaryClip ?: return null
-        if (clip.itemCount == 0) return null
-        return clip.getItemAt(0).coerceToText(this)?.toString()
-    }
-
-    private fun applyClipboard(text: String) {
-        runCatching { clipboardManager?.setPrimaryClip(ClipData.newPlainText("Ecosys", text)) }
-            .onFailure { addLog("Zwischenablage konnte nicht gesetzt werden: ${it.message}") }
-    }
+"
 
     /**
-     * Sends the local clipboard when sharing is on. [force] is the explicit
-     * "Jetzt senden" action and also re-sends a value that was already sent.
+     * User-content sharing remains unavailable until both endpoints use the
+     * authenticated Rust Noise XX session. These handlers are intentionally
+     * inert so older UI routes cannot re-enable the plaintext path.
      */
     private fun shareLocalClipboard(force: Boolean = false) {
-        if (!clipboardSync.enabled) {
-            if (force) {
-                setStatus("Zwischenablage ist aus")
-                addLog("Zwischenablage: erst teilen aktivieren")
-            }
-            return
-        }
-        val active = transport
-        if (active == null || !active.isConnected) {
-            if (force) {
-                setStatus("Kein Gerät verbunden")
-                addLog("Zwischenablage braucht eine Verbindung")
-            }
-            return
-        }
-
-        if (force) clipboardSync.allowResend()
-        val update = clipboardSync.outgoing(localClipboardText())
-        if (update == null) {
-            if (force) {
-                setStatus("Nichts zu senden")
-                addLog("Zwischenablage leer oder zu groß")
-            }
-            return
-        }
-
-        val sent = active.send(EcosysMessage.clipboardSet(senderId(), update))
-        if (sent) {
-            setStatus("Zwischenablage gesendet")
-            addLog("→ clipboard.set · ${update.text.length} Zeichen")
-        } else {
-            addLog("→ clipboard.set fehlgeschlagen")
+        if (force) {
+            setStatus(SecureSessionGate.BLOCKED_REASON)
+            addLog("Zwischenablage bleibt gesperrt: kein authentifizierter Noise-XX-Kanal")
         }
     }
 
-    private fun handleIncomingClipboard(payload: JSONObject) {
-        val applied = clipboardSync.incoming(
-            payload.optString("text"),
-            payload.optString("hash"),
-            payload.optInt("bytes", -1)
-        )
-        if (applied == null) {
-            addLog("← clipboard.set ignoriert")
-            return
-        }
-        applyClipboard(applied.text)
-        setStatus("Zwischenablage empfangen")
-        addLog("← clipboard.set · ${applied.text.length} Zeichen")
-        updateClipboardUi()
-    }
-
+    @Suppress("UNUSED_PARAMETER")
     private fun toggleClipboardSharing() {
-        val active = transport
-        if (active == null || !active.isConnected) {
-            setStatus("Kein Gerät verbunden")
-            addLog("Zwischenablage braucht eine Verbindung")
-            return
-        }
-
-        if (clipboardSync.enabled) {
-            clipboardSync.setEnabled(false)
-            active.send(EcosysMessage.clipboardState(senderId(), false))
-            setStatus("Teilen beendet")
-            addLog("Zwischenablage: aus")
-            updateClipboardUi()
-            return
-        }
-
-        val id = peerId
-        if (id == null) {
-            setStatus("Gerät noch nicht erkannt")
-            addLog("Zwischenablage: erst Hello senden")
-            return
-        }
-
-        if (!knownPeers.isTrusted(id)) {
-            val name = knownPeers.find(id)?.name ?: "Die Gegenstelle"
-            AlertDialog.Builder(this)
-                .setTitle("Gerät bestätigen")
-                .setMessage(
-                    "$name ist auf diesem Gerät noch nicht bestätigt.\n\n" +
-                        "Die Zwischenablage läuft im Klartext über Bluetooth – die verschlüsselte " +
-                        "Sitzung ist noch nicht fertig.\n\nGerät bestätigen und Teilen aktivieren?"
-                )
-                .setNegativeButton("Abbrechen", null)
-                .setPositiveButton("Bestätigen") { _, _ ->
-                    knownPeers.setTrusted(id, true)
-                    savePeers()
-                    addLog("$name bestätigt")
-                    renderKnownPeers()
-                    enableClipboardSharing(active)
-                }
-                .show()
-            return
-        }
-
-        enableClipboardSharing(active)
+        setStatus(SecureSessionGate.BLOCKED_REASON)
+        addLog("Zwischenablage kann erst nach sicherer Kopplung aktiviert werden")
     }
 
-    private fun enableClipboardSharing(active: BluetoothTransport) {
-        clipboardSync.setEnabled(true)
-        active.send(EcosysMessage.clipboardState(senderId(), true))
-        setStatus("Teilen aktiv")
-        addLog("Zwischenablage: an")
-        updateClipboardUi()
-        shareLocalClipboard()
-    }
-
-    private fun stopClipboardSharing() {
-        clipboardSync.setEnabled(false)
-        val active = transport
-        if (active != null && active.isConnected) {
-            active.send(EcosysMessage.clipboardState(senderId(), false))
-        }
-        addLog("Zwischenablage: aus (Gerät nicht mehr bestätigt)")
-        updateClipboardUi()
-    }
-
+    @Suppress("UNUSED_PARAMETER")
     private fun updateClipboardUi() {
         if (!::clipboardDetail.isInitialized) return
         val connected = transport?.isConnected == true
-        val sharing = clipboardSync.enabled
-        val id = peerId
-        val trusted = knownPeers.isTrusted(id)
 
-        clipboardToggle.text = if (sharing) "Teilen beenden" else "Teilen aktivieren"
-        clipboardToggle.isEnabled = connected
-        clipboardToggle.alpha = if (connected) 1f else 0.45f
-        clipboardSendButton.isEnabled = connected && sharing
-        clipboardSendButton.alpha = if (connected && sharing) 1f else 0.45f
+        clipboardToggle.text = "Sicheres Teilen (in Vorbereitung)"
+        clipboardToggle.isEnabled = false
+        clipboardToggle.alpha = 0.45f
+        clipboardSendButton.isEnabled = false
+        clipboardSendButton.alpha = 0.45f
 
-        clipboardDetail.text = when {
-            !connected -> "Verbinde zuerst ein Gerät."
-            id == null -> "Sende zuerst Hello, damit die Gegenstelle bekannt ist."
-            sharing -> {
-                val suffix = if (trusted) " (bestätigtes Gerät)." else "."
-                "An · Text wird in beide Richtungen übertragen$suffix"
-            }
-            trusted -> "Aus · Gerät ist bestätigt, Teilen bleibt eine bewusste Aktion."
-            else -> "Aus · Gerät ist nicht bestätigt. Aktivieren verlangt eine Freigabe."
+        clipboardDetail.text = if (!connected) {
+            "Verbinde zuerst ein Gerät."
+        } else {
+            SecureSessionGate.BLOCKED_REASON
         }
     }
 
     private fun updateConnectionButtons(connected: Boolean) {
-        for (button in listOf(sendButton, disconnectButton)) {
-            button.isEnabled = connected
-            button.alpha = if (connected) 1f else 0.45f
-        }
+        sendButton.isEnabled = false
+        sendButton.alpha = 0.45f
+        disconnectButton.isEnabled = connected
+        disconnectButton.alpha = if (connected) 1f else 0.45f
         updateClipboardUi()
         statusDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -859,9 +696,9 @@ class MainActivity : ComponentActivity() {
         val plural = if (peers.size == 1) "" else "e"
         knownPeersDetail.text = when {
             peers.isEmpty() ->
-                "Noch keine Geräte bekannt. Nach einem Hello trägt sich die Gegenstelle hier ein."
-            trusted == 0 -> "${peers.size} Gerät$plural im Verlauf · keines bestätigt."
-            else -> "${peers.size} Gerät$plural im Verlauf · $trusted bestätigt."
+                "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung."
+            trusted == 0 -> "${peers.size} Gerät$plural im Verlauf · nicht kryptografisch bestätigt."
+            else -> "${peers.size} Gerät$plural im Verlauf · $trusted nur lokal bestätigt."
         }
 
         knownPeersContainer.removeAllViews()
@@ -898,12 +735,11 @@ class MainActivity : ComponentActivity() {
         }
         val seen = KnownPeers.describeLastSeen(System.currentTimeMillis(), peer.lastSeen)
         val parts = mutableListOf(platform, "zuletzt $seen")
-        if (peer.trusted) parts.add("bestätigt")
-        if (peer.id == peerId) parts.add("verbunden")
+        if (peer.trusted) parts.add("lokal freigegeben, nicht kryptografisch")
         texts.addView(label(parts.joinToString(" · "), 11f, color(R.color.ecosys_muted)))
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val toggle = actionButton(if (peer.trusted) "Entziehen" else "Vertrauen", primary = false)
+        val toggle = actionButton(if (peer.trusted) "Freigabe entziehen" else "Lokal freigeben", primary = false)
         toggle.setOnClickListener { setPeerTrusted(peer, !peer.trusted) }
         row.addView(toggle)
         return row
@@ -912,17 +748,16 @@ class MainActivity : ComponentActivity() {
     private fun setPeerTrusted(peer: KnownPeer, trusted: Boolean) {
         if (!knownPeers.setTrusted(peer.id, trusted)) return
         savePeers()
-        addLog(if (trusted) "${peer.name} bestätigt" else "Bestätigung für ${peer.name} entzogen")
-        setStatus(if (trusted) "${peer.name} bestätigt" else "${peer.name} ist nicht mehr bestätigt")
-        if (!trusted && peer.id == peerId && clipboardSync.enabled) stopClipboardSharing()
-        renderKnownPeers()
+        addLog(if (trusted) "${peer.name} lokal freigegeben (keine kryptografische Bestätigung)" else "Lokale Freigabe für ${peer.name} entzogen")
+        setStatus(if (trusted) "${peer.name} lokal freigegeben" else "Lokale Freigabe für ${peer.name} entzogen")
+         renderKnownPeers()
         updateClipboardUi()
     }
 
     private fun forgetPeerHistory() {
         val removed = knownPeers.forgetUntrusted()
         if (removed == 0) {
-            setStatus("Verlauf enthält nur bestätigte Geräte")
+            setStatus("Verlauf enthält nur lokal freigegebene Geräte")
             addLog("Verlauf: nichts zu leeren")
             return
         }
@@ -931,18 +766,6 @@ class MainActivity : ComponentActivity() {
         val plural = if (removed == 1) "" else "e"
         setStatus("$removed Gerät$plural vergessen")
         addLog("Verlauf geleert · $removed Gerät$plural")
-    }
-
-    private fun handleHello(message: EcosysMessage) {
-        val name = message.payload.optString("deviceName").ifEmpty { transport?.peerName ?: "Gerät" }
-        peerId = message.sender.ifEmpty { null }
-        if (knownPeers.record(message.sender, name, message.payload.optString("platform"))) {
-            savePeers()
-            renderKnownPeers()
-        }
-        setStatus("Empfangen: hello · $name")
-        addLog("← hello · $name")
-        updateClipboardUi()
     }
 
     private fun savePeers() {
@@ -982,8 +805,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
-        if (receiverRegistered) {
+         if (receiverRegistered) {
             runCatching { unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false
         }
