@@ -54,14 +54,22 @@ class NativeNoise {
         private var handle = initialHandle
 
         @Synchronized
-        fun write(payload: ByteArray): ByteArray =
+        fun write(payload: ByteArray): ByteArray = try {
             owner.nativeHandshakeWrite(requireHandle(), payload)
                 ?: error("Noise handshake write failed.")
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
 
         @Synchronized
-        fun read(message: ByteArray): ByteArray =
+        fun read(message: ByteArray): ByteArray = try {
             owner.nativeHandshakeRead(requireHandle(), message)
                 ?: error("Noise handshake message was rejected.")
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
 
         @Synchronized
         fun isFinished(): Boolean = owner.nativeHandshakeFinished(requireHandle())
@@ -104,14 +112,23 @@ class NativeNoise {
                 ?: error("Remote Noise identity is unavailable.")
 
         @Synchronized
-        fun sendPairConfirmation(approved: Boolean): ByteArray =
+        fun sendPairConfirmation(approved: Boolean): ByteArray = try {
             owner.nativeSendPairConfirmation(requireHandle(), approved)
                 ?: error("Local pairing confirmation was rejected.")
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
 
         @Synchronized
         fun receivePairConfirmation(message: ByteArray) {
-            check(owner.nativeReceivePairConfirmation(requireHandle(), message)) {
-                "Remote encrypted pairing confirmation was rejected."
+            try {
+                check(owner.nativeReceivePairConfirmation(requireHandle(), message)) {
+                    "Remote encrypted pairing confirmation was rejected."
+                }
+            } catch (error: Throwable) {
+                close()
+                throw error
             }
         }
 
@@ -158,9 +175,14 @@ class NativeNoise {
                 ?: error("Noise encryption failed.")
 
         @Synchronized
-        fun decrypt(ciphertext: ByteArray): ByteArray =
+        fun decrypt(ciphertext: ByteArray): ByteArray = try {
             owner.nativeDecrypt(requireHandle(), ciphertext)
                 ?: error("Noise authentication or decryption failed.")
+        } catch (error: Throwable) {
+            // Authentication failure is fatal: never reuse this cipher state.
+            close()
+            throw error
+        }
 
         private fun requireHandle(): Long =
             handle.takeIf { it != 0L } ?: error("Secure Noise session has been closed.")
