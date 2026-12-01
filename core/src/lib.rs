@@ -12,7 +12,7 @@ pub mod session;
 pub mod trust;
 
 pub use hello::HelloPayload;
-pub use noise::{HandshakeRole, NoiseHandshake, PendingSession};
+pub use noise::{generate_static_keypair, HandshakeRole, NoiseHandshake, PendingSession, ECOSYS_SERVICE_UUID_BYTES};
 pub use pairing::PairingCode;
 pub use session::SecureSession;
 pub use trust::{InMemoryTrustStore, TrustStore};
