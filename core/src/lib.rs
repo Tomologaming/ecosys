@@ -1,0 +1,39 @@
+//! Transport-independent security primitives for Ecosys.
+//!
+//! This crate deliberately does not implement Bluetooth or file-system access.
+//! Platform shells provide an opaque byte stream and protected secret storage.
+//! Application data must only be sent through an authorized SecureSession.
+
+pub mod frame;
+pub mod noise;
+pub mod pairing;
+pub mod session;
+pub mod trust;
+
+pub use noise::{HandshakeRole, NoiseHandshake, PendingSession};
+pub use pairing::PairingCode;
+pub use session::SecureSession;
+pub use trust::{InMemoryTrustStore, TrustStore};
+
+use thiserror::Error;
+
+/// Maximum plaintext or ciphertext protocol message size.
+pub const MAX_MESSAGE_SIZE: usize = u16::MAX as usize;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("Noise error: {0}")]
+    Noise(#[from] snow::Error),
+    #[error("invalid protocol state")]
+    InvalidState,
+    #[error("remote static key is missing or malformed")]
+    MissingRemoteStatic,
+    #[error("pairing requires confirmation by both users")]
+    PairingNotConfirmed,
+    #[error("message exceeds the protocol size limit")]
+    MessageTooLarge,
+    #[error("trust store error: {0}")]
+    TrustStore(String),
+    #[error("frame is truncated or malformed")]
+    InvalidFrame,
+}
