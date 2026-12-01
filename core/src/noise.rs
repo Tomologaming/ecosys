@@ -83,9 +83,11 @@ impl NoiseHandshake {
         prologue.extend_from_slice(PROTOCOL_LABEL);
         prologue.extend_from_slice(&ECOSYS_SERVICE_UUID_BYTES);
 
+        // snow 0.9.6 builder setters are infallible; validation occurs when
+        // the handshake state is built.
         let builder = Builder::new(params)
-            .local_private_key(local_static_private_key)?
-            .prologue(&prologue)?;
+            .local_private_key(local_static_private_key)
+            .prologue(&prologue);
         let state = match role {
             HandshakeRole::Initiator => builder.build_initiator()?,
             HandshakeRole::Responder => builder.build_responder()?,
