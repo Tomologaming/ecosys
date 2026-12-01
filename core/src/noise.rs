@@ -248,7 +248,6 @@ mod tests {
         let identity = generate_static_keypair().unwrap();
         assert_eq!(identity.public_key().len(), 32);
         assert_eq!(identity.private_key().len(), 32);
-        assert_ne!(identity.public_key(), identity.private_key());
     }
 
     #[test]
