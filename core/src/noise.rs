@@ -20,6 +20,14 @@ pub const ECOSYS_SERVICE_UUID_BYTES: [u8; 16] = [
     0x4D, 0x4F, 0x45, 0x43, 0x4F, 0x59, 0x53, 0x00,
 ];
 
+/// Generate a long-term static identity keypair once during device setup.
+/// The caller must persist the private half in the platform secret store and
+/// must not regenerate it on reconnect or expose it in logs/backups.
+pub fn generate_static_keypair() -> Result<snow::Keypair, CoreError> {
+    let params: NoiseParams = NOISE_PATTERN.parse().map_err(|_| CoreError::InvalidState)?;
+    Ok(Builder::new(params).generate_keypair()?)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandshakeRole {
     Initiator,
