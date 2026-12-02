@@ -16,16 +16,27 @@ security protocol. It is designed to be shared by the native platform shells.
 - Bounded two-byte big-endian stream framing.
 - HELLO payload codec for encrypted handshake payloads.
 
+## Current platform status
+
+The Android app now loads this crate through a narrow JNI bridge and persists its static Noise
+identity wrapped by Android Keystore. Typed Kotlin handle owners can invoke handshake, pairing and
+encrypted-session operations. The live RFCOMM handshake driver is not connected, so Android still
+keeps application messages blocked. Windows, iOS and Web Bluetooth also remain transport-only.
+A successful RFCOMM/GATT connection is only a transport state; it does not authorize HELLO,
+clipboard, file, or other application data. The clients discard legacy payloads before application
+parsing and reject legacy sends rather than downgrade to plaintext. The secure-session gates in the
+native shells remain closed until the complete handshake and authenticated transport are integrated.
+
 ## Not implemented yet
 
-- Native Keychain, Android Keystore, Windows CNG/DPAPI, or Linux secret-store
-  adapters. The in-memory trust store is not suitable for production.
+- Windows CNG/DPAPI and Apple Keychain adapters. Android private-key wrapping and encrypted
+  public-key pin persistence are implemented, but device-backed integration tests are still needed.
 - BLE GATT/L2CAP transports, advertising, scanning, or platform bindings.
 - Handshake timeouts, retry/rate limiting, full transfer state machine,
   chunk/ACK/resume, file hashing, and quarantine file handling.
 - Persistent peer metadata and explicit changed-key warning UI.
 - Fuzz targets, property tests, MITM harness, and independent cryptographic review.
-- End-to-end integration with Android, Windows, iOS, macOS, or Linux apps.
+- Live end-to-end handshake and authenticated RFCOMM framing in Android; native bindings and protected key storage for Windows, iOS and macOS.
 
 Do not enable user-content sending in any client until the secure core is
 integrated on both endpoints, platform secret storage is implemented, and the

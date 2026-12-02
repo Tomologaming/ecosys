@@ -242,7 +242,7 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "paperplane.fill")
-                    Text("Hello senden")
+                    Text("Sicherer Kanal fehlt")
                     Spacer()
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 12, weight: .bold))
@@ -263,10 +263,12 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Sendet eine Ecosys-Testnachricht an das verbundene Gerät.")
+            .disabled(!bluetooth.canSend)
+            .opacity(bluetooth.canSend ? 1 : 0.55)
+            .accessibilityHint("Nutzdaten werden erst nach erfolgreicher Noise-XX-Authentifizierung freigegeben.")
 
-            Text(bluetooth.canSend
-                 ? "Bereit: Nachrichten gehen direkt an das verbundene Gerät."
+            Text(bluetooth.isTransportConnected
+                 ? "Bluetooth ist verbunden. Hello und andere Nutzdaten bleiben blockiert, bis beide Geräte eine authentifizierte Noise-XX-Sitzung verwenden."
                  : "Noch kein Gerät verbunden – oben suchen und verbinden.")
                 .font(.system(size: 12))
                 .foregroundStyle(ink.opacity(0.58))
@@ -312,7 +314,7 @@ struct ContentView: View {
                 }
 
                 if bluetooth.knownPeers.isEmpty {
-                    Text("Noch keine Geräte bekannt. Nach einem Hello trägt sich die Gegenstelle hier ein.")
+                    Text("Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung.")
                         .font(.system(size: 12))
                         .foregroundStyle(ink.opacity(0.62))
                         .fixedSize(horizontal: false, vertical: true)
@@ -341,7 +343,7 @@ struct ContentView: View {
             .padding(16)
             .liquidGlass(cornerRadius: 22)
 
-            Text("iOS teilt noch keine Zwischenablage – die Bestätigung merkt sich deine Entscheidung für später.")
+            Text("Eine lokale Freigabe ist keine kryptografische Geräteidentität. Sichere Kopplung wird noch integriert.")
                 .font(.system(size: 11))
                 .foregroundStyle(ink.opacity(0.55))
                 .padding(.leading, 3)
@@ -372,7 +374,7 @@ struct ContentView: View {
                 tapHaptic()
                 bluetooth.setTrusted(peer.id, !peer.trusted)
             } label: {
-                Text(peer.trusted ? "Entziehen" : "Bestätigen")
+                Text(peer.trusted ? "Freigabe entziehen" : "Lokal freigeben")
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
@@ -381,8 +383,8 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .foregroundStyle(peer.trusted ? ink.opacity(0.75) : blue)
             .accessibilityHint(peer.trusted
-                ? "Nimmt die Bestätigung für \(peer.name) zurück."
-                : "Merkt sich \(peer.name) als bestätigtes Gerät.")
+                ? "Nimmt die lokale Freigabe für \(peer.name) zurück."
+                : "Merkt sich \(peer.name) als lokal freigegeben. Das ist keine kryptografische Bestätigung.")
         }
         .padding(12)
         .liquidGlass(cornerRadius: 18)
@@ -393,8 +395,7 @@ struct ContentView: View {
             peer.platform,
             "zuletzt \(KnownPeers.describeLastSeen(now: KnownPeers.now(), lastSeen: peer.lastSeen))"
         ]
-        if peer.trusted { parts.append("bestätigt") }
-        if peer.id == bluetooth.currentPeerId { parts.append("verbunden") }
+        if peer.trusted { parts.append("lokal freigegeben, nicht kryptografisch") }
         return parts.joined(separator: " · ")
     }
 
@@ -425,12 +426,12 @@ struct ContentView: View {
 
     private var statusColor: Color {
         if bluetooth.canSend { return green }
+        if bluetooth.isTransportConnected { return Color.orange }
         return bluetooth.isReady ? blue : Color.orange
     }
 
     private var statusTitle: String {
-        if bluetooth.connectedName != nil { return "Verbunden" }
-        if bluetooth.hasPeerSubscriber { return "Gerät verbunden" }
+        if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
         return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit"
     }
 

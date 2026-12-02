@@ -34,15 +34,10 @@ internal sealed class EcosysForm : Form
     private readonly Label clipboardDetail = new();
     private readonly RoundedButton clipboardToggle = new();
     private readonly RoundedButton clipboardSendButton = new();
-    private readonly System.Windows.Forms.Timer clipboardTimer = new();
-    private readonly ClipboardSync clipboard = new();
     private readonly KnownPeersCard peersCard = new();
 
     private KnownPeers peers = new();
     private DeviceIdentity? identity;
-    private string localSender = "windows";
-    private string? peerId;
-    private bool clipboardBusy;
 
     public EcosysForm()
     {
@@ -61,9 +56,6 @@ internal sealed class EcosysForm : Form
         BuildUi();
         WireEvents();
 
-        clipboardTimer.Interval = 800;
-        clipboardTimer.Tick += async (_, _) => await PollClipboardAsync();
-
         AddLog("Ecosys gestartet");
         Shown += async (_, _) =>
         {
@@ -74,8 +66,6 @@ internal sealed class EcosysForm : Form
         Resize += (_, _) => LayoutChrome();
         FormClosed += async (_, _) =>
         {
-            clipboardTimer.Stop();
-            clipboardTimer.Dispose();
             identity?.Dispose();
             await transport.DisposeAsync();
         };
@@ -313,7 +303,7 @@ internal sealed class EcosysForm : Form
 
         var idCaption = new Label
         {
-            Text = "GERÄTE-ID",
+            Text = "GERÄTE-ID · LEGACY",
             Font = Theme.Section,
             ForeColor = Theme.Faint,
             AutoSize = true,
@@ -356,7 +346,6 @@ internal sealed class EcosysForm : Form
             localIdLabel.Text = deviceId.Length > 14
                 ? $"{deviceId[..10]}…{deviceId[^4..]}"
                 : deviceId;
-            localSender = $"windows-{deviceId}";
         }
         catch (Exception ex)
         {
@@ -483,7 +472,7 @@ internal sealed class EcosysForm : Form
         connectionDetail.Location = new Point(16, 38);
         connectionDetail.BackColor = Color.Transparent;
 
-        sendButton.Text = "Hello senden";
+        sendButton.Text = "Sicherer Kanal fehlt";
         sendButton.Size = new Size(132, 36);
         sendButton.Location = new Point(16, 62);
         sendButton.FillColor = Theme.Green;
@@ -537,7 +526,7 @@ internal sealed class EcosysForm : Form
         clipboardDetail.Size = new Size(DefaultCardWidth - 32, 30);
         clipboardDetail.BackColor = Color.Transparent;
 
-        clipboardToggle.Text = "Teilen aktivieren";
+        clipboardToggle.Text = "Sicheres Teilen";
         clipboardToggle.Size = new Size(150, 34);
         clipboardToggle.Location = new Point(16, 78);
         clipboardToggle.FillColor = Color.FromArgb(232, 238, 242);
@@ -550,7 +539,7 @@ internal sealed class EcosysForm : Form
         clipboardToggle.Enabled = false;
         clipboardToggle.Click += async (_, _) => await ToggleClipboardSharingAsync();
 
-        clipboardSendButton.Text = "Jetzt senden";
+        clipboardSendButton.Text = "Noch nicht verfügbar";
         clipboardSendButton.Size = new Size(112, 34);
         clipboardSendButton.Location = new Point(176, 78);
         clipboardSendButton.FillColor = Theme.Green;
@@ -635,7 +624,7 @@ internal sealed class EcosysForm : Form
         {
             AddLog($"Verbinde mit {device.Name}");
             await transport.ConnectAsync(device);
-            SetConnection(device.Name, $"Verbunden über {device.Detail}");
+            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zur Noise-XX-Integration gesperrt");
             AddLog($"Verbunden mit {device.Name}");
         }
         catch (Exception ex)
@@ -647,22 +636,11 @@ internal sealed class EcosysForm : Form
         }
     }
 
-    private async Task SendHelloAsync()
+    private Task SendHelloAsync()
     {
-        try
-        {
-            var message = EcosysMessage.Hello(localSender, Environment.MachineName, "windows");
-            await transport.SendAsync(message.ToJsonString());
-            SetStatus("Hello gesendet");
-            AddLog("→ hello gesendet");
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Senden fehlgeschlagen");
-            AddLog($"Senden fehlgeschlagen: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "Ecosys",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        SetStatus(SecureSessionGate.BlockedReason);
+        AddLog("Hello blockiert: Noise-XX-Sitzung ist noch nicht integriert");
+        return Task.CompletedTask;
     }
 
     private async Task DisconnectAsync()
@@ -681,51 +659,10 @@ internal sealed class EcosysForm : Form
 
     private void OnMessage(string raw)
     {
-        if (InvokeRequired)
-        {
-            BeginInvoke(() => OnMessage(raw));
-            return;
-        }
-
-        ReceivedMessage.TryParse(raw, out var received);
-
-        if (received?.Type == "hello")
-        {
-            if (!string.IsNullOrWhiteSpace(received.Sender))
-                peerId = received.Sender;
-
-            if (peers.Record(peerId, received.DeviceName, received.Platform,
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-            {
-                SavePeers();
-                RefreshPeers();
-            }
-
-            UpdateClipboardUi();
-        }
-
-        if (received?.Type == "clipboard.set")
-        {
-            HandleIncomingClipboard(raw);
-            return;
-        }
-
-        if (received?.Type == "clipboard.state")
-        {
-            if (EcosysMessage.TryParseClipboardState(raw, out var enabled, out _))
-            {
-                SetStatus(enabled ? "Gegenstelle teilt Zwischenablage" : "Gegenstelle teilt nicht");
-                AddLog($"← clipboard.state · {(enabled ? "an" : "aus")}");
-            }
-            return;
-        }
-
-        var text = received is null
-            ? $"← {Truncate(raw, 48)}"
-            : $"← {received.Type}{(string.IsNullOrWhiteSpace(received.DeviceName) ? "" : " · " + received.DeviceName)}";
-
-        SetStatus(text);
-        AddLog(text + (received?.Sender is { Length: > 0 } sender ? $" ({Truncate(sender, 18)})" : ""));
+        // BluetoothTransport must only raise MessageReceived for authenticated,
+        // decrypted application bytes. Its legacy parser is intentionally off.
+        AddLog("Unverschlüsselte eingehende Nutzdaten verworfen");
+        SetStatus(SecureSessionGate.BlockedReason);
     }
 
     private void SetStatus(string message)
@@ -739,7 +676,7 @@ internal sealed class EcosysForm : Form
         statusLabel.Text = message;
         var connected = transport.IsConnected;
         statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
-        sendButton.Enabled = connected;
+        sendButton.Enabled = false;
         disconnectButton.Enabled = connected;
         UpdateClipboardUi();
     }
@@ -755,15 +692,12 @@ internal sealed class EcosysForm : Form
         var connected = transport.IsConnected;
         connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
         connectionDetail.Text = detail;
-        sendButton.Enabled = connected;
+        sendButton.Enabled = false;
         disconnectButton.Enabled = connected;
         statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
 
         if (!connected)
         {
-            clipboard.SetEnabled(false);
-            clipboardTimer.Stop();
-            peerId = null;
             RefreshPeers();
         }
 
@@ -775,220 +709,29 @@ internal sealed class EcosysForm : Form
     private void UpdateClipboardUi()
     {
         var connected = transport.IsConnected;
-        var sharing = clipboard.Enabled;
-        var trusted = peers.IsTrusted(peerId);
-
-        clipboardToggle.Text = sharing ? "Teilen beenden" : "Teilen aktivieren";
-        clipboardToggle.Enabled = connected;
-        clipboardSendButton.Enabled = connected && sharing;
-
-        clipboardDetail.Text = !connected
-            ? "Verbinde zuerst ein Gerät."
-            : peerId is null
-                ? "Sende zuerst Hello, damit die Gegenstelle bekannt ist."
-                : sharing
-                    ? $"An · Text wird in beide Richtungen übertragen{(trusted ? " (bestätigtes Gerät)." : ".")}"
-                    : trusted
-                        ? "Aus · Gerät ist bestätigt, Teilen bleibt eine bewusste Aktion."
-                        : "Aus · Gerät ist nicht bestätigt. Aktivieren verlangt eine Freigabe.";
+        clipboardToggle.Text = "Sicheres Teilen (in Vorbereitung)";
+        clipboardToggle.Enabled = false;
+        clipboardSendButton.Enabled = false;
+        clipboardDetail.Text = connected
+            ? SecureSessionGate.BlockedReason
+            : "Verbinde zuerst ein Gerät.";
     }
 
-    private static string? ReadClipboardText()
+    private Task ShareClipboardAsync(bool force = false)
     {
-        try
-        {
-            return Clipboard.ContainsText() ? Clipboard.GetText() : null;
-        }
-        catch (ExternalException)
-        {
-            // Another process holds the clipboard open; the next poll retries.
-            return null;
-        }
-    }
-
-    private static bool TrySetClipboard(string text)
-    {
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            try
-            {
-                Clipboard.SetDataObject(text, true);
-                return true;
-            }
-            catch (ExternalException)
-            {
-                Thread.Sleep(40);
-            }
-        }
-
-        return false;
-    }
-
-    private async Task PollClipboardAsync()
-    {
-        if (clipboardBusy)
-            return;
-
-        clipboardBusy = true;
-        try
-        {
-            await ShareClipboardAsync();
-        }
-        finally
-        {
-            clipboardBusy = false;
-        }
-    }
-
-    private async Task ShareClipboardAsync(bool force = false)
-    {
-        if (!clipboard.Enabled)
-        {
-            if (force)
-            {
-                SetStatus("Zwischenablage ist aus");
-                AddLog("Zwischenablage: erst teilen aktivieren");
-            }
-            return;
-        }
-
-        if (!transport.IsConnected)
-        {
-            if (force)
-            {
-                SetStatus("Kein Gerät verbunden");
-                AddLog("Zwischenablage braucht eine Verbindung");
-            }
-            return;
-        }
-
         if (force)
-            clipboard.AllowResend();
-
-        var update = clipboard.Outgoing(ReadClipboardText());
-        if (update is null)
         {
-            if (force)
-            {
-                SetStatus("Nichts zu senden");
-                AddLog("Zwischenablage leer oder zu groß");
-            }
-            return;
+            SetStatus(SecureSessionGate.BlockedReason);
+            AddLog("Zwischenablage blockiert: kein authentifizierter Noise-XX-Kanal");
         }
-
-        try
-        {
-            await transport.SendAsync(EcosysMessage.ClipboardSet(localSender, update).ToJsonString());
-            SetStatus("Zwischenablage gesendet");
-            AddLog($"→ clipboard.set · {update.Text.Length} Zeichen");
-        }
-        catch (Exception ex)
-        {
-            AddLog($"→ clipboard.set fehlgeschlagen: {ex.Message}");
-        }
+        return Task.CompletedTask;
     }
 
-    private void HandleIncomingClipboard(string raw)
+    private Task ToggleClipboardSharingAsync()
     {
-        if (!EcosysMessage.TryParseClipboard(raw, out var text, out var hash, out var bytes))
-        {
-            AddLog("← clipboard.set ignoriert");
-            return;
-        }
-
-        var applied = clipboard.Incoming(text, hash, bytes);
-        if (applied is null)
-        {
-            AddLog("← clipboard.set ignoriert");
-            return;
-        }
-
-        if (!TrySetClipboard(applied.Text))
-        {
-            AddLog("Zwischenablage konnte nicht gesetzt werden");
-            return;
-        }
-
-        SetStatus("Zwischenablage empfangen");
-        AddLog($"← clipboard.set · {applied.Text.Length} Zeichen");
-        UpdateClipboardUi();
-    }
-
-    private async Task ToggleClipboardSharingAsync()
-    {
-        if (!transport.IsConnected)
-        {
-            SetStatus("Kein Gerät verbunden");
-            AddLog("Zwischenablage braucht eine Verbindung");
-            return;
-        }
-
-        if (clipboard.Enabled)
-        {
-            clipboard.SetEnabled(false);
-            clipboardTimer.Stop();
-            await SendClipboardStateAsync(false);
-            SetStatus("Teilen beendet");
-            AddLog("Zwischenablage: aus");
-            UpdateClipboardUi();
-            return;
-        }
-
-        if (peerId is null)
-        {
-            SetStatus("Gerät noch nicht erkannt");
-            AddLog("Zwischenablage: erst Hello senden");
-            return;
-        }
-
-        if (!peers.IsTrusted(peerId))
-        {
-            var name = peers.Find(peerId)?.Name ?? "Die Gegenstelle";
-            var confirm = MessageBox.Show(
-                this,
-                $"{name} ist auf diesem Rechner noch nicht bestätigt.\n\nDie Zwischenablage läuft im Klartext über Bluetooth – die verschlüsselte Sitzung ist noch nicht fertig.\n\nGerät bestätigen und Teilen aktivieren?",
-                "Gerät bestätigen",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-
-            if (confirm != DialogResult.Yes)
-                return;
-
-            peers.SetTrusted(peerId, true);
-            SavePeers();
-            RefreshPeers();
-            AddLog($"{name} bestätigt");
-        }
-
-        clipboard.SetEnabled(true);
-        clipboardTimer.Start();
-        await SendClipboardStateAsync(true);
-        SetStatus("Teilen aktiv");
-        AddLog("Zwischenablage: an");
-        UpdateClipboardUi();
-        await ShareClipboardAsync();
-    }
-
-    private async Task StopClipboardSharingAsync()
-    {
-        clipboard.SetEnabled(false);
-        clipboardTimer.Stop();
-        await SendClipboardStateAsync(false);
-        AddLog("Zwischenablage: aus (Gerät nicht mehr bestätigt)");
-        UpdateClipboardUi();
-    }
-
-    private async Task SendClipboardStateAsync(bool enabled)
-    {
-        try
-        {
-            await transport.SendAsync(EcosysMessage.ClipboardState(localSender, enabled).ToJsonString());
-        }
-        catch (Exception ex)
-        {
-            AddLog($"clipboard.state nicht gesendet: {ex.Message}");
-        }
+        SetStatus(SecureSessionGate.BlockedReason);
+        AddLog("Zwischenablage kann erst nach sicherer Kopplung aktiviert werden");
+        return Task.CompletedTask;
     }
 
     // ------------------------------------------------------- known peers
@@ -1006,7 +749,7 @@ internal sealed class EcosysForm : Form
 
     private void RefreshPeers()
     {
-        peersCard.Refresh(peers.List, peerId);
+        peersCard.Refresh(peers.List, null);
         content.Relayout();
     }
 
@@ -1021,11 +764,12 @@ internal sealed class EcosysForm : Form
             return;
 
         SavePeers();
-        AddLog(trusted ? $"{peer.Name} bestätigt" : $"Bestätigung für {peer.Name} entzogen");
-        SetStatus(trusted ? $"{peer.Name} bestätigt" : $"{peer.Name} ist nicht mehr bestätigt");
-
-        if (!trusted && id == peerId && clipboard.Enabled)
-            _ = StopClipboardSharingAsync();
+        AddLog(trusted
+            ? $"{peer.Name} lokal freigegeben (keine kryptografische Bestätigung)"
+            : $"Lokale Freigabe für {peer.Name} entzogen");
+        SetStatus(trusted
+            ? $"{peer.Name} lokal freigegeben"
+            : $"Lokale Freigabe für {peer.Name} entzogen");
 
         RefreshPeers();
         UpdateClipboardUi();
@@ -1036,7 +780,7 @@ internal sealed class EcosysForm : Form
         var removed = peers.ForgetUntrusted();
         if (removed == 0)
         {
-            SetStatus("Verlauf enthält nur bestätigte Geräte");
+            SetStatus("Verlauf enthält nur lokal freigegebene Geräte");
             AddLog("Verlauf: nichts zu leeren");
             return;
         }

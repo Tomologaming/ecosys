@@ -9,7 +9,7 @@ struct KnownPeer: Identifiable, Equatable {
     let trusted: Bool
 }
 
-/// Local history of peers plus the user's confirmation for each of them.
+/// Local history of peers plus a legacy local UI approval flag; not cryptographic trust.
 ///
 /// State and rules only — no UIKit or SwiftUI types — so the cap, the
 /// sanitising, the tolerant decoding and the trust check stay independent of
@@ -45,12 +45,12 @@ final class KnownPeers {
         return peers[key]
     }
 
-    /// True only for a device the user confirmed; unknown ids are never trusted.
+    /// True only for a local UI approval. This does not authenticate a peer cryptographically.
     func isTrusted(_ id: String?) -> Bool {
         find(id)?.trusted == true
     }
 
-    /// Records a sighting. Trust survives, the name and the timestamp do not.
+    /// Records a sighting. Local approval survives, the name and timestamp do not.
     /// Returns true when the stored entry changed and the caller should persist.
     @discardableResult
     func record(id: String?, name: String?, platform: String?, now: Int64 = KnownPeers.now()) -> Bool {
@@ -92,9 +92,8 @@ final class KnownPeers {
         return peers.removeValue(forKey: key) != nil
     }
 
-    /// Clears the history of devices that were never confirmed. Confirmed
-    /// devices stay, because dropping them would silently revoke a decision the
-    /// user made. Returns how many entries were removed.
+    /// Clears entries without a local UI approval. An approval is not a Noise
+    /// public-key pin. Returns how many entries were removed.
     @discardableResult
     func forgetUntrusted() -> Int {
         let before = peers.count

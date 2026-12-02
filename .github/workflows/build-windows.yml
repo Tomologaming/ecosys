@@ -1,6 +1,14 @@
 name: Build Windows Client
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "core/**"
+      - "icon/**"
+      - "global.json"
+      - ".github/workflows/build-windows.yml"
   push:
     branches: [main]
     paths:

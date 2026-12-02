@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f4f5f7">
-<meta name="description" content="Ecosys Bridge: Dateien direkt zwischen deinen Geräten übertragen – ohne Cloud und ohne Konto.">
+<meta name="description" content="Ecosys Bridge: Dateien lokal auswählen und für einen späteren sicheren Gerätetransfer vorbereiten – ohne Cloud und ohne Konto.">
 <link rel="icon" href="favicon.png" type="image/png" sizes="512x512">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta property="og:title" content="Ecosys Bridge — Dateien, direkt verbunden">
-<meta property="og:description" content="Dateien direkt zwischen deinen Geräten. Ohne Cloud, ohne Konto.">
+<meta property="og:title" content="Ecosys Bridge — lokale Dateiauswahl">
+<meta property="og:description" content="Dateien lokal auswählen. Sicherer Gerätetransfer folgt nach Noise-XX-Integration.">
 <meta property="og:type" content="website">
-<title>Ecosys Bridge — Dateien, direkt verbunden</title>
+<title>Ecosys Bridge — lokale Dateiauswahl</title>
 <style data-section-id="01a18471-9c1d-7683-b711-b0c52ff422b0">
 :root{--ink:#e9f0f3;--muted:#a4b4ba;--dim:#788d97;--navy:#101d30;--deep:#0b1422;--panel:#17283b;--line:rgba(188,216,221,.13);--mint:#59e7b7;--mint-dark:#183f3a;--coral:#ff9879;--gold:#ebc97c;--font-head:'Space Grotesk',sans-serif;--font-body:'DM Sans',sans-serif}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--deep);color:var(--ink);font:15px/1.5 var(--font-body);min-height:100vh;background-image:radial-gradient(ellipse at 73% 0%,rgba(46,109,100,.18),transparent 32%),linear-gradient(115deg,rgba(255,255,255,.016) 1px,transparent 1px),linear-gradient(25deg,rgba(255,255,255,.012) 1px,transparent 1px);background-size:auto,42px 42px,42px 42px;background-position:center top}
@@ -49,12 +49,12 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
   </header>
   <main id="top" data-section-id="01a18471-9c1d-7925-a1eb-0f670f8f60b9">
     <section class="hero" aria-labelledby="heroTitle" data-section-id="01a18471-9c1d-7935-b502-e74ccd8acc8d">
-      <div><div class="eyebrow">Dateien ohne Umweg</div><h1 id="heroTitle" data-section-id="01a18471-9c1d-7948-b526-c1bd2dbea2a6">Alles bereit.<br><em>Zum Teilen.</em></h1><p data-section-id="01a18471-9c1d-7955-b44e-1e898c995806">Wähle Dateien auf diesem Gerät aus und nutze den verfügbaren Ecosys- oder iOS-Übergabeweg. Klar gestaltet, ohne unnötige Schritte.</p></div>
-      <div class="hero-side"><strong>Ein Browser. Ein direkter Weg.</strong>Bluetooth wird nur nach deiner Freigabe verbunden. Für Browser ohne passenden Funkzugriff gibt es eine ehrliche Übergabe-Option.</div>
+      <div><div class="eyebrow">Dateien bleiben lokal</div><h1 id="heroTitle" data-section-id="01a18471-9c1d-7948-b526-c1bd2dbea2a6">Lokal bereit.<br><em>Sicher teilen folgt.</em></h1><p data-section-id="01a18471-9c1d-7955-b44e-1e898c995806">Wähle Dateien auf diesem Gerät aus und bereite sie lokal vor. Die direkte Geräteübertragung wird erst nach der authentifizierten Noise-XX-Integration freigegeben.</p></div>
+      <div class="hero-side"><strong>Ein Browser. Lokale Vorbereitung.</strong>Bluetooth kann nach deiner Freigabe verbunden werden. Dateiübertragung bleibt bis zur sicheren Geräteauthentifizierung deaktiviert.</div>
     </section>
     <div class="grid">
       <section class="panel transfer" aria-labelledby="sendTitle" data-section-id="01a18471-9c1d-797c-bf0f-7dec0a7728f5">
-        <div class="panel-heading"><div><h2 id="sendTitle" data-section-id="01a18471-9c1d-7992-bbb7-8dcc5541037c">Bereit zum Senden</h2><p data-section-id="01a18471-9c1d-7996-b30c-a1c99df074d3">Lege Dateien ab oder wähle sie von diesem Gerät.</p></div><div class="count-badge"><b id="queueCount">0 Dateien</b> · <span id="queueSize">0 B</span></div></div>
+        <div class="panel-heading"><div><h2 id="sendTitle" data-section-id="01a18471-9c1d-7992-bbb7-8dcc5541037c">Dateien lokal auswählen</h2><p data-section-id="01a18471-9c1d-7996-b30c-a1c99df074d3">Wähle Dateien aus. Sie bleiben lokal, bis ein sicherer, authentifizierter Transfer verfügbar ist.</p></div><div class="count-badge"><b id="queueCount">0 Dateien</b> · <span id="queueSize">0 B</span></div></div>
         <div id="browserBanner" class="browser-banner" role="status"></div>
         <label class="dropzone" id="dropzone" for="filePicker" tabindex="0" aria-label="Dateien auswählen oder hier ablegen">
           <input class="file-input" type="file" id="filePicker" multiple>
@@ -62,7 +62,7 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
         </label>
         <div class="queue-head"><h3 data-section-id="01a18471-9c1d-7a06-98cf-43c6afef5d3d">Deine Auswahl</h3><button class="subtle-button" id="clearQueue" type="button" hidden>Alles entfernen</button></div>
         <div class="queue" id="queue" aria-live="polite"><div class="empty-queue">Noch keine Dateien ausgewählt.</div></div>
-        <div class="queue-footer"><div class="privacy-note"><svg width="14" height="14" viewbox="0 0 24 24" fill="none" data-section-id="01a18471-9c1d-7a47-9ad8-d5699792cd1e"><path d="M12 3 5 6v5.5c0 4.3 2.9 7.7 7 9.5 4.1-1.8 7-5.2 7-9.5V6l-7-3Z" stroke="currentColor" stroke-width="1.6"/><path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Keine Serverkopie · Versand startet erst nach Klick</span></div><button class="primary-button" id="sendButton" type="button" disabled><svg width="15" height="15" viewbox="0 0 24 24" fill="none" data-section-id="01a18471-9c1d-7a6e-a61f-739e8d016278"><path d="M21 3 10.5 13.5M21 3l-6.7 18-3.8-7.5L3 9.7 21 3Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="sendLabel">Gerät verbinden</span></button></div>
+        <div class="queue-footer"><div class="privacy-note"><svg width="14" height="14" viewbox="0 0 24 24" fill="none" data-section-id="01a18471-9c1d-7a47-9ad8-d5699792cd1e"><path d="M12 3 5 6v5.5c0 4.3 2.9 7.7 7 9.5 4.1-1.8 7-5.2 7-9.5V6l-7-3Z" stroke="currentColor" stroke-width="1.6"/><path d="m9 12 2 2 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Keine Serverkopie · Dateiübertragung derzeit deaktiviert</span></div><button class="primary-button" id="sendButton" type="button" disabled><svg width="15" height="15" viewbox="0 0 24 24" fill="none" data-section-id="01a18471-9c1d-7a6e-a61f-739e8d016278"><path d="M21 3 10.5 13.5M21 3l-6.7 18-3.8-7.5L3 9.7 21 3Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="sendLabel">Sicherer Kanal fehlt</span></button></div>
       </section>
       <aside class="side" aria-label="Verbindung und Gerätekompatibilität" data-section-id="01a18471-9c1d-7a9c-a089-3746dfee3211">
         <section class="panel connect-panel" aria-labelledby="connectionTitle" data-section-id="01a18471-9c1d-7aaa-b100-dd98a1a265c8">
@@ -80,16 +80,16 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
         </section>
         <section class="panel mode-panel" data-section-id="01a18471-9c1d-7bb4-b057-70601a6778c6">
           <h3 data-section-id="01a18471-9c1d-7bbe-b802-5c2462b2eaed">Was diese Vorschau kann</h3>
-          <div class="mode-row"><span class="mode-icon">↗</span><div class="mode-copy"><b>Senden an kompatibles Ecosys BLE</b>Verwendet den dokumentierten Datei-Nachrichtenfluss; erfordert Geräte mit passendem Empfänger.</div></div>
-          <div class="mode-row"><span class="mode-icon">↙</span><div class="mode-copy"><b>Datei lokal herunterladen</b>Empfangene Datei-Nachrichten werden nach Größenprüfung als Download angeboten.</div></div>
-          <div class="mode-row"><span class="mode-icon">⌁</span><div class="mode-copy"><b>iPhone: Teilen-Menü</b>Übergibt ausgewählte Dateien an iOS-Apps. Ecosys muss im Teilen-Menü verfügbar sein.</div></div>
+          <div class="mode-row"><span class="mode-icon">↗</span><div class="mode-copy"><b>Sicherer Dateitransfer (gesperrt)</b>Der alte Klartext-Dateifluss ist deaktiviert. Versand startet erst nach Noise-XX-Authentifizierung auf beiden Geräten.</div></div>
+          <div class="mode-row"><span class="mode-icon">↙</span><div class="mode-copy"><b>Dateieingang (gesperrt)</b>Eingehende BLE-Nutzdaten werden bis zur authentifizierten Noise-XX-Sitzung verworfen.</div></div>
+          <div class="mode-row"><span class="mode-icon">⌁</span><div class="mode-copy"><b>iPhone: lokale Übergabe</b>Die Ecosys Share Extension kann Inhalte lokal importieren; eine Geräteübertragung ist noch nicht verfügbar.</div></div>
         </section>
       </aside>
     </div>
     <footer class="footnote" data-section-id="01a18471-9c1d-7bf5-b1f0-6b12ebef338c"><span>ECOSYS BRIDGE · Browser-Prototyp · Geräteberechtigungen werden vom Browser verwaltet.</span><a href="#" id="helpFooter">Kompatibilität &amp; Sicherheit</a></footer>
   </main>
 </div>
-<dialog class="modal" id="helpDialog" aria-labelledby="helpTitle"><div class="modal-inner"><div class="modal-head"><div><div class="eyebrow">Vor dem Verbinden</div><h2 id="helpTitle" data-section-id="01a18471-9c1d-7c21-869c-9fe4c8c96af6">Kompatibilität, ehrlich erklärt.</h2></div><button class="plain-icon" id="closeHelp" aria-label="Dialog schließen">×</button></div><div class="small-label">Windows</div><p data-section-id="01a18471-9c1d-7c33-b377-7c0473ecf6e7">Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen. Der aktuell geprüfte Windows-Empfänger kennt Datei-Nachrichten über BLE. Ein erfolgreicher Schreibvorgang bestätigt aber nicht, dass die Ziel-App die Datei dauerhaft gespeichert hat.</p><div class="small-label">Android</div><p data-section-id="01a18471-9c1d-7c3e-afb2-e437c2aaac18">Die aktuelle Android-App verwendet Bluetooth Classic/RFCOMM und zeigt einen Hello-Test. Browser-Web-Bluetooth spricht BLE, nicht RFCOMM; eine direkte Dateiübergabe an diese Android-App ist daher in dieser Vorschau nicht verfügbar.</p><div class="small-label">iPhone / iPad</div><p data-section-id="01a18471-9c1d-7c4c-8eb1-0555093f45d8">Safari stellt Websites kein Web Bluetooth bereit. Du kannst versuchen, Dateien über das iOS-Teilen-Menü an Ecosys zu übergeben. Das nutzt die native Erweiterung – der von dir beschriebene Menüfehler kann dadurch weiterhin auftreten.</p><div class="small-label">Sicherheitsgrenze</div><p data-section-id="01a18471-9c1d-7c56-ac5a-f307958e27a1">Diese Vorschau verwendet den Ecosys-Dateinachrichtenfluss, belegt aber keine vollständige authentifizierte oder verschlüsselte Sitzung. Verwende sie nicht für vertrauliche Dateien. Die Website sendet keine Dateien an einen Webserver.</p><div class="modal-actions"><button class="primary-button" id="understood" type="button">Verstanden</button></div></div></dialog>
+<dialog class="modal" id="helpDialog" aria-labelledby="helpTitle"><div class="modal-inner"><div class="modal-head"><div><div class="eyebrow">Vor dem Verbinden</div><h2 id="helpTitle" data-section-id="01a18471-9c1d-7c21-869c-9fe4c8c96af6">Kompatibilität, ehrlich erklärt.</h2></div><button class="plain-icon" id="closeHelp" aria-label="Dialog schließen">×</button></div><div class="small-label">Windows</div><p data-section-id="01a18471-9c1d-7c33-b377-7c0473ecf6e7">Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen. Die Bluetooth-Verbindung bleibt verfügbar, Datei-Nachrichten sind bis zur authentifizierten Noise-XX-Sitzung deaktiviert.</p><div class="small-label">Android</div><p data-section-id="01a18471-9c1d-7c3e-afb2-e437c2aaac18">Die aktuelle Android-App verwendet Bluetooth Classic/RFCOMM. Browser-Web-Bluetooth spricht BLE, nicht RFCOMM; eine direkte Verbindung ist damit nicht verfügbar. Auch der native HELLO-Test bleibt bis zur sicheren Session deaktiviert.</p><div class="small-label">iPhone / iPad</div><p data-section-id="01a18471-9c1d-7c4c-8eb1-0555093f45d8">Safari stellt Websites kein Web Bluetooth bereit. Du kannst Inhalte über das iOS-Teilen-Menü lokal an die Ecosys-Erweiterung übergeben; die Erweiterung überträgt sie derzeit nicht an ein Gerät.</p><div class="small-label">Sicherheitsgrenze</div><p data-section-id="01a18471-9c1d-7c56-ac5a-f307958e27a1">Die Website kann BLE-Geräte erkennen und verbinden. Dateiübertragung, HELLO und eingehende Nutzdaten sind bis zur authentifizierten Noise-XX-Sitzung deaktiviert. Die Dateiauswahl bleibt lokal; die Website sendet keine Dateien an einen Webserver.</p><div class="modal-actions"><button class="primary-button" id="understood" type="button">Verstanden</button></div></div></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script data-section-id="01a18471-9c1d-7c74-a589-f26f7af01b79">
 (() => {
@@ -99,19 +99,8 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
   const TX = '6e6f4d4f-0003-4d4f-4d4f-45434f595300';
   const RX = '6e6f4d4f-0004-4d4f-4d4f-45434f595300';
 
-  const PROTOCOL = 'ecosys/1';
-  const SENDER = 'ecosys-web-bridge';
-  const HEADER = 10;              // ECS1 header: magic + frame id + index + count
-  const MAX_FRAME_PAYLOAD = 170;  // 180-byte frames fit the common 185-byte ATT MTU
-  const MIN_FRAME_PAYLOAD = 10;   // 20-byte ATT value at the 23-byte default MTU, minus the header
-  const CHUNK_BYTES = 1024;       // file bytes per file.chunk message
-  const MAX_FILE_BYTES = 200 * 1024 * 1024;
-
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
   const queue = [];
-  const state = { device: null, server: null, tx: null, rx: null, frameId: 700, rxFrame: null, incoming: null, toastTimer: null, busy: false, sequence: 0 };
-  let framePayload = MAX_FRAME_PAYLOAD;
+  const state = { device: null, server: null, tx: null, rx: null, toastTimer: null, sequence: 0 };
 
   const $ = id => document.getElementById(id);
   const filePicker = $('filePicker'), dropzone = $('dropzone'), queueNode = $('queue');
@@ -158,9 +147,9 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
     queueNode.replaceChildren();
     $('queueCount').textContent = `${queue.length} ${queue.length === 1 ? 'Datei' : 'Dateien'}`;
     $('queueSize').textContent = formatBytes(queue.reduce((n, x) => n + x.file.size, 0));
-    $('sendButton').disabled = queue.length === 0 || state.busy;
+    $('sendButton').disabled = true;
     $('clearQueue').hidden = queue.length === 0;
-    $('sendLabel').textContent = state.tx ? 'Jetzt senden' : (canShareFiles() ? 'Mit Ecosys teilen' : 'Gerät verbinden');
+    $('sendLabel').textContent = 'Sicherer Kanal fehlt';
 
     if (!queue.length) {
       const empty = document.createElement('div');
@@ -247,256 +236,28 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
 
   // ---------------------------------------------------------------- framing
 
-  function nextFrameId() {
-    state.frameId = (state.frameId + 1) & 0xffff;
-    return state.frameId;
-  }
-
-  function makeFrame(id, index, count, payload) {
-    const out = new Uint8Array(HEADER + payload.length);
-    out.set([0x45, 0x43, 0x53, 0x31], 0);
-    const v = new DataView(out.buffer);
-    v.setUint16(4, id, true);
-    v.setUint16(6, index, true);
-    v.setUint16(8, count, true);
-    out.set(payload, HEADER);
-    return out;
-  }
-
-  function envelope(type, payload) {
-    return {
-      protocol: PROTOCOL,
-      type,
-      messageId: uuid(),
-      sender: SENDER,
-      timestamp: Date.now(),
-      payload: payload || {}
-    };
-  }
-
-  async function writeFramed(bytes) {
-    for (;;) {
-      const count = Math.max(1, Math.ceil(bytes.length / framePayload));
-      if (count > 0xffff) throw new Error('Nachricht ist für BLE zu groß.');
-      const id = nextFrameId();
-      try {
-        for (let i = 0; i < count; i++) {
-          const part = bytes.subarray(i * framePayload, Math.min(bytes.length, (i + 1) * framePayload));
-          await state.tx.writeValueWithResponse(makeFrame(id, i, count, part));
-        }
-        return;
-      } catch (err) {
-        // A peer with the default ATT MTU only accepts 20-byte writes. Restart the
-        // message with the minimal frame size; the new frame id resets the peer's
-        // reassembler, so the aborted attempt cannot corrupt the stream.
-        if (framePayload <= MIN_FRAME_PAYLOAD) throw err;
-        framePayload = MIN_FRAME_PAYLOAD;
-      }
-    }
-  }
-
-  async function writeMessage(message) {
-    if (!state.tx) throw new Error('Keine aktive Ecosys-Bluetoothverbindung.');
-    await writeFramed(encoder.encode(JSON.stringify(message)));
-  }
-
   // --------------------------------------------------------------- receiving
 
-  function readU16(v, i) { return v.getUint16(i, true); }
-
   function onFrame(event) {
-    try {
-      const view = event.target.value;
-      const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-      if (!bytes.length) return;
+    // Drop all incoming BLE application bytes before any frame or message parser.
 
-      const framed = bytes.length >= HEADER &&
-        bytes[0] === 0x45 && bytes[1] === 0x43 && bytes[2] === 0x53 && bytes[3] === 0x31;
-
-      // Native peers (Windows, iOS) also write plain UTF-8 JSON for small messages.
-      if (!framed) {
-        consumeMessage(decoder.decode(bytes));
-        return;
-      }
-
-      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const id = readU16(v, 4), index = readU16(v, 6), count = readU16(v, 8);
-      if (!count || index >= count) return;
-      if (index === 0) state.rxFrame = { id, count, next: 0, parts: [] };
-      const f = state.rxFrame;
-      if (!f || f.id !== id || f.count !== count || f.next !== index) { state.rxFrame = null; return; }
-      f.parts.push(bytes.slice(HEADER));
-      f.next++;
-      if (f.next !== f.count) return;
-
-      const total = f.parts.reduce((n, p) => n + p.length, 0);
-      const joined = new Uint8Array(total);
-      let offset = 0;
-      for (const p of f.parts) { joined.set(p, offset); offset += p.length; }
-      state.rxFrame = null;
-      consumeMessage(decoder.decode(joined));
-    } catch (err) {
-      console.warn('Ecosys BLE Nachricht konnte nicht gelesen werden', err);
+    if (event?.target?.value?.byteLength) {
+      $('stateText').textContent = 'Eingehende Nutzdaten verworfen: sicherer Noise-XX-Kanal fehlt.';
     }
-  }
-
-  function consumeMessage(text) {
-    let message;
-    try {
-      message = JSON.parse(text);
-    } catch {
-      console.warn('Ecosys: ungültiges JSON empfangen');
-      return;
-    }
-    handleMessage(message);
-  }
-
-  function handleMessage(message) {
-    if (!message || message.protocol !== PROTOCOL || typeof message.type !== 'string') return;
-    const payload = (message.payload && typeof message.payload === 'object') ? message.payload : {};
-
-    if (message.type === 'hello' || message.type === 'hello.ack') {
-      const name = payload.deviceName || message.sender || 'Gerät';
-      $('stateText').textContent = `${message.type} empfangen · ${name}`;
-      if (message.type === 'hello') $('connectionName').textContent = name;
-      toast(`Ecosys-Nachricht von ${name} empfangen.`, 'info');
-      return;
-    }
-
-    if (message.type === 'file.start') {
-      const size = Number(payload.size), chunks = Number(payload.chunks);
-      if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE_BYTES ||
-          !Number.isInteger(chunks) || chunks < 1 || chunks > 300000) {
-        toast('Datei abgelehnt: ungültige Angaben oder über 200 MB.', 'error');
-        state.incoming = null;
-        return;
-      }
-      state.incoming = { id: payload.transferId, name: safeName(payload.fileName), size, chunks, next: 0, parts: [] };
-      toast(`Empfang gestartet: ${state.incoming.name}`, 'info');
-      return;
-    }
-
-    if (message.type === 'file.chunk') {
-      const r = state.incoming;
-      if (!r || payload.transferId !== r.id || payload.index !== r.next) {
-        state.incoming = null;
-        toast('Datei-Block fehlt oder gehört zu einem anderen Transfer.', 'error');
-        return;
-      }
-      try {
-        const bin = atob(payload.data || '');
-        const part = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) part[i] = bin.charCodeAt(i);
-        r.parts.push(part);
-        r.next++;
-      } catch {
-        state.incoming = null;
-        toast('Datei-Block war ungültig.', 'error');
-      }
-      return;
-    }
-
-    if (message.type === 'file.complete') {
-      const r = state.incoming;
-      if (!r || payload.transferId !== r.id || r.next !== r.chunks) {
-        state.incoming = null;
-        toast('Datei unvollständig – kein Download erstellt.', 'error');
-        return;
-      }
-      const actual = r.parts.reduce((n, x) => n + x.length, 0);
-      if (actual !== r.size) {
-        state.incoming = null;
-        toast('Dateigröße stimmt nicht – Download abgebrochen.', 'error');
-        return;
-      }
-      downloadBlob(new Blob(r.parts, { type: 'application/octet-stream' }), r.name);
-      state.incoming = null;
-      toast(`Empfang abgeschlossen: ${r.name}`);
-      return;
-    }
-
-    if (message.type === 'error') {
-      toast(payload.message || 'Das Ecosys-Gerät meldet einen Fehler.', 'error');
-    }
-  }
-
-  function safeName(name) {
-    const leaf = String(name || 'Ecosys-Datei')
-      .split(/[\\/]/).pop()
-      .replace(/[\u0000-\u001f]/g, '')
-      .trim();
-    return leaf || 'Ecosys-Datei';
-  }
-
-  function downloadBlob(blob, name) {
-    const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url;
-    a.download = safeName(name);
-    a.style.display = 'none';
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   // ----------------------------------------------------------------- sending
 
-  function toBase64(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    }
-    return btoa(binary);
-  }
-
-  async function sendOne(item) {
-    const file = item.file;
-    const transferId = uuid();
-    const chunks = Math.max(1, Math.ceil(file.size / CHUNK_BYTES));
-
-    await writeMessage(envelope('file.start', { transferId, fileName: file.name, size: file.size, chunks }));
-
-    for (let index = 0; index < chunks; index++) {
-      if (!state.device?.gatt?.connected) throw new Error('Bluetooth-Verbindung wurde unterbrochen.');
-      const bytes = new Uint8Array(await file.slice(index * CHUNK_BYTES, Math.min(file.size, (index + 1) * CHUNK_BYTES)).arrayBuffer());
-      await writeMessage(envelope('file.chunk', { transferId, index, data: toBase64(bytes) }));
-      if (index % 10 === 0 || index === chunks - 1) {
-        const pct = Math.round((index + 1) / chunks * 100);
-        $('stateText').textContent = `Sende ${file.name} · ${pct} %`;
-      }
-    }
-
-    await writeMessage(envelope('file.complete', { transferId }));
-  }
-
   async function sendQueue() {
-    if (!state.tx || !queue.length) return;
-    state.busy = true;
-    $('sendButton').disabled = true;
-    $('connectButton').disabled = true;
-    try {
-      for (const item of queue) {
-        $('stateText').textContent = `Sende ${item.file.name} …`;
-        await sendOne(item);
-      }
-      toast('Bluetooth-Schreibvorgang abgeschlossen. Das Ziel bestätigt in diesem Protokoll nicht, ob die Datei gespeichert wurde.', 'info');
-      $('stateText').textContent = 'Übertragung geschrieben · Speicherung nicht quittiert';
-    } catch (err) {
-      toast(`Senden abgebrochen: ${err.message || err}`, 'error');
-      $('stateText').textContent = 'Übertragung abgebrochen';
-    } finally {
-      state.busy = false;
-      $('connectButton').disabled = false;
-      $('sendButton').disabled = queue.length === 0;
-      renderQueue();
-    }
+    toast('Sicherer Kanal fehlt. Dateiübertragung bleibt bis zur Noise-XX-Integration gesperrt.', 'error');
+    $('stateText').textContent = 'Dateien bleiben lokal; kein Klartextversand.';
   }
 
   async function shareFromIOS() {
     if (!canShareFiles()) return false;
     try {
       await navigator.share({ files: queue.map(x => x.file), title: 'Mit Ecosys teilen' });
-      toast('Teilen-Dialog geschlossen. Ob Ecosys die Datei übertragen hat, kann die Website nicht erkennen.', 'info');
+      toast('Teilen-Dialog geschlossen. Eine Ecosys-Geräteübertragung hat nicht stattgefunden.', 'info');
       return true;
     } catch (err) {
       if (err?.name === 'AbortError') {
@@ -521,8 +282,7 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
         if (state.rx) state.rx.removeEventListener('characteristicvaluechanged', onFrame);
         state.server = state.tx = state.rx = null;
         state.device = null;
-        state.rxFrame = null;
-        framePayload = MAX_FRAME_PAYLOAD;
+
         setState('Verbindung getrennt', 'Das Gerät ist nicht mehr verbunden.');
         renderQueue();
         toast('Bluetooth-Verbindung getrennt.', 'info');
@@ -544,20 +304,12 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
         console.info('RX nicht verfügbar', err);
       }
 
-      setState('Verbunden', `Mit ${device.name || 'Ecosys-Gerät'} · lokale BLE-Verbindung`, true);
+      setState('Bluetooth verbunden · sicherer Kanal fehlt',
+        'BLE-Verbindung steht. HELLO, Dateiübertragung und andere Nutzdaten bleiben blockiert.', true);
       $('chipWindows').classList.add('active');
       toast(`Verbunden mit ${device.name || 'Ecosys-Gerät'}.`);
       renderQueue();
 
-      try {
-        await writeMessage(envelope('hello', {
-          deviceName: 'Ecosys Bridge',
-          platform: 'web',
-          capabilities: ['hello', 'file.send', 'file.receive']
-        }));
-      } catch (err) {
-        console.info('Hello-Test nicht gesendet', err);
-      }
     } catch (err) {
       if (err?.name === 'NotFoundError') {
         toast('Kein Gerät ausgewählt. Aktiviere Ecosys-Bluetooth und versuche es erneut.', 'info');

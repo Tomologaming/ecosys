@@ -23,25 +23,29 @@
 
 ## Phase 4 — Android ↔ Windows MVP
 - [x] Discovery
-- [x] hello / hello.ack (hello only)
-- [x] Bidirectional test message
+- [x] hello / hello.ack (legacy control messages; disabled by fail-closed migration until Noise integration)
+- [x] Bidirectional test message (legacy path now disabled; no plaintext compatibility)
 - [x] Diagnostics/logging
-- [x] Explicit peer confirmation (local trust list, revocable)
+- [x] Explicit peer confirmation (legacy local UI approval only; not cryptographic trust)
+- [x] Fail-closed legacy plaintext message migration on Android, Windows, iOS and Web Bluetooth
+- [x] Android Rust JNI bridge and Android Keystore-backed Noise identity/trust persistence
+- [ ] Live Android RFCOMM Noise XX handshake, SAS UI and authenticated framing
+- [ ] Windows .NET binding and protected Noise identity/trust storage
 - [ ] Secure session
 
 ## Phase 5 — Useful features
-- [x] File transfer messages (BLE, base64 chunks)
+- [x] File transfer message schema (BLE/base64 chunks; live transfer paths disabled until Noise integration)
 - [ ] File receiver in the Android app
-- [x] Clipboard synchronization (Windows ↔ Android, opt-in, not yet encrypted)
-- [x] Connection history (all three clients, capped)
-- [x] Multiple trusted devices (local trust list)
+- [ ] Clipboard synchronization (Windows ↔ Android; legacy plaintext path disabled until secure sessions are integrated)
+- [x] Connection history (all three native clients, capped)
+- [x] Multiple locally approved devices (legacy UI list only; Noise key pinning not implemented)
 
 ## Phase 6 — More transports
 - [ ] Wi-Fi/LAN transport
 - [ ] USB transport
 
 ## Phase 7 — Apple platforms
-- [x] iOS/iPadOS BLE client and server
-- [x] Connection history and peer confirmation (same trust list as the other clients)
+- [x] iOS/iPadOS BLE client and server (transport only until Noise integration)
+- [x] Connection history and local UI approval (not cryptographic trust or Noise key pinning)
 - [ ] macOS client
 - [ ] AltStore distribution where appropriate

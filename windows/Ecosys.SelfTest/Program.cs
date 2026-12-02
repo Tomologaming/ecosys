@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Ecosys.Windows.Protocol;
+using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
 
 // Behavioural checks for the pieces of the Windows client that do not need a
@@ -7,6 +8,19 @@ using Ecosys.Windows.Sync;
 // Exits non-zero when a check fails so CI and local runs can gate on it.
 
 var failures = 0;
+
+// ------------------------------------------------------ secure session gate
+var secureGate = new SecureSessionGate();
+Check("application-data gate starts closed", !secureGate.CanExchangeApplicationData);
+CheckEqual("gate starts disconnected", SecureSessionGate.SessionState.Disconnected, secureGate.State);
+secureGate.OnTransportConnected();
+CheckEqual("Bluetooth connection is only a transport state",
+    SecureSessionGate.SessionState.TransportConnected, secureGate.State);
+Check("Bluetooth connection alone never authorizes application data",
+    !secureGate.CanExchangeApplicationData);
+secureGate.OnDisconnected();
+Check("disconnect keeps the gate closed", !secureGate.CanExchangeApplicationData);
+
 
 void Check(string name, bool condition)
 {

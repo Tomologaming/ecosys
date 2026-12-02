@@ -44,7 +44,7 @@ pub fn generate_static_keypair() -> Result<GeneratedIdentity, CoreError> {
     let params: NoiseParams = NOISE_PATTERN.parse().map_err(|_| CoreError::InvalidState)?;
     let mut keypair = Builder::new(params).generate_keypair()?;
 
-    let private: [u8; 32] = keypair.private.as_slice()
+    let mut private: [u8; 32] = keypair.private.as_slice()
         .try_into()
         .map_err(|_| CoreError::MissingRemoteStatic)?;
     let public: [u8; 32] = keypair.public.as_slice()
@@ -54,9 +54,14 @@ pub fn generate_static_keypair() -> Result<GeneratedIdentity, CoreError> {
     keypair.private.zeroize();
     keypair.public.zeroize();
 
+    // Arrays are Copy; explicitly clear the stack copy after transferring a
+    // separate copy into Zeroizing so the temporary does not linger.
+    let protected_private = Zeroizing::new(private);
+    private.zeroize();
+
     Ok(GeneratedIdentity {
         public_key: public,
-        private_key: Zeroizing::new(private),
+        private_key: protected_private,
     })
 }
 

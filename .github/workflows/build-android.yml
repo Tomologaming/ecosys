@@ -1,6 +1,11 @@
 name: Build Android APK
 
 on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "core/**"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
     inputs:
       build_name:
@@ -30,8 +35,28 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Run Rust core tests
+        run: cargo test --manifest-path core/Cargo.toml
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build Rust Noise core for Android ABIs
+        working-directory: core
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.2.12479018"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o ../android/app/src/main/jniLibs \
+            build --release
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -46,7 +71,15 @@ jobs:
         working-directory: android
         run: gradle testDebugUnitTest
 
+      - name: Verify native libraries are packaged
+        shell: bash
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "android/app/src/main/jniLibs/$abi/libecosys_core.so"
+          done
+
       - name: Rename APK
+        if: github.event_name == 'workflow_dispatch'
         env:
           BUILD_NAME: ${{ inputs.build_name }}
         run: |
@@ -54,6 +87,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk "dist/${BUILD_NAME}.apk"
 
       - name: Upload APK
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.build_name }}
