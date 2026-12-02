@@ -99,7 +99,6 @@ final class BluetoothManager: NSObject, ObservableObject {
         status = "Verbinde mit \(device.name)…"
         connected = device.peripheral
         txCharacteristic = nil
-        incomingFrames.reset()
         device.peripheral.delegate = self
         central.connect(device.peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
     }
@@ -236,7 +235,6 @@ extension BluetoothManager: CBCentralManagerDelegate {
         connected = nil
         txCharacteristic = nil
         connectedName = nil
-        incomingFrames.reset()
         status = error == nil
             ? "Bluetooth-Verbindung getrennt"
             : "Bluetooth-Verbindung getrennt: \(error!.localizedDescription)"
