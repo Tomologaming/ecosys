@@ -7,6 +7,9 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
+### Fixed
+- Removed obsolete iOS BLE frame-accumulator reset calls after legacy frame reassembly was removed; incoming unauthenticated payloads continue to be discarded before parsing.
+
 ### Added
 - Added an Android JNI facade for Rust Noise XX covering static identity generation, three-message handshake operations, SAS retrieval, encrypted mutual pairing confirmation, trust authorization, and session encrypt/decrypt. Opaque native handles are owned and freed by typed Kotlin wrappers.
 - Added Android Keystore AES-256-GCM wrapping for the persistent Noise static private key and authenticated storage for pinned remote Noise public keys. Private-key plaintext is unwrapped only for the duration of a handshake callback and cleared afterward.
