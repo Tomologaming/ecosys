@@ -1,7 +1,7 @@
 # iOS Rust Noise Core Integration
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
-**Status:** Rust/Swift bridge, Keychain identity storage and live CoreBluetooth Noise XX/SAS pairing are implemented in this development branch; CI and physical iPad validation are pending.
+**Status:** Rust/Swift bridge, device-only Keychain identity/trust storage and live CoreBluetooth Noise XX/SAS pairing are merged on main (PRs #97 and #98). The corrected PR #98 iOS build passed CI; signed physical-device validation remains pending.
 **Not included:** Authenticated application-data framing or transfer.
 
 ## Architecture
@@ -61,4 +61,4 @@ The Rust `SecureSession` handle is retained after successful authentication, but
 - The Share Extension does not use this facade and must continue to keep its send action disabled.
 - Authenticated application framing is not yet integrated into the iOS receive loop; clipboard, text, image and file transfer remain disabled on all platforms.
 
-This is an integration foundation, not a production security certification. Physical iPad Keychain persistence testing, iOS ↔ iOS BLE pairing, cross-platform Android/Windows interoperability tests, fuzzing and independent cryptographic review remain required.
+This is an integration foundation, not a production security certification. Physical iPhone/iPad Keychain persistence and iOS ↔ iOS BLE pairing tests, cross-platform Android/Windows interoperability, authenticated application-frame integration, fuzzing and independent cryptographic review remain required.
