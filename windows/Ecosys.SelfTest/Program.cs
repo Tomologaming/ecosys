@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text;
+using System.Security.Cryptography;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
@@ -39,6 +41,83 @@ void CheckEqual<T>(string name, T expected, T actual)
         Console.WriteLine($"      actual:   {actual}");
         failures++;
     }
+}
+
+// ------------------------------------------------ Windows Rust Noise + DPAPI
+var nativeTestRoot = Path.Combine(Path.GetTempPath(), "ecosys-noise-selftest-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var core = new NativeNoise();
+    var aliceStore = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice"));
+    var bobStore = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "bob"));
+    using var aliceIdentity = aliceStore.LoadOrCreate(core);
+    using var bobIdentity = bobStore.LoadOrCreate(core);
+    using var restoredAliceIdentity = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice")).LoadOrCreate(core);
+
+    Check("Windows DPAPI Noise identity survives reload",
+        aliceIdentity.PublicKey.SequenceEqual(restoredAliceIdentity.PublicKey));
+
+    using var initiator = aliceIdentity.WithPrivateKey(
+        privateKey => core.CreateHandshake(NativeNoise.Initiator, privateKey));
+    using var responder = bobIdentity.WithPrivateKey(
+        privateKey => core.CreateHandshake(NativeNoise.Responder, privateKey));
+
+    var message1 = initiator.Write(Array.Empty<byte>());
+    Check("Noise XX message 1 is produced", message1.Length > 0);
+    Check("Noise XX responder accepts message 1", responder.Read(message1).Length == 0);
+
+    var message2 = responder.Write(Array.Empty<byte>());
+    Check("Noise XX initiator accepts message 2", initiator.Read(message2).Length == 0);
+
+    var message3 = initiator.Write(Array.Empty<byte>());
+    Check("Noise XX responder accepts message 3", responder.Read(message3).Length == 0);
+    Check("both Windows Noise handshakes reach the finished state",
+        initiator.IsFinished && responder.IsFinished);
+
+    using var alicePending = initiator.Finish();
+    using var bobPending = responder.Finish();
+    Check("both peers derive the same SAS", alicePending.PairingCode == bobPending.PairingCode);
+
+    var aliceConfirmation = alicePending.SendConfirmation(localUserConfirmed: true);
+    var bobConfirmation = bobPending.SendConfirmation(localUserConfirmed: true);
+    alicePending.ReceiveConfirmation(bobConfirmation);
+    bobPending.ReceiveConfirmation(aliceConfirmation);
+
+    using var aliceSession = alicePending.Authorize(Array.Empty<byte>());
+    using var bobSession = bobPending.Authorize(Array.Empty<byte>());
+    var nativePlaintext = Encoding.UTF8.GetBytes("native Noise frame round-trip");
+    var encryptedFrame = aliceSession.EncryptFrame(nativePlaintext);
+    var decryptedFrame = bobSession.DecryptFrame(encryptedFrame);
+    Check("Windows Rust sessions encrypt and authenticate a complete frame",
+        nativePlaintext.SequenceEqual(decryptedFrame));
+
+    Check("Windows DPAPI trust store persists a remote static key",
+        aliceStore.RememberTrustedKey(bobIdentity.PublicKey));
+    var pins = aliceStore.LoadTrustedKeysFlat();
+    Check("Windows DPAPI trust store reloads the remote static key",
+        pins.Length == 32 && pins.SequenceEqual(bobIdentity.PublicKey));
+
+    var identityFile = Path.Combine(nativeTestRoot, "alice", "noise-identity.dpapi");
+    File.WriteAllBytes(identityFile, new byte[] { 0x01, 0x02, 0x03 });
+    var corruptIdentityRejected = false;
+    try
+    {
+        using var shouldNotRegenerate = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice")).LoadOrCreate(core);
+    }
+    catch (CryptographicException)
+    {
+        corruptIdentityRejected = true;
+    }
+    Check("corrupt DPAPI identity is rejected instead of silently regenerated", corruptIdentityRejected);
+}
+catch (Exception error)
+{
+    Check(false, $"Windows Rust Noise/.NET/DPAPI integration self-test ({error.GetType().Name}: {error.Message})");
+}
+finally
+{
+    try { if (Directory.Exists(nativeTestRoot)) Directory.Delete(nativeTestRoot, recursive: true); }
+    catch { /* Best effort cleanup of test-only DPAPI records. */ }
 }
 
 // ---------------------------------------------------------------- hashing
