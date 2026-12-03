@@ -14,4 +14,11 @@
   <ItemGroup>
     <ProjectReference Include="..\Ecosys.Windows\Ecosys.Windows.csproj" />
   </ItemGroup>
+
+  <Target Name="CopyEcosysNativeCore" AfterTargets="Build"
+          Condition="Exists('..\..\core\target\x86_64-pc-windows-msvc\release\ecosys_core.dll')">
+    <Copy SourceFiles="..\..\core\target\x86_64-pc-windows-msvc\release\ecosys_core.dll"
+          DestinationFolder="$(OutDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>
