@@ -410,7 +410,6 @@ internal sealed class EcosysForm : Form
     private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = cancellationToken.Register(() => completion.TrySetResult(false));
 
         void ShowPrompt()
         {
@@ -420,17 +419,66 @@ internal sealed class EcosysForm : Form
                 return;
             }
 
-            var result = MessageBox.Show(
-                this,
-                "Vergleiche den folgenden Sicherheitscode mit dem anderen Gerät.\n\n" +
-                pairingCode +
-                "\n\nNur bestätigen, wenn beide Geräte exakt denselben Code anzeigen. " +
-                "Bei Abweichung oder Unsicherheit bitte ablehnen.",
-                "Sicheres Gerät koppeln",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
-            completion.TrySetResult(result == DialogResult.Yes);
+            using var dialog = new Form
+            {
+                Text = "Sicheres Gerät koppeln",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                ClientSize = new Size(440, 250),
+                BackColor = Theme.Page,
+                Font = Theme.Body
+            };
+
+            var explanation = new Label
+            {
+                Text = "Vergleiche den folgenden Sicherheitscode mit dem anderen Gerät. Nur fortfahren, wenn beide Geräte exakt denselben Code anzeigen.",
+                Location = new Point(22, 20),
+                Size = new Size(396, 58),
+                ForeColor = Theme.Ink,
+                BackColor = Theme.Page
+            };
+            var code = new Label
+            {
+                Text = pairingCode,
+                Location = new Point(22, 92),
+                Size = new Size(396, 48),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Consolas", 24, FontStyle.Bold),
+                ForeColor = Theme.Blue,
+                BackColor = Theme.Page
+            };
+            var reject = new Button
+            {
+                Text = "Ablehnen",
+                DialogResult = DialogResult.No,
+                Location = new Point(214, 174),
+                Size = new Size(96, 38)
+            };
+            var approve = new Button
+            {
+                Text = "Code stimmt überein",
+                DialogResult = DialogResult.Yes,
+                Location = new Point(316, 174),
+                Size = new Size(108, 38)
+            };
+            dialog.Controls.AddRange([explanation, code, reject, approve]);
+            dialog.CancelButton = reject;
+            dialog.AcceptButton = reject;
+
+            using var registration = cancellationToken.Register(() =>
+            {
+                if (!dialog.IsDisposed && dialog.IsHandleCreated)
+                {
+                    try { dialog.BeginInvoke((Action)dialog.Close); }
+                    catch (InvalidOperationException) { }
+                }
+            });
+
+            var result = dialog.ShowDialog(this);
+            completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
         }
 
         if (InvokeRequired)
