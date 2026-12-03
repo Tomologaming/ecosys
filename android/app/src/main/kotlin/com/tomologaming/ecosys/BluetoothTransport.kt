@@ -146,6 +146,7 @@ class BluetoothTransport internal constructor(
                     val session = checkNotNull(secureSession) { "Authenticated Noise session is unavailable." }
                     val plaintext = session.decryptFrame(encoded)
                     try {
+                        // The callback must consume synchronously; this plaintext buffer is zeroed on return.
                         onMessageReceived(plaintext)
                     } finally {
                         plaintext.fill(0)
