@@ -513,6 +513,7 @@ struct ContentView: View {
     }
 
     private var statusTitle: String {
+        if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert · App-Daten gesperrt" }
         if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
         return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit"
     }
