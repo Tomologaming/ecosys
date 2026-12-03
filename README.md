@@ -3,8 +3,9 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (3 December 2026): all native clients discover/connect over Bluetooth, but
-application-data paths remain fail-closed. The shared Rust Noise XX core provides the handshake,
+Current status (3 December 2026): all native clients discover/connect over Bluetooth. User-facing
+application messages remain disabled; Android RFCOMM now has an authenticated opaque-frame channel,
+but the `ecosys/1` validator/router is not connected. The shared Rust Noise XX core provides the handshake,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
 Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and UI routing remain pending. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
