@@ -1,5 +1,5 @@
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib", "cdylib", "staticlib"]
 
 [package]
 name = "ecosys-core"
