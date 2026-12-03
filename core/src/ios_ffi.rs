@@ -116,7 +116,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_new(
 ) -> *mut EcosysIOSHandshake {
     match catch_unwind(AssertUnwindSafe(|| unsafe {
         if private_key_len != 32 || private_key.is_null() || role > 1 {
-            return ptr::null_mut();
+            return None;
         }
         let mut key = Zeroizing::new([0u8; 32]);
         key.copy_from_slice(input(private_key, private_key_len).ok()?);
