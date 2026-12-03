@@ -21,8 +21,11 @@ class SecureSessionGate {
     var state: State = State.DISCONNECTED
         private set
 
+    @Volatile
+    private var applicationFramesReady = false
+
     val canExchangeApplicationData: Boolean
-        get() = state == State.AUTHENTICATED
+        get() = state == State.AUTHENTICATED && applicationFramesReady
 
     @Synchronized
     fun onTransportConnected() {
@@ -31,6 +34,7 @@ class SecureSessionGate {
 
     @Synchronized
     fun onDisconnected() {
+        applicationFramesReady = false
         state = State.DISCONNECTED
     }
 
@@ -67,6 +71,14 @@ class SecureSessionGate {
             "A verified pinned key or explicit pairing approval is required"
         }
         state = State.AUTHENTICATED
+        applicationFramesReady = false
+    }
+
+    /** Opens the data gate only after both authenticated RFCOMM frame directions are active. */
+    @Synchronized
+    internal fun onApplicationFramesReady() {
+        check(state == State.AUTHENTICATED) { "Noise authentication is not complete" }
+        applicationFramesReady = true
     }
 
     companion object {
