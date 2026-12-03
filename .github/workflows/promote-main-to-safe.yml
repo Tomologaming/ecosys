@@ -35,15 +35,19 @@ jobs:
           git checkout Safe
           git merge --no-edit origin/main || {
             echo "Main and Safe have independent copies of the Safe-only installer files. Keep the Safe versions and continue the merge."
-            git checkout --ours -- .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
+            git checkout --ours -- .github/workflows/release-safe.yml installer/Ecosys.iss
+            git checkout origin/main -- docs/windows-installer.md
             git add .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
             git -c core.editor=true merge --continue
           }
+          # Refresh the shared installation documentation even if Git merged without conflicts.
+          git checkout origin/main -- docs/windows-installer.md
+          # Keep the Safe-specific release workflow, but ensure it ships the native Rust core.
           python3 .github/scripts/ensure-safe-release-noise.py
-          git add .github/workflows/release-safe.yml
+          git add .github/workflows/release-safe.yml docs/windows-installer.md
           if ! git diff --cached --quiet; then
             git commit -m "ci(safe): build and package shared Rust Noise core"
           fi
           git push origin Safe
       - name: Summary
-        run: echo "main was merged into Safe. Run Safe Windows Release manually to build the installer."
+        run: echo "main was promoted to Safe; the Safe push triggers the Windows release workflow."
