@@ -47,7 +47,7 @@ impl SecureSession {
 
         let transport = self.transport.as_mut().ok_or(CoreError::SessionClosed)?;
         let mut output = Zeroizing::new(vec![0u8; plaintext.len() + 16]);
-        let length = transport.write_message(plaintext, &mut output)?;
+        let length = transport.write_message(plaintext, &mut output[..])?;
         Ok(output[..length].to_vec())
     }
 
@@ -69,7 +69,7 @@ impl SecureSession {
             .transport
             .as_mut()
             .ok_or(CoreError::SessionClosed)?
-            .read_message(ciphertext, &mut output);
+            .read_message(ciphertext, &mut output[..]);
 
         match result {
             Ok(length) => Ok(output[..length].to_vec()),
