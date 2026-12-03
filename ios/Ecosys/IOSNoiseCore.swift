@@ -125,7 +125,11 @@ final class IOSNoiseIdentityStore {
     private let trustService = "com.tomologaming.ecosys.noise.trust.v1"
     private let backend: IOSNoiseKeychainBackend
 
-    init(backend: IOSNoiseKeychainBackend = IOSKeychainBackend()) {
+    init() {
+        self.backend = IOSKeychainBackend()
+    }
+
+    init(backend: IOSNoiseKeychainBackend) {
         self.backend = backend
     }
 
