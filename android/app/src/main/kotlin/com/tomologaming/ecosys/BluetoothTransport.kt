@@ -5,6 +5,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -20,7 +22,8 @@ class BluetoothTransport internal constructor(
     private val noiseCore: NativeNoise?,
     private val noiseIdentity: NoiseIdentityMaterial?,
     private val identityStore: NoiseIdentityStore?,
-    private val requestPairingApproval: (String) -> Boolean
+    private val requestPairingApproval: (String) -> Boolean,
+    private val onMessageReceived: (ByteArray) -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
@@ -31,6 +34,7 @@ class BluetoothTransport internal constructor(
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var serverSocket: BluetoothServerSocket? = null
     @Volatile private var secureSession: NativeNoise.SecureSession? = null
+    private val writeLock = Any()
 
     @Volatile var peerName: String? = null
         private set
@@ -112,7 +116,8 @@ class BluetoothTransport internal constructor(
                     return@thread
                 }
                 secureSession = established
-                onState("Noise XX und verschlüsselte Gerätebestätigung erfolgreich · Nutzdaten bleiben bis zur Frame-Integration gesperrt")
+                sessionGate.onApplicationFramesReady()
+                onState("Noise XX authentifiziert · verschlüsselte RFCOMM-Frames bereit")
                 readLoop(connected)
             } catch (t: Throwable) {
                 if (socket === connected) {
@@ -128,25 +133,29 @@ class BluetoothTransport internal constructor(
         }
     }
 
-    /**
-     * Until the authenticated frame reader is implemented, consume and discard
-     * post-handshake bytes. No JSON or plaintext application message is parsed.
-     */
+    /** Reads bounded RFCOMM envelopes and dispatches plaintext only after Rust frame authentication. */
     private fun readLoop(connected: BluetoothSocket) {
-        val scratch = ByteArray(4096)
-        var warned = false
         try {
-            val input = connected.inputStream
+            val input = DataInputStream(connected.inputStream)
             while (running && connected.isConnected) {
-                val count = input.read(scratch)
-                if (count < 0) break
-                if (count > 0 && !warned) {
-                    warned = true
-                    onState(SecureSessionGate.BLOCKED_REASON)
+                val length = input.readUnsignedShort()
+                require(length in 1..65_535) { "RFCOMM frame length is invalid." }
+                val encoded = ByteArray(length)
+                input.readFully(encoded)
+                try {
+                    val session = checkNotNull(secureSession) { "Authenticated Noise session is unavailable." }
+                    val plaintext = session.decryptFrame(encoded)
+                    try {
+                        onMessageReceived(plaintext)
+                    } finally {
+                        plaintext.fill(0)
+                    }
+                } finally {
+                    encoded.fill(0)
                 }
             }
         } catch (t: Throwable) {
-            if (running) onState("Verbindung beendet: ${t.message ?: t.javaClass.simpleName}")
+            if (running) onState("Sicherer RFCOMM-Empfang beendet: ${t.message ?: t.javaClass.simpleName}")
         } finally {
             if (socket === connected) {
                 socket = null
@@ -158,10 +167,39 @@ class BluetoothTransport internal constructor(
         }
     }
 
-    /** No application frame writer exists yet; never send legacy JSON. */
+    /** Legacy message objects are deliberately rejected until the validated app protocol is connected. */
     fun send(@Suppress("UNUSED_PARAMETER") message: EcosysMessage): Boolean {
         onState(SecureSessionGate.BLOCKED_REASON)
         return false
+    }
+
+    /** Sends one opaque protocol payload through the authorized Rust Noise frame API. */
+    fun sendSecurePayload(payload: ByteArray): Boolean {
+        if (!sessionGate.canExchangeApplicationData) {
+            onState(SecureSessionGate.BLOCKED_REASON)
+            return false
+        }
+        val session = secureSession ?: return false
+        val encrypted = try {
+            session.encryptFrame(payload)
+        } catch (error: Throwable) {
+            onState("Sichere Verschlüsselung fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+            disconnect()
+            return false
+        }
+        return try {
+            val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
+            synchronized(writeLock) {
+                NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
+            }
+            true
+        } catch (error: Throwable) {
+            onState("Sicherer RFCOMM-Versand fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+            disconnect()
+            false
+        } finally {
+            encrypted.fill(0)
+        }
     }
 
     private fun closeSession() {
