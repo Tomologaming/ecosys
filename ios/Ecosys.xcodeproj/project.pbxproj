@@ -17,6 +17,7 @@
  100000000000000000000008 /* ShareInboxStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010 /* ShareInboxStore.swift */; };
  100000000000000000000009 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011 /* ShareViewController.swift */; };
  100000000000000000000010 /* EcosysShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013 /* EcosysShare.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+ 100000000000000000000011 /* IOSNoiseCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014 /* IOSNoiseCore.swift */; };
 
 /* End PBXBuildFile section */
 
@@ -34,6 +35,7 @@
  200000000000000000000011 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
  200000000000000000000012 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
  200000000000000000000013 /* EcosysShare.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = EcosysShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 200000000000000000000014 /* IOSNoiseCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSNoiseCore.swift; sourceTree = "<group>"; };
 
 /* End PBXFileReference section */
 
@@ -53,6 +55,7 @@
  200000000000000000000004,
  200000000000000000000006,
  200000000000000000000010,
+ 200000000000000000000014,
  ); path = Ecosys; sourceTree = "<group>"; };
  400000000000000000000005 = {isa = PBXGroup; children = (
  200000000000000000000011,
@@ -99,7 +102,8 @@
  100000000000000000000002,
  100000000000000000000003,
  100000000000000000000005,
- 100000000000000000000008
+ 100000000000000000000008,
+ 100000000000000000000011
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000009); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
@@ -149,6 +153,9 @@
  MARKETING_VERSION = 0.1.0;
  PRODUCT_BUNDLE_IDENTIFIER = com.tomologaming.ecosys;
  CODE_SIGN_ENTITLEMENTS = Ecosys/Ecosys.entitlements;
+ LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/NativeCore/lib/$(PLATFORM_NAME)",);
+ OTHER_LDFLAGS = ("$(inherited)", "-lecosys_core", "-framework", "Security",);
+ SWIFT_OBJC_BRIDGING_HEADER = "Ecosys/Ecosys-Bridging-Header.h";
  PRODUCT_NAME = "$(TARGET_NAME)";
  SWIFT_EMIT_LOC_STRINGS = YES;
  }; name = Debug; };
@@ -161,6 +168,9 @@
  LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
  MARKETING_VERSION = 0.1.0;
  PRODUCT_BUNDLE_IDENTIFIER = com.tomologaming.ecosys;
+ LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/NativeCore/lib/$(PLATFORM_NAME)",);
+ OTHER_LDFLAGS = ("$(inherited)", "-lecosys_core", "-framework", "Security",);
+ SWIFT_OBJC_BRIDGING_HEADER = "Ecosys/Ecosys-Bridging-Header.h";
  PRODUCT_NAME = "$(TARGET_NAME)";
  SWIFT_EMIT_LOC_STRINGS = YES;
  }; name = Release; };
