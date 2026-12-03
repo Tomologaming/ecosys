@@ -1,0 +1,311 @@
+using System.Security.Cryptography;
+
+namespace Ecosys.Windows.Security;
+
+/// <summary>
+/// Drives the shared Rust Noise XX handshake and encrypted mutual pairing
+/// confirmation over a message-oriented transport. It never opens the app-data gate.
+/// </summary>
+internal sealed class NoisePairingCoordinator : IDisposable
+{
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(90);
+    private readonly NativeNoise core;
+    private readonly NoiseIdentityMaterial identity;
+    private readonly NoiseIdentityStore identityStore;
+    private readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> send;
+    private readonly Func<string, CancellationToken, Task<bool>> requestApproval;
+    private readonly SemaphoreSlim serial = new(1, 1);
+    private CancellationTokenSource? timeout;
+    private NativeNoise.NoiseHandshake? handshake;
+    private NativeNoise.NoisePendingSession? pending;
+    private NativeNoise.NoiseSecureSession? session;
+    private bool localConfirmed;
+    private bool remoteConfirmed;
+    private bool disposed;
+
+    public event EventHandler<string>? StatusChanged;
+    public event EventHandler<string>? Failed;
+    public event EventHandler? Authenticated;
+
+    public bool IsAuthenticated => session is not null;
+
+    public NoisePairingCoordinator(
+        NativeNoise core,
+        NoiseIdentityMaterial identity,
+        NoiseIdentityStore identityStore,
+        Func<ReadOnlyMemory<byte>, CancellationToken, Task> send,
+        Func<string, CancellationToken, Task<bool>> requestApproval)
+    {
+        this.core = core ?? throw new ArgumentNullException(nameof(core));
+        this.identity = identity ?? throw new ArgumentNullException(nameof(identity));
+        this.identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        this.send = send ?? throw new ArgumentNullException(nameof(send));
+        this.requestApproval = requestApproval ?? throw new ArgumentNullException(nameof(requestApproval));
+    }
+
+    public async Task StartInitiatorAsync(CancellationToken cancellationToken = default)
+    {
+        await serial.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            if (handshake is not null || pending is not null || session is not null)
+                throw new InvalidOperationException("A Noise pairing attempt is already active.");
+
+            BeginTimeout();
+            handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Initiator, key));
+            Report("Noise XX gestartet. Sende ersten Handshake-Schritt …");
+            var first = handshake.Write(ReadOnlySpan<byte>.Empty);
+            await SendAndZeroAsync(first, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            Reset();
+            throw;
+        }
+        finally
+        {
+            serial.Release();
+        }
+    }
+
+    public async Task StartResponderAsync(CancellationToken cancellationToken = default)
+    {
+        await serial.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            if (handshake is not null || pending is not null || session is not null)
+                return;
+            BeginTimeout();
+            handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Responder, key));
+            Report("Noise XX bereit. Warte auf den ersten Handshake-Schritt …");
+        }
+        catch
+        {
+            Reset();
+            throw;
+        }
+        finally
+        {
+            serial.Release();
+        }
+    }
+
+    public async Task ReceiveAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
+    {
+        if (message.IsEmpty || message.Length > 65_535)
+            throw new InvalidDataException("Noise handshake message length is invalid.");
+
+        await serial.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            if (session is not null)
+            {
+                Report("Noise-Sitzung ist authentifiziert; App-Frames bleiben bis zur Frame-Integration gesperrt.");
+                return;
+            }
+
+            if (pending is not null)
+            {
+                pending.ReceiveConfirmation(message.Span);
+                remoteConfirmed = true;
+                Report("Verschlüsselte Gegenbestätigung empfangen.");
+                AuthorizeIfReady();
+                return;
+            }
+
+            var active = handshake ?? throw new InvalidOperationException("Noise data arrived without an active handshake.");
+            var payload = active.Read(message.Span);
+            try
+            {
+                if (payload.Length != 0)
+                    throw new CryptographicException("Noise handshake payloads must be empty.");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+
+            if (active.IsFinished)
+            {
+                if (IsResponder())
+                {
+                    await CompleteHandshakeAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    throw new CryptographicException("Unexpected completed Noise handshake state.");
+                }
+            }
+            else if (IsResponder())
+            {
+                var response = active.Write(ReadOnlySpan<byte>.Empty);
+                await SendAndZeroAsync(response, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var finalMessage = active.Write(ReadOnlySpan<byte>.Empty);
+                await SendAndZeroAsync(finalMessage, cancellationToken).ConfigureAwait(false);
+                await CompleteHandshakeAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            Reset();
+            Failed?.Invoke(this, $"Noise-Pairing fehlgeschlagen: {ex.Message}");
+            throw;
+        }
+        finally
+        {
+            serial.Release();
+        }
+    }
+
+    private bool IsResponder()
+    {
+        // The initiator has sent message 1 before it can receive anything.
+        // The responder's first inbound message arrives before it has written.
+        return handshake is not null && !initiatorRole;
+    }
+
+    private bool initiatorRole;
+
+    private void BeginTimeout()
+    {
+        timeout?.Cancel();
+        timeout?.Dispose();
+        timeout = new CancellationTokenSource();
+        _ = WatchTimeoutAsync(timeout.Token);
+    }
+
+    private async Task WatchTimeoutAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(HandshakeTimeout, cancellationToken).ConfigureAwait(false);
+            await serial.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (session is null && (handshake is not null || pending is not null))
+                {
+                    Reset();
+                    Failed?.Invoke(this, "Noise-Pairing abgelaufen. Bitte erneut verbinden.");
+                }
+            }
+            finally
+            {
+                serial.Release();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task CompleteHandshakeAsync(CancellationToken cancellationToken)
+    {
+        var active = handshake ?? throw new InvalidOperationException("Noise handshake is not active.");
+        pending = active.Finish();
+        handshake = null;
+        Report("Noise XX abgeschlossen. Prüfe Geräteidentität …");
+
+        var remoteKey = pending.RemoteStaticKey;
+        byte[] pins = [];
+        try
+        {
+            pins = identityStore.LoadTrustedKeysFlat();
+            var known = false;
+            for (var offset = 0; offset < pins.Length; offset += 32)
+            {
+                if (CryptographicOperations.FixedTimeEquals(remoteKey, pins.AsSpan(offset, 32)))
+                {
+                    known = true;
+                    break;
+                }
+            }
+
+            if (known)
+            {
+                localConfirmed = true;
+                var confirmation = pending.SendConfirmation(localUserConfirmed: true);
+                await SendAndZeroAsync(confirmation, cancellationToken).ConfigureAwait(false);
+                Report("Bekannter Noise-Schlüssel erkannt. Warte auf verschlüsselte Gegenbestätigung …");
+                AuthorizeIfReady();
+                return;
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(remoteKey);
+            CryptographicOperations.ZeroMemory(pins);
+        }
+
+        Report("Neues Gerät: SAS-Code auf beiden Geräten vergleichen und nur bei Übereinstimmung bestätigen.");
+        var approved = await requestApproval(pending.PairingCode, timeout?.Token ?? cancellationToken)
+            .ConfigureAwait(false);
+        if (!approved)
+            throw new CryptographicException("SAS-Vergleich wurde lokal abgelehnt oder abgebrochen.");
+
+        localConfirmed = true;
+        var response = pending.SendConfirmation(localUserConfirmed: true);
+        await SendAndZeroAsync(response, cancellationToken).ConfigureAwait(false);
+        Report("SAS lokal bestätigt. Warte auf verschlüsselte Gegenbestätigung …");
+        AuthorizeIfReady();
+    }
+
+    private void AuthorizeIfReady()
+    {
+        if (!localConfirmed || !remoteConfirmed || pending is null)
+            return;
+
+        session = pending.Authorize(identityStore);
+        pending = null;
+        timeout?.Cancel();
+        Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Daten bleiben bis zur Frame-Integration gesperrt.");
+        Authenticated?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task SendAndZeroAsync(byte[] message, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await send(message, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(message);
+        }
+    }
+
+    private void Report(string message) => StatusChanged?.Invoke(this, message);
+
+    private void Reset()
+    {
+        timeout?.Cancel();
+        timeout?.Dispose();
+        timeout = null;
+        handshake?.Dispose();
+        handshake = null;
+        pending?.Dispose();
+        pending = null;
+        session?.Close();
+        session = null;
+        localConfirmed = false;
+        remoteConfirmed = false;
+        initiatorRole = false;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (disposed) throw new ObjectDisposedException(nameof(NoisePairingCoordinator));
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        Reset();
+        serial.Dispose();
+    }
+}
