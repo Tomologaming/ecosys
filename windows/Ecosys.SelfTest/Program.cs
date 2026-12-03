@@ -114,7 +114,7 @@ try
 }
 catch (Exception error)
 {
-    Check(false, $"Windows Rust Noise/.NET/DPAPI integration self-test ({error.GetType().Name}: {error.Message})");
+    Check($"Windows Rust Noise/.NET/DPAPI integration self-test ({error.GetType().Name}: {error.Message})", false);
 }
 finally
 {
