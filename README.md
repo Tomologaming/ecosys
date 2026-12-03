@@ -73,6 +73,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
 - [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
 - [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
+- [docs/ios-noise-core.md](docs/ios-noise-core.md) — iOS Rust C ABI, Swift ownership and Keychain identity/trust storage
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status
