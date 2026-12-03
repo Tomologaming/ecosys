@@ -47,7 +47,7 @@ public sealed class NoiseIdentityStore
                 plaintext, IdentityEntropy, DataProtectionScope.CurrentUser);
             try
             {
-                WriteAtomically(identityPath, protectedRecord);
+                WriteAtomically(identityPath, protectedRecord, overwrite: false);
             }
             catch (IOException) when (File.Exists(identityPath))
             {
@@ -159,7 +159,7 @@ public sealed class NoiseIdentityStore
             throw new CryptographicException("The protected Noise trust store is malformed.");
     }
 
-    private static void WriteAtomically(string path, byte[] bytes)
+    private static void WriteAtomically(string path, byte[] bytes, bool overwrite = true)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -171,7 +171,7 @@ public sealed class NoiseIdentityStore
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite);
         }
         finally
         {
