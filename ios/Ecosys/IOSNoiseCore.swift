@@ -40,131 +40,18 @@ struct IOSNoiseIdentity {
     let publicKey: Data
 }
 
-/// Stores the long-term Noise identity and remote static-key pins in the
-/// device-only Apple Keychain. Private-key bytes are exposed only inside a
-/// synchronous callback and are wiped from the temporary Swift buffer.
-final class IOSNoiseIdentityStore {
-    private let identityService = "com.tomologaming.ecosys.noise.identity.v1"
-    private let identityAccount = "static-keypair"
-    private let trustService = "com.tomologaming.ecosys.noise.trust.v1"
+/// Small persistence contract so protocol tests can run without pretending an
+/// unsigned CI simulator has the Keychain entitlement. The app always uses
+/// IOSKeychainBackend; tests inject an isolated in-memory implementation.
+protocol IOSNoiseKeychainBackend {
+    func read(service: String, account: String) throws -> Data?
+    /// Returns false only when the item already exists.
+    func add(service: String, account: String, data: Data) throws -> Bool
+    func readAll(service: String) throws -> [Data]
+}
 
-    func loadOrCreateIdentity() throws -> IOSNoiseIdentity {
-        guard ecosys_ios_abi_version() == 1 else {
-            throw IOSNoiseError.incompatibleCore
-        }
-
-        if var record = try read(service: identityService, account: identityAccount) {
-            defer { wipe(&record) }
-            return try identity(from: record)
-        }
-
-        var publicKey = [UInt8](repeating: 0, count: 32)
-        var privateKey = [UInt8](repeating: 0, count: 32)
-        defer {
-            wipe(&privateKey)
-        }
-
-        let result = publicKey.withUnsafeMutableBufferPointer { publicBuffer in
-            privateKey.withUnsafeMutableBufferPointer { privateBuffer in
-                ecosys_ios_identity_generate(publicBuffer.baseAddress, privateBuffer.baseAddress)
-            }
-        }
-        try checkCore(result)
-
-        var record = Data([1])
-        record.append(contentsOf: publicKey)
-        record.append(contentsOf: privateKey)
-        defer { wipe(&record) }
-
-        let status = SecItemAdd(identityQuery(data: record) as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            return try loadOrCreateIdentity()
-        }
-        guard status == errSecSuccess else {
-            throw IOSNoiseError.keychain(status)
-        }
-
-        return IOSNoiseIdentity(publicKey: Data(publicKey))
-    }
-
-    func withPrivateKey<T>(_ body: ([UInt8]) throws -> T) throws -> T {
-        guard var record = try read(service: identityService, account: identityAccount) else {
-            throw IOSNoiseError.invalidIdentity
-        }
-        defer { wipe(&record) }
-        _ = try identity(from: record)
-
-        var privateKey = Array(record[33..<65])
-        defer { wipe(&privateKey) }
-        return try body(privateKey)
-    }
-
-    func trustedStaticKeys() throws -> [Data] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: trustService,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll
-        ]
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            return []
-        }
-        guard status == errSecSuccess else {
-            throw IOSNoiseError.keychain(status)
-        }
-
-        let values: [Data]
-        if let many = result as? [Data] {
-            values = many
-        } else if let one = result as? Data {
-            values = [one]
-        } else {
-            throw IOSNoiseError.invalidIdentity
-        }
-
-        let keys = values.filter { $0.count == 32 }
-        guard keys.count == values.count else {
-            throw IOSNoiseError.invalidIdentity
-        }
-        guard keys.count <= 128 else {
-            throw IOSNoiseError.tooManyTrustedPeers
-        }
-        return keys
-    }
-
-    func rememberTrustedKey(_ publicKey: Data) throws {
-        guard publicKey.count == 32 else {
-            throw IOSNoiseError.invalidIdentity
-        }
-        let account = publicKey.map { String(format: "%02x", $0) }.joined()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: trustService,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: publicKey
-        ]
-
-        let status = SecItemAdd(query as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            return
-        }
-        guard status == errSecSuccess else {
-            throw IOSNoiseError.keychain(status)
-        }
-    }
-
-    private func identity(from record: Data) throws -> IOSNoiseIdentity {
-        guard record.count == 65, record.first == 1 else {
-            throw IOSNoiseError.invalidIdentity
-        }
-        return IOSNoiseIdentity(publicKey: record.subdata(in: 1..<33))
-    }
-
-    private func read(service: String, account: String) throws -> Data? {
+private final class IOSKeychainBackend: IOSNoiseKeychainBackend {
+    func read(service: String, account: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -184,14 +71,135 @@ final class IOSNoiseIdentityStore {
         return data
     }
 
-    private func identityQuery(data: Data) -> [String: Any] {
-        [
+    func add(service: String, account: String, data: Data) throws -> Bool {
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: identityService,
-            kSecAttrAccount as String: identityAccount,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: data
         ]
+
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            return false
+        }
+        guard status == errSecSuccess else {
+            throw IOSNoiseError.keychain(status)
+        }
+        return true
+    }
+
+    func readAll(service: String) throws -> [Data] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return []
+        }
+        guard status == errSecSuccess else {
+            throw IOSNoiseError.keychain(status)
+        }
+        if let many = result as? [Data] {
+            return many
+        }
+        if let one = result as? Data {
+            return [one]
+        }
+        throw IOSNoiseError.invalidIdentity
+    }
+}
+
+/// Stores the long-term Noise identity and remote static-key pins in the
+/// device-only Apple Keychain. Private-key bytes are exposed only inside a
+/// synchronous callback and are wiped from the temporary Swift buffer.
+final class IOSNoiseIdentityStore {
+    private let identityService = "com.tomologaming.ecosys.noise.identity.v1"
+    private let identityAccount = "static-keypair"
+    private let trustService = "com.tomologaming.ecosys.noise.trust.v1"
+    private let backend: IOSNoiseKeychainBackend
+
+    init(backend: IOSNoiseKeychainBackend = IOSKeychainBackend()) {
+        self.backend = backend
+    }
+
+    func loadOrCreateIdentity() throws -> IOSNoiseIdentity {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+
+        if var record = try backend.read(service: identityService, account: identityAccount) {
+            defer { wipe(&record) }
+            return try identity(from: record)
+        }
+
+        var publicKey = [UInt8](repeating: 0, count: 32)
+        var privateKey = [UInt8](repeating: 0, count: 32)
+        defer { wipe(&privateKey) }
+
+        let result = publicKey.withUnsafeMutableBufferPointer { publicBuffer in
+            privateKey.withUnsafeMutableBufferPointer { privateBuffer in
+                ecosys_ios_identity_generate(publicBuffer.baseAddress, privateBuffer.baseAddress)
+            }
+        }
+        try checkCore(result)
+
+        var record = Data([1])
+        record.append(contentsOf: publicKey)
+        record.append(contentsOf: privateKey)
+        defer { wipe(&record) }
+
+        let inserted = try backend.add(service: identityService, account: identityAccount, data: record)
+        if !inserted {
+            return try loadOrCreateIdentity()
+        }
+
+        return IOSNoiseIdentity(publicKey: Data(publicKey))
+    }
+
+    func withPrivateKey<T>(_ body: ([UInt8]) throws -> T) throws -> T {
+        guard var record = try backend.read(service: identityService, account: identityAccount) else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        defer { wipe(&record) }
+        _ = try identity(from: record)
+
+        var privateKey = Array(record[33..<65])
+        defer { wipe(&privateKey) }
+        return try body(privateKey)
+    }
+
+    func trustedStaticKeys() throws -> [Data] {
+        let values = try backend.readAll(service: trustService)
+        let keys = values.filter { $0.count == 32 }
+        guard keys.count == values.count else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        guard keys.count <= 128 else {
+            throw IOSNoiseError.tooManyTrustedPeers
+        }
+        return keys
+    }
+
+    func rememberTrustedKey(_ publicKey: Data) throws {
+        guard publicKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        let account = publicKey.map { String(format: "%02x", $0) }.joined()
+        _ = try backend.add(service: trustService, account: account, data: publicKey)
+    }
+
+    private func identity(from record: Data) throws -> IOSNoiseIdentity {
+        guard record.count == 65, record.first == 1 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        return IOSNoiseIdentity(publicKey: record.subdata(in: 1..<33))
     }
 
     private func wipe(_ bytes: inout [UInt8]) {
