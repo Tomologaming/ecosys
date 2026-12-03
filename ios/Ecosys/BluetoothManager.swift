@@ -198,7 +198,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard message.count <= maximum else {
             throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\(maximum) Bytes)."])
         }
-        guard peripheralManager.updateValue(message, for: characteristic, onSubscribedCentrals: activePeripheralCentral.map { [$0] }) else {
+        guard peripheralManager.updateValue(message, for: characteristic, onSubscribedCentrals: [activePeripheralCentral]) else {
             throw NSError(domain: "EcosysBLE", code: 4, userInfo: [NSLocalizedDescriptionKey: "BLE-Benachrichtigungspuffer ist ausgelastet."])
         }
     }
