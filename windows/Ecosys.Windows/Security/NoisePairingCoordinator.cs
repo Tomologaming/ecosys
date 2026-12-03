@@ -53,6 +53,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
                 throw new InvalidOperationException("A Noise pairing attempt is already active.");
 
             BeginTimeout();
+            initiatorRole = true;
             handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Initiator, key));
             Report("Noise XX gestartet. Sende ersten Handshake-Schritt …");
             var first = handshake.Write(ReadOnlySpan<byte>.Empty);
@@ -78,6 +79,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
             if (handshake is not null || pending is not null || session is not null)
                 return;
             BeginTimeout();
+            initiatorRole = false;
             handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Responder, key));
             Report("Noise XX bereit. Warte auf den ersten Handshake-Schritt …");
         }
@@ -167,7 +169,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
     {
         // The initiator has sent message 1 before it can receive anything.
         // The responder's first inbound message arrives before it has written.
-        return handshake is not null && !initiatorRole;
+        return !initiatorRole;
     }
 
     private bool initiatorRole;
@@ -177,14 +179,17 @@ internal sealed class NoisePairingCoordinator : IDisposable
         timeout?.Cancel();
         timeout?.Dispose();
         timeout = new CancellationTokenSource();
-        _ = WatchTimeoutAsync(timeout.Token);
+        _ = WatchTimeoutAsync(timeout);
     }
 
-    private async Task WatchTimeoutAsync(CancellationToken cancellationToken)
+    private async Task WatchTimeoutAsync(CancellationTokenSource source)
     {
         try
         {
-            await Task.Delay(HandshakeTimeout, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(HandshakeTimeout).ConfigureAwait(false);
+            if (source.IsCancellationRequested)
+                return;
+            source.Cancel();
             await serial.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -199,7 +204,6 @@ internal sealed class NoisePairingCoordinator : IDisposable
                 serial.Release();
             }
         }
-        catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
     }
 
