@@ -47,7 +47,7 @@ pub struct EcosysIOSPending {
     inner: PendingSession,
 }
 
-pub struct EcosysIOSSesion {
+pub struct EcosysIOSSession {
     inner: SecureSession,
 }
 
@@ -275,7 +275,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_authorize(
     handle: *mut EcosysIOSPending,
     pinned_keys: *const u8,
     pinned_keys_len: usize,
-    session_out: *mut *mut EcosysIOSSesion,
+    session_out: *mut *mut EcosysIOSSession,
 ) -> i32 {
     status(|| {
         if handle.is_null() || session_out.is_null()
@@ -295,7 +295,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_authorize(
 
         let boxed = Box::from_raw(handle);
         let session = core_status(boxed.inner.authorize(&mut trust))?;
-        *session_out = Box::into_raw(Box::new(EcosysIOSSesion { inner: session }));
+        *session_out = Box::into_raw(Box::new(EcosysIOSSession { inner: session }));
         Ok(())
     })
 }
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_free(handle: *mut EcosysIOSPending) 
 
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_session_remote_static(
-    handle: *const EcosysIOSSesion,
+    handle: *const EcosysIOSSession,
     output: *mut u8,
 ) -> i32 {
     status(|| {
@@ -323,7 +323,7 @@ pub unsafe extern "C" fn ecosys_ios_session_remote_static(
 
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_session_encrypt_frame(
-    handle: *mut EcosysIOSSesion,
+    handle: *mut EcosysIOSSession,
     plaintext: *const u8,
     plaintext_len: usize,
     output: *mut EcosysIOSBuffer,
@@ -342,7 +342,7 @@ pub unsafe extern "C" fn ecosys_ios_session_encrypt_frame(
 
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
-    handle: *mut EcosysIOSSesion,
+    handle: *mut EcosysIOSSession,
     frame: *const u8,
     frame_len: usize,
     output: *mut EcosysIOSBuffer,
@@ -360,14 +360,14 @@ pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ecosys_ios_session_close(handle: *mut EcosysIOSSesion) {
+pub unsafe extern "C" fn ecosys_ios_session_close(handle: *mut EcosysIOSSession) {
     if let Some(session) = handle.as_mut() {
         session.inner.close();
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ecosys_ios_session_free(handle: *mut EcosysIOSSesion) {
+pub unsafe extern "C" fn ecosys_ios_session_free(handle: *mut EcosysIOSSession) {
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }
