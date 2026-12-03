@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Ensure the Safe-channel Windows release builds and ships the Rust Noise core.
+"""Keep the Safe-channel Windows release workflow aligned with the shared Rust Noise core.
 
-The Safe branch has a release workflow that intentionally differs from main. During promotion,
-Git may keep the Safe-specific workflow to resolve a merge conflict. This idempotent patch makes
-sure that retained workflow still builds/packages ecosys_core.dll and runs the native smoke test.
+Safe intentionally keeps its own release workflow and installer definition. Main-to-Safe promotion
+can therefore preserve the Safe workflow when Git reports a conflict. This idempotent patch makes
+sure either the Safe-specific or main-style workflow builds/packages ecosys_core.dll and runs the
+native smoke test.
 """
 from pathlib import Path
 
@@ -62,8 +63,14 @@ verify_published_step = """      - name: Verify published Rust Noise core
           }
 
 """
+if "Smoke test Windows application startup" in content:
+    verify_marker = "      - name: Smoke test Windows application startup\n"
+elif "Create Safe application archive" in content:
+    verify_marker = "      - name: Create Safe application archive\n"
+else:
+    raise SystemExit("Cannot update Safe release workflow: publish verification marker not found.")
 insert_before(
-    "      - name: Smoke test Windows application startup\n",
+    verify_marker,
     "Verify published Rust Noise core",
     verify_published_step,
 )
