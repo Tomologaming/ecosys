@@ -1,41 +1,57 @@
 # Android Rust Noise integration
 
-## Delivered in this slice
+## Delivered
 
-- `core` builds as both a Rust library and an Android-loadable `cdylib`.
-- `core/src/android_jni.rs` exposes a deliberately narrow JNI boundary for:
+- core builds as both a Rust library and an Android-loadable cdylib.
+- core/src/android_jni.rs exposes a narrow JNI boundary for:
   - generating a static Noise identity;
   - creating and advancing Noise XX initiator/responder handshakes;
   - completing the handshake and reading the remote static key/SAS;
-  - sending and receiving encrypted mutual `CONFIRM_PAIR`;
-  - authorizing against an exact list of pinned remote Noise public keys;
-  - encrypting and authenticating application messages.
-- Kotlin `NativeNoise` wrappers own opaque native handles and consume/free them exactly once.
-- Android wraps the 32-byte static Noise private key with an Android Keystore AES-256-GCM key. The encrypted envelope and public key are stored in app-private preferences. The remote static-key pin list is also AES-GCM authenticated.
-- Private-key plaintext is only unwrapped on demand and zeroed after the caller's handshake operation. An incomplete/corrupt identity record is a hard error; the app never silently generates a replacement identity.
-- Pull-request CI builds `libecosys_core.so` for `arm64-v8a`, `armeabi-v7a` and `x86_64`, runs host Rust tests, packages the native libraries and runs Android JVM tests.
+  - sending and receiving encrypted mutual CONFIRM_PAIR;
+  - authorizing against pinned remote Noise public keys;
+  - encrypting and authenticating application frames.
+- Kotlin NativeNoise wrappers own opaque native handles and consume/free them exactly once.
+- Android wraps the 32-byte static Noise private key with an Android Keystore AES-256-GCM key.
+  The remote static-key pin list is also AES-GCM authenticated.
+- Private-key plaintext is unwrapped only for the native operation and cleared afterward. Incomplete
+  or corrupt records are hard errors; the app never silently generates a replacement identity.
+- Pull-request CI builds libecosys_core.so for arm64-v8a, armeabi-v7a and x86_64, runs Rust tests,
+  packages the native libraries and runs Android JVM tests.
 
-## Deliberately not enabled yet
+## Live transport status
 
-This is a binding and protected-identity milestone, **not an end-to-end secure connection**:
+The Rust/JNI calls are **not yet driven by the live RFCOMM reader/writer**. The current Android
+BluetoothTransport deliberately consumes and discards legacy bytes, does not parse JSON and does
+not send application messages. The Android app has not yet wired in the three-message handshake,
+timeout/disconnect orchestration or the SAS confirmation screen. There is no authenticated
+length-prefixed frame reader/writer on Android yet.
 
-- `BluetoothTransport` still discards incoming bytes and exposes no plaintext send path.
-- The new JNI handshake methods are not yet driven by the RFCOMM reader/writer.
-- There is no authenticated length-prefixed frame reader/writer in the Android transport.
-- The app does not yet show the SAS confirmation screen or promote a peer to `AUTHENTICATED`.
-- No application payload (clipboard, file, text or image) is sent.
-- Windows does not yet have a .NET binding or a protected Noise key store, so cross-platform handshakes cannot complete.
-- iOS remains transport-only.
+The app-data gate remains closed. Clipboard, text, image and file payloads are not sent.
 
-The Android gate must remain closed until the complete three-message Noise XX exchange, exact pinned-key comparison or explicit two-sided SAS confirmation, durable trust persistence, and authenticated transport framing are all wired together. A successful JNI call or a generated identity is not session authentication.
+## Other platform status
 
-## Key handling and trust ordering
+- iOS has moved beyond the earlier transport-only stage: the Swift C-ABI/Keychain integration and
+  live CoreBluetooth Noise XX/SAS pairing flow are merged. Physical iPhone/iPad validation and
+  authenticated application-frame integration remain pending.
+- Windows now has a Rust C ABI, a .NET owner wrapper and DPAPI CurrentUser identity/trust storage.
+  Its live RFCOMM/GATT handshake is not yet connected.
+- Web Bluetooth remains local discovery/staging only.
 
-1. Generate the 32-byte static Noise keypair in Rust.
-2. Wrap the private key using the non-exportable Android Keystore AES-GCM key.
-3. Persist the public key and wrapped private-key envelope atomically using `commit()`.
-4. For a handshake, unwrap only for the native constructor call, then clear the Kotlin byte array; the JNI boundary also zeroizes its copied key buffer.
-5. For a new peer, require both encrypted pairing confirmations. Authorize the native pending session, read its authenticated remote static public key, persist that pin in the AES-GCM protected trust store, and only then may a future transport coordinator open the UI/data gate.
-6. For a known peer, supply the stored pinned-key list to the Rust trust store. The Noise handshake must reveal the same remote static public key before the session is accepted.
+## Required Android integration order
 
-If the Android Keystore wrapping key disappears while app-private records remain, decryption fails closed. Do not silently rotate or replace the Noise identity.
+1. Load or create the Noise identity through NoiseIdentityStore; never reuse the legacy P-256
+   display identity as a Noise identity.
+2. Start the Rust Noise initiator/responder according to the RFCOMM connection role.
+3. Exchange exactly the three Noise XX handshake messages over a bounded byte-stream protocol.
+   Handshake payloads remain empty; do not put a plaintext HELLO or app message in them.
+4. For a first pairing, compare the Rust-derived SAS locally and require explicit approval on both
+   devices, followed by encrypted mutual CONFIRM_PAIR. For a known peer, require the exact
+   pinned static key and proof of possession.
+5. Persist a newly authorized remote static key in the Keystore-protected trust store before
+   promoting the UI/data gate.
+6. Only after transport framing and authenticated frame read/write loops are connected may app
+   messages be parsed. Malformed lengths, authentication failures, timeouts and disconnects must
+   close the in-memory session and keep the gate closed.
+
+A generated identity, JNI method call, Bluetooth socket or successful CI build is not peer
+authentication.
