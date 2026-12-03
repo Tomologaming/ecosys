@@ -1,44 +1,46 @@
 # ecosys-core
 
 This crate is the transport-independent Rust foundation for the Ecosys v1
-security protocol. It is designed to be shared by the native platform shells.
+security protocol. It is shared by the native platform shells and does not
+open Bluetooth sockets or access platform storage directly.
 
-## Implemented in this initial M1 slice
+## Implemented core
 
-- Noise_XX_25519_ChaChaPoly_BLAKE2s handshake via the snow library.
-- Persistent Noise identity key generation with in-memory zeroization on drop; callers must store private keys in the platform secret store.
-- Protocol prologue binding to the Ecosys v1 label and canonical BLE service UUID.
-- Pairing-code derivation using HKDF-BLAKE2s and the specified eight-digit format.
-- Encrypted CONFIRM_PAIR exchange; unknown peers cannot become trusted until
-  both local and remote confirmation have been received.
-- TrustStore interface and an in-memory implementation for tests only.
-- Noise transport encryption/decryption after authorization.
-- Bounded two-byte big-endian stream framing.
-- HELLO payload codec for encrypted handshake payloads.
+- Noise_XX_25519_ChaChaPoly_BLAKE2s handshake via the pinned `snow` library.
+- Persistent Noise identity key generation with in-memory zeroization on drop.
+- Ecosys v1 prologue binding to the canonical service UUID bytes.
+- HKDF-BLAKE2s eight-digit SAS derivation.
+- Encrypted mutual `CONFIRM_PAIR`; unknown peers require both local and remote confirmation.
+- `TrustStore` abstraction; the in-memory implementation is for tests only.
+- Authorized Noise transport encryption and authenticated decryption.
+- Terminal `SecureSession` close behavior: malformed inbound frames or authentication failures drop transport cipher states; later operations return `SessionClosed`.
+- Encrypted frame helpers that combine Noise AEAD with the bounded two-byte big-endian frame format.
+- Incremental `FrameDecoder` for fragmented and coalesced byte-stream input. It buffers at most one incomplete frame and limits a feed to 64 completed frames.
+- Encrypted HELLO payload codec for use inside the Noise handshake.
 
-## Current platform status
+## Platform status
 
-The Android app now loads this crate through a narrow JNI bridge and persists its static Noise
-identity wrapped by Android Keystore. Typed Kotlin handle owners can invoke handshake, pairing and
-encrypted-session operations. The live RFCOMM handshake driver is not connected, so Android still
-keeps application messages blocked. Windows, iOS and Web Bluetooth also remain transport-only.
-A successful RFCOMM/GATT connection is only a transport state; it does not authorize HELLO,
-clipboard, file, or other application data. The clients discard legacy payloads before application
-parsing and reject legacy sends rather than downgrade to plaintext. The secure-session gates in the
-native shells remain closed until the complete handshake and authenticated transport are integrated.
+Android loads this crate through JNI and persists its static Noise identity wrapped by
+Android Keystore. The JNI surface can invoke handshake, pairing and encrypted-session
+operations. The live RFCOMM handshake driver and the new framed session API are not
+connected to the Android socket reader/writer.
+
+Windows and iOS still need native bindings and protected identity/trust storage.
+All native and Web Bluetooth clients remain fail-closed: a Bluetooth connection is
+only a transport state and does not authorize HELLO, clipboard, file or other
+application data. No client send gate is opened by the core-only M2 work.
 
 ## Not implemented yet
 
-- Windows CNG/DPAPI and Apple Keychain adapters. Android private-key wrapping and encrypted
-  public-key pin persistence are implemented, but device-backed integration tests are still needed.
-- BLE GATT/L2CAP transports, advertising, scanning, or platform bindings.
-- Handshake timeouts, retry/rate limiting, full transfer state machine,
-  chunk/ACK/resume, file hashing, and quarantine file handling.
-- Persistent peer metadata and explicit changed-key warning UI.
-- Fuzz targets, property tests, MITM harness, and independent cryptographic review.
-- Live end-to-end handshake and authenticated RFCOMM framing in Android; native bindings and protected key storage for Windows, iOS and macOS.
+- Live RFCOMM/GATT handshake and authenticated read/write loops on Android, Windows and iOS.
+- Windows CNG/DPAPI and Apple Keychain identity/trust adapters; Android device-backed
+  storage still needs physical-device and recovery tests.
+- Handshake deadlines, per-peer retry/rate limiting, and platform lifecycle orchestration.
+- Persistent peer metadata, changed-key warning UI and cross-platform pairing UX.
+- Transfer state machine, chunk/ACK/resume, file hashing and quarantine handling.
+- Fuzz targets, property tests, MITM/interoperability harness and independent cryptographic review.
 
-Do not enable user-content sending in any client until the secure core is
-integrated on both endpoints, platform secret storage is implemented, and the
-negative security tests have passed. This crate is an initial implementation
-slice, not a production security certification.
+Do not enable user-content sending until both endpoints complete the same authenticated
+Noise session, platform secret/trust storage is integrated, authenticated framing is
+used by the live transport loops, and negative security tests pass. This core is not
+a production security certification.
