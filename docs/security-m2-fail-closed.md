@@ -30,8 +30,9 @@ The intended state progression is:
 
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
-Only the authenticated state may send/receive app data, and then only through the Rust
-SecureSession encrypted-frame API. Android can complete Noise XX, first-time SAS approval, encrypted mutual confirmation and pinned-key reconnect checks over RFCOMM; it deliberately remains at authorization_granted until encrypted app-frame loops are connected. Windows now drives Noise XX, SAS approval, encrypted mutual confirmation and pinned-key reconnect checks through its RFCOMM client and BLE GATT central/peripheral paths; the app-frame reader/writer remains disconnected. iOS can
+The authenticated Noise state alone does not open the app-data gate: each client must also mark
+both encrypted frame directions ready. Only then may app data flow, and only through the Rust
+SecureSession encrypted-frame API. Android can complete Noise XX, first-time SAS approval, encrypted mutual confirmation and pinned-key reconnect checks over RFCOMM; it deliberately remains at authorization_granted until encrypted app-frame loops are connected. Windows now drives Noise XX, SAS approval, encrypted mutual confirmation and pinned-key reconnect checks through its RFCOMM client and BLE GATT central/peripheral paths. It retains the authenticated Rust session but keeps `CanExchangeApplicationData` false until both encrypted frame directions are connected. iOS can
 complete Noise XX, SAS and encrypted mutual pairing confirmation through its live CoreBluetooth
 callbacks, but the authenticated session is not yet used by the BLE app-data read/write path.
 
