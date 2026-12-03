@@ -17,10 +17,10 @@
   rather than silently rotating the key.
 - The Windows application initializes the Rust ABI and protected identity at startup and reports
   whether that foundation is available. This does not start a Bluetooth handshake.
-- The Windows workflow is configured to run Rust tests, build ecosys_core.dll for
-  x86_64-pc-windows-msvc, package it beside the app and run a .NET self-test through the real
-  native ABI and DPAPI store. These new workflow steps remain unverified until the branch's
-  GitHub Actions run completes successfully.
+- PR #99 Windows CI passed on 3 December 2026: all 20 Rust core tests passed, the Windows
+  ecosys_core.dll built and was copied beside the .NET app, the .NET application compiled, and
+  the native ABI/DPAPI self-test passed. The workflow also published the client, verified the
+  DLL in publish output and uploaded the Windows ZIP artifact.
 
 ## Managed ABI lifecycle
 
