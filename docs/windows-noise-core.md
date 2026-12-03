@@ -62,4 +62,4 @@ reinstalls.
 The Windows legacy DeviceIdentity P-256 key remains display/legacy material and is not used as
 the Noise identity.
 
-PR #101's Windows CI is required to verify the new transport orchestration and self-tests. This is an integration foundation, not a production security certification. Physical-device pairing, interop tests, fuzzing and independent cryptographic review are required.
+PR #101's Windows CI passed on 3 December 2026: 20 Rust core tests, Windows DLL build, .NET application build, native ABI/DPAPI pairing self-test, publish verification and ZIP artifact upload. This is an integration foundation, not a production security certification. Physical-device pairing, interop tests, fuzzing and independent cryptographic review are required.
