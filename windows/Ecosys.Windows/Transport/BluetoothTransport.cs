@@ -140,8 +140,8 @@ public sealed class BluetoothTransport : ITransport
             var buffer = ToBuffer(message);
             var result = await gattServerRx.NotifyValueAsync(buffer, activeGattClient)
                 .AsTask(cancellationToken).ConfigureAwait(false);
-            if (result != GattCommunicationStatus.Success)
-                throw new IOException($"BLE-Noise-Benachrichtigung fehlgeschlagen ({result}).");
+            if (result.Status != GattCommunicationStatus.Success)
+                throw new IOException($"BLE-Noise-Benachrichtigung fehlgeschlagen ({result.Status}).");
             return;
         }
 
