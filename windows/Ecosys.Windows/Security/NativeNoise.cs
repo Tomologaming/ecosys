@@ -340,7 +340,18 @@ public sealed class NativeNoise
         public NoiseSecureSession Authorize(NoiseIdentityStore identityStore)
         {
             ArgumentNullException.ThrowIfNull(identityStore);
-            var pins = identityStore.LoadTrustedKeysFlat();
+            byte[] pins;
+            try
+            {
+                pins = identityStore.LoadTrustedKeysFlat();
+            }
+            catch
+            {
+                // A missing/corrupt trust record must abort this pending handshake.
+                Dispose();
+                throw;
+            }
+
             try
             {
                 var session = Authorize(pins);
