@@ -69,7 +69,7 @@ jobs:
           $dll = Get-ChildItem "windows/Ecosys.Windows/bin/Release" -Filter "ecosys_core.dll" -Recurse | Select-Object -First 1
           if (-not $dll) { throw "ecosys_core.dll was not copied to the app output." }
 
-      - name: Run clipboard and protocol self-test
+      - name: Run Windows Noise ABI and DPAPI self-test
         run: dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj --configuration Release
 
       - name: Publish
