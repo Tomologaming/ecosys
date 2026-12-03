@@ -274,9 +274,14 @@ mod tests {
         let mut initiator = initiator_pending.authorize(&mut initiator_store).unwrap();
         let mut responder = responder_pending.authorize(&mut responder_store).unwrap();
 
-        let ciphertext = initiator.encrypt(b"secret payload").unwrap();
-        assert_ne!(ciphertext.as_slice(), &b"secret payload"[..]);
-        assert_eq!(responder.decrypt(&ciphertext).unwrap(), b"secret payload".to_vec());
+        let encoded_frame = initiator.encrypt_frame(b"secret payload").unwrap();
+        assert_ne!(encoded_frame.as_slice(), &b"secret payload"[..]);
+        assert_eq!(
+            responder.decrypt_frame(&encoded_frame).unwrap(),
+            b"secret payload".to_vec()
+        );
+        assert!(initiator.is_active());
+        assert!(responder.is_active());
     }
 
     #[test]
@@ -297,6 +302,33 @@ mod tests {
         let mut ciphertext = initiator.encrypt(b"tamper test").unwrap();
         ciphertext[0] ^= 0x80;
         assert!(responder.decrypt(&ciphertext).is_err());
+        assert!(!responder.is_active());
+        assert!(matches!(
+            responder.decrypt(b"later ciphertext"),
+            Err(CoreError::SessionClosed)
+        ));
+    }
+
+    #[test]
+    fn malformed_inbound_frame_closes_the_secure_session() {
+        let (initiator_pending, responder_pending) = complete_handshake();
+        let mut initiator_pending = initiator_pending;
+        let mut responder_pending = responder_pending;
+        let initiator_confirmation = initiator_pending.send_pair_confirmation(true).unwrap();
+        let responder_confirmation = responder_pending.send_pair_confirmation(true).unwrap();
+        initiator_pending.receive_pair_confirmation(&responder_confirmation).unwrap();
+        responder_pending.receive_pair_confirmation(&initiator_confirmation).unwrap();
+
+        let mut initiator_store = InMemoryTrustStore::default();
+        let mut responder_store = InMemoryTrustStore::default();
+        let mut _initiator = initiator_pending.authorize(&mut initiator_store).unwrap();
+        let mut responder = responder_pending.authorize(&mut responder_store).unwrap();
+
+        assert!(matches!(
+            responder.decrypt_frame(&[0, 0]),
+            Err(CoreError::InvalidFrame)
+        ));
+        assert!(!responder.is_active());
     }
 
     #[test]

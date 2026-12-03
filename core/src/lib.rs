@@ -39,4 +39,6 @@ pub enum CoreError {
     TrustStore(String),
     #[error("frame is truncated or malformed")]
     InvalidFrame,
+    #[error("secure session is closed")]
+    SessionClosed,
 }
