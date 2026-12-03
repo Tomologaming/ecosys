@@ -53,6 +53,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var remotePairingConfirmed = false
     private var handshakeTimeout: DispatchWorkItem?
     private var activePeripheralCentralID: UUID?
+    private var activePeripheralCentral: CBCentral?
     private var peripheralManager: CBPeripheralManager!
     private var peripheralService: CBMutableService?
     private var peripheralTxCharacteristic: CBMutableCharacteristic?
@@ -125,6 +126,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         connectedName = nil
         resetNoiseState()
         activePeripheralCentralID = nil
+        activePeripheralCentral = nil
         status = hasPeerSubscriber ? "Windows-Gerät verbunden" : "Bluetooth bereit"
     }
 
@@ -193,7 +195,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard message.count <= maximum else {
             throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\(maximum) Bytes)."])
         }
-        guard peripheralManager.updateValue(message, for: characteristic, onSubscribedCentrals: nil) else {
+        guard peripheralManager.updateValue(message, for: characteristic, onSubscribedCentrals: activePeripheralCentral.map { [$0] }) else {
             throw NSError(domain: "EcosysBLE", code: 4, userInfo: [NSLocalizedDescriptionKey: "BLE-Benachrichtigungspuffer ist ausgelastet."])
         }
     }
@@ -411,7 +413,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
             txCharacteristic = nil
             rxCharacteristic = nil
             connectedName = nil
-            resetNoiseState()
+            if noiseRole == .initiator { resetNoiseState() }
         }
         status = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
     }
@@ -422,7 +424,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
         txCharacteristic = nil
         rxCharacteristic = nil
         connectedName = nil
-        resetNoiseState()
+        if noiseRole == .initiator { resetNoiseState() }
         status = error == nil
             ? "Bluetooth-Verbindung getrennt"
             : "Bluetooth-Verbindung getrennt: \(error!.localizedDescription)"
@@ -581,6 +583,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             return
         }
         activePeripheralCentralID = central.identifier
+        activePeripheralCentral = central
         hasPeerSubscriber = true
         status = "BLE-Gerät verbunden. Starte Noise-XX-Responder…"
         startNoiseHandshake(role: .responder)
@@ -590,6 +593,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID, activePeripheralCentralID == central.identifier else { return }
         activePeripheralCentralID = nil
+        activePeripheralCentral = nil
         hasPeerSubscriber = false
         if noiseRole == .responder { resetNoiseState() }
         if connected == nil {
