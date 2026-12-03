@@ -191,7 +191,10 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard noiseRole == .responder, hasPeerSubscriber, let characteristic = peripheralRxCharacteristic else {
             throw NSError(domain: "EcosysBLE", code: 2, userInfo: [NSLocalizedDescriptionKey: "Kein BLE-Empfänger für die Noise-Nachricht verfügbar."])
         }
-        let maximum = peripheralManager.maximumUpdateValueLength
+        guard let activePeripheralCentral else {
+            throw NSError(domain: "EcosysBLE", code: 5, userInfo: [NSLocalizedDescriptionKey: "Kein aktiver BLE-Empfänger registriert."])
+        }
+        let maximum = activePeripheralCentral.maximumUpdateValueLength
         guard message.count <= maximum else {
             throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\(maximum) Bytes)."])
         }
