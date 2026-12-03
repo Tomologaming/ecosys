@@ -106,10 +106,7 @@ public sealed class BluetoothTransport : ITransport
 
         if (socket is not null && rfcommWriter is not null)
         {
-            var frame = new byte[message.Length + 2];
-            frame[0] = (byte)(message.Length >> 8);
-            frame[1] = (byte)message.Length;
-            message.Span.CopyTo(frame.AsSpan(2));
+            var frame = RfcommNoiseFraming.Encode(message.Span);
             await rfcommWriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -287,7 +284,7 @@ public sealed class BluetoothTransport : ITransport
             }
 
             var reader = DataReader.FromBuffer(request.Value);
-            var message = new byte[reader.UnconsumedBufferLength];
+            var message = new byte[checked((int)reader.UnconsumedBufferLength)];
             reader.ReadBytes(message);
             try
             {
@@ -569,9 +566,7 @@ public sealed class BluetoothTransport : ITransport
                 var prefix = new byte[2];
                 if (!await ReadExactAsync(reader, prefix, CancellationToken.None).ConfigureAwait(false))
                     break;
-                var length = (prefix[0] << 8) | prefix[1];
-                if (length is < 1 or > 65_535)
-                    throw new InvalidDataException("RFCOMM Noise message length is invalid.");
+                var length = RfcommNoiseFraming.DecodeLength(prefix);
 
                 var message = new byte[length];
                 try
@@ -618,7 +613,7 @@ public sealed class BluetoothTransport : ITransport
                 .AsTask(cancellationToken).ConfigureAwait(false);
             if (loaded == 0)
                 return offset == 0 ? false : throw new EndOfStreamException("RFCOMM stream ended inside a message.");
-            var chunk = new byte[loaded];
+            var chunk = new byte[checked((int)loaded)];
             reader.ReadBytes(chunk);
             chunk.CopyTo(destination, offset);
             CryptographicOperations.ZeroMemory(chunk);
@@ -631,7 +626,6 @@ public sealed class BluetoothTransport : ITransport
     {
         running = false;
         noiseCoordinator?.Dispose();
-        noiseCoordinator = null;
         noiseCoordinator = null;
         rfcommWriter?.Dispose();
         rfcommWriter = null;
