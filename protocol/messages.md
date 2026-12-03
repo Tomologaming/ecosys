@@ -2,7 +2,9 @@
 
 ## Envelope
 
-Every control message uses an envelope:
+Every application message uses an envelope carried **inside an authenticated encrypted Noise
+frame**. The JSON below describes the decrypted application object; it is not a plaintext
+transport format.
 
 ```json
 {
@@ -30,30 +32,34 @@ guessing the field layout from the envelope.
 ## Core messages
 
 ### hello
-Sent after a transport connection is established. Payload contains `deviceName`, `platform`, and `capabilities`. A hello is transport-level metadata and MUST NOT be interpreted as proof of identity.
+
+An encrypted application-level metadata message sent only after the Noise session is authenticated.
+Payload contains `deviceName`, `platform` and `capabilities`. A hello is metadata and MUST NOT
+be interpreted as proof of identity.
 
 ### hello.ack
-Acknowledges hello and communicates the responder's protocol capabilities.
+
+Acknowledges hello and communicates the responder's protocol capabilities. This message is also
+encrypted inside an authenticated Noise frame.
 
 ### ping / pong
-Keep-alive and connection diagnostics. Payload is an empty object.
 
-### pairing.request
-Starts authenticated pairing. Payload contains the security version, identity public key, ephemeral key, device metadata, and a handshake nonce.
+Keep-alive and connection diagnostics. Payload is an empty object. These messages are encrypted
+inside authenticated frames.
 
-### pairing.response
-Contains the responder identity, ephemeral key, approval result, handshake nonce, and signature over the canonical handshake transcript.
+### Pairing control
 
-### pairing.complete
-Final authentication message containing the initiator signature over the same transcript. After successful verification both sides may enter the encrypted session state.
-
-### error
-Payload contains a stable error code and a human-readable message.
+The current pairing protocol does not use the legacy JSON `pairing.request`,
+`pairing.response` or `pairing.complete` messages. Noise XX performs the cryptographic
+handshake; the Rust core derives the SAS and exchanges the encrypted mutual `CONFIRM_PAIR`
+control message before authorizing an unknown peer. Platform UI must collect the local SAS
+approval before sending that control message.
 
 ## Clipboard
 
-Clipboard synchronisation is an opt-in feature. A peer MUST NOT send clipboard messages before
-the user has explicitly confirmed the connection on that device (see `security.md`).
+Clipboard synchronisation remains an opt-in future feature. A peer MUST NOT send clipboard messages
+before the Rust Noise session is authenticated, the app-data gate is opened on both ends and the
+user has explicitly enabled sharing.
 
 ### clipboard.state
 
@@ -64,7 +70,8 @@ the user has explicitly confirmed the connection on that device (see `security.m
 - `enabled`: whether the sender currently shares its clipboard
 - `maxChars`: the largest text the sender accepts in a single `clipboard.set`
 
-A peer sends this message after `hello`, and whenever the user enables or disables sharing.
+A peer sends this message after authenticated HELLO and whenever the user enables or disables
+sharing. Clipboard transport is not yet implemented.
 
 ### clipboard.set
 
@@ -84,13 +91,13 @@ Rules:
 - Implementations MUST ignore empty text.
 - A receiver MUST ignore a `clipboard.set` whose content it already placed on its own clipboard,
   and MUST NOT echo it back. This is what stops two devices from ping-ponging one value.
-- Clipboard content is user data. The current transport is not yet encrypted, so both apps gate
-  sharing behind an explicit per-connection confirmation and never enable it automatically.
+- Clipboard content is user data and MUST be carried only in authenticated encrypted Noise frames.
+  The live platform app-data paths are not yet connected, so the feature remains disabled.
 
 ## File transfer
 
-File messages carry all type-specific data in `payload`. They are implemented by the Windows
-client, the iOS app and the web bridge (`website/index.html`).
+File transfer schemas remain a future application-layer feature. Local file selection/staging on
+iOS and Web does not imply secure transfer capability.
 
 ### file.start
 
@@ -110,7 +117,7 @@ client, the iOS app and the web bridge (`website/index.html`).
 ```
 
 - `index`: zero-based, strictly sequential
-- `data`: base64 of the chunk bytes (1 KiB per chunk in current implementations)
+- `data`: base64 of the chunk bytes
 
 Receivers MUST reject a chunk whose `transferId` or `index` does not match the expected next
 chunk, and MUST abort the transfer on a gap rather than buffering ambiguous data.
@@ -121,36 +128,25 @@ chunk, and MUST abort the transfer on a gap rather than buffering ambiguous data
 { "transferId": "8f6c..." }
 ```
 
-A receiver MUST verify that all announced chunks arrived and that the reassembled length
-equals `size` before accepting the file. Current implementations cap a transfer at 200 MB.
+A receiver MUST verify that all announced chunks arrived and that the reassembled length equals
+`size` before accepting the file.
 
-Base64 is used because file messages are ordinary control messages. A future transport layer
-may replace it with framed binary streams for large payloads.
+These are message schemas only; the live authenticated file-transfer path, receiver-side quarantine,
+resume, and integrity-verification lifecycle are not implemented. Never send file chunks over the
+legacy plaintext transport.
 
-## BLE framing (ECS1)
+## BLE transport framing (ECS1)
 
-A BLE attribute write is limited by the negotiated ATT MTU, so larger messages are split into
-frames. All current BLE implementations (Windows, iOS, web bridge) accept both plain UTF-8 JSON
-for messages that fit into a single write and the framed form below.
+ECS1 describes legacy transport framing and is **not encryption or peer authentication**. The
+current secure core uses a bounded two-byte big-endian length prefix around a Noise ciphertext
+frame. The live iOS Noise handshake currently exchanges complete Noise messages directly over
+CoreBluetooth and fails closed if a message exceeds the negotiated ATT payload limit; fragmentation
+of Noise handshake messages is not implemented. Android/Windows live Noise transports and all
+authenticated application-frame readers/writers remain outstanding.
 
-```text
-offset | size | field
--------|------|---------------------------------
-0      | 4    | magic "ECS1" (0x45 0x43 0x53 0x31)
-4      | 2    | frame id   (uint16, little endian)
-6      | 2    | frame index(uint16, little endian)
-8      | 2    | frame count(uint16, little endian)
-10     | n    | UTF-8 payload fragment
-```
-
-- `frame index` starts at 0 and MUST increase by exactly one per frame.
-- Frame 0 resets the receiver's assembler; a mismatching id/count/index discards the partial
-  message instead of stitching unrelated data together.
-- A receiver MUST cap the reassembled message (current limit: 4 MiB).
-- Senders SHOULD use the largest frame the peer accepts (170-byte payloads, i.e. 180-byte
-  frames, cover the common 185-byte MTU) and MUST fall back to 10-byte payloads (20-byte
-  frames, the 23-byte default ATT MTU) when a write is rejected.
+Do not feed ECS1/JSON bytes into the Noise parser or treat an ECS1 frame boundary as authenticated.
 
 ## Sensitive data rule
 
-Application data such as clipboard contents and file metadata MUST NOT be sent before the security session is authenticated. Plaintext control traffic is limited to the minimum required to negotiate and authenticate the session.
+Application data such as clipboard contents and file metadata MUST NOT be sent before the security
+session is authenticated. No plaintext compatibility fallback is permitted.
