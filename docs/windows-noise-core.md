@@ -46,7 +46,7 @@
 - The BLE GATT central starts as Noise initiator after RX notifications are enabled. The BLE GATT peripheral starts as responder when its single supported central subscribes. GATT writes and notifications carry one complete Noise message, matching the iOS CoreBluetooth control-message contract.
 - Both roles exchange the three Noise XX messages with empty payloads. First-time peers display the Rust-derived SAS in a cancellable approval dialog and require explicit local confirmation. Known peers require the saved Noise static-key pin. Both sides exchange encrypted mutual `CONFIRM_PAIR` before the DPAPI pin store is updated and the Rust session is retained.
 - Handshake and pairing attempts have a 90-second deadline. Rejection, malformed messages, I/O failure, cancellation and disconnect close native handles and reset the session gate.
-- The Windows application-data sender remains disabled. The live reader only accepts Noise handshake/control messages; no application frame decoder, encrypt/decrypt loop or message parser is connected yet.
+- The Windows application-data sender remains disabled. The live reader only accepts Noise handshake/control messages; no application frame decoder, encrypt/decrypt loop or message parser is connected yet. Even after the Rust Noise session reaches the authenticated state, `CanExchangeApplicationData` remains false until the future frame milestone explicitly calls `SecureSessionGate.OnApplicationFramesReady()` after both encrypted directions are wired.
 - Cross-platform physical-device handshake and application transfer tests are not complete.
 
 ## DPAPI and identity caveats
