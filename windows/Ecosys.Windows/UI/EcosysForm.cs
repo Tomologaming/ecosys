@@ -468,6 +468,7 @@ internal sealed class EcosysForm : Form
             dialog.CancelButton = reject;
             dialog.AcceptButton = reject;
 
+            _ = dialog.Handle; // Ensure cancellation can close the modal prompt immediately.
             using var registration = cancellationToken.Register(() =>
             {
                 if (!dialog.IsDisposed && dialog.IsHandleCreated)
@@ -481,7 +482,9 @@ internal sealed class EcosysForm : Form
             completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
         }
 
-        if (InvokeRequired)
+        if (IsDisposed || Disposing)
+            completion.TrySetResult(false);
+        else if (InvokeRequired)
             BeginInvoke((Action)ShowPrompt);
         else
             ShowPrompt();
