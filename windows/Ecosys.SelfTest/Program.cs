@@ -24,6 +24,21 @@ Check("Bluetooth connection alone never authorizes application data",
 secureGate.OnDisconnected();
 Check("disconnect keeps the gate closed", !secureGate.CanExchangeApplicationData);
 
+secureGate.OnTransportConnected();
+secureGate.OnNoiseHandshakeStarted();
+secureGate.OnKnownPeerKeyMatched();
+secureGate.OnAuthenticatedAfterNoiseCore();
+CheckEqual("Noise mutual authentication reaches the authenticated state",
+    SecureSessionGate.SessionState.Authenticated, secureGate.State);
+Check("Noise authentication alone does not open the application-data gate",
+    !secureGate.CanExchangeApplicationData);
+secureGate.OnApplicationFramesReady();
+Check("the app-data gate opens only after encrypted frame directions are marked ready",
+    secureGate.CanExchangeApplicationData);
+secureGate.OnDisconnected();
+Check("disconnect closes the app-data gate after frame readiness",
+    !secureGate.CanExchangeApplicationData);
+
 
 void Check(string name, bool condition)
 {
