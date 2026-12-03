@@ -99,7 +99,7 @@ internal object NoiseRfcommHandshake {
         }
     }
 
-    private fun writeMessage(output: DataOutputStream, message: ByteArray) {
+    internal fun writeMessage(output: DataOutputStream, message: ByteArray) {
         require(message.isNotEmpty() && message.size <= MAX_HANDSHAKE_MESSAGE) {
             "Noise handshake message length is invalid."
         }
@@ -108,7 +108,7 @@ internal object NoiseRfcommHandshake {
         output.flush()
     }
 
-    private fun readMessage(input: DataInputStream): ByteArray {
+    internal fun readMessage(input: DataInputStream): ByteArray {
         val length = try {
             input.readUnsignedShort()
         } catch (error: EOFException) {
