@@ -3,17 +3,18 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status: Windows, Android and iOS can discover and establish Bluetooth transport
-connections, but all three native clients now fail closed on legacy application traffic. Plaintext
-Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX core is now loaded by Android through a narrow JNI boundary. Android
-creates and persists its static Noise identity using an Android Keystore AES-GCM wrapping key.
-The Rust core now also exposes framed authenticated sessions and a bounded incremental stream
-decoder that closes a session on malformed or unauthenticated input. iOS now has a Swift C-ABI
-facade and stores its static Noise identity and remote-key pins in the device-only Apple Keychain.
-The iOS CoreBluetooth central/peripheral callbacks now drive the three-message Noise XX handshake, SAS comparison and encrypted mutual pairing confirmation using the Rust core. Physical iPad validation and cross-platform Android/Windows interoperability are still pending; authenticated application framing and all app-level transfers remain disabled. Historical device approvals are local-only,
-not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
-disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
-file transfer and message parsing are also disabled.
+Current status (3 December 2026): all native clients discover/connect over Bluetooth, but
+application-data paths remain fail-closed. The shared Rust Noise XX core provides the handshake,
+pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding and
+Android Keystore-protected identity/pins; its live RFCOMM handshake is not yet wired. iOS has a
+Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
+pairing flow. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
+identity/pins; its live RFCOMM/GATT handshake is not yet connected. The iOS authenticated session
+is retained after pairing, but authenticated application frames are not connected to its receive/
+send loops. No plaintext Hello, clipboard, text, image or file payload is enabled. Physical-device
+pairing, cross-platform interoperability, fuzzing and independent cryptographic review remain
+outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
+Share Extension and Web Bluetooth bridge remain local-only.
 
 | Part | Path | State |
 |------|------|-------|
@@ -81,6 +82,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
 - [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
 - [docs/ios-noise-core.md](docs/ios-noise-core.md) — iOS Rust C ABI, Swift ownership and Keychain identity/trust storage
+- [docs/windows-noise-core.md](docs/windows-noise-core.md) — Windows Rust C ABI, .NET ownership and DPAPI identity/trust storage
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status
