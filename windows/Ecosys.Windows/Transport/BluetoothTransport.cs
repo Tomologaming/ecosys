@@ -74,6 +74,8 @@ public sealed class BluetoothTransport : ITransport
 
     private void CloseActiveTransport()
     {
+        try { rfcommWriter?.Dispose(); } catch { }
+        rfcommWriter = null;
         try { socket?.Dispose(); } catch { }
         socket = null;
         try { gattService?.Dispose(); } catch { }
@@ -318,6 +320,8 @@ public sealed class BluetoothTransport : ITransport
     {
         try
         {
+            if (activeGattClient is null)
+                return;
             if (noiseCoordinator is null)
                 throw new InvalidOperationException("Rust Noise oder DPAPI-Identität ist nicht verfügbar.");
             await noiseCoordinator.StartResponderAsync();
@@ -529,7 +533,7 @@ public sealed class BluetoothTransport : ITransport
             return;
         }
         var reader = DataReader.FromBuffer(args.CharacteristicValue);
-        var message = new byte[reader.UnconsumedBufferLength];
+        var message = new byte[checked((int)reader.UnconsumedBufferLength)];
         reader.ReadBytes(message);
         _ = ReceiveBleMessageAsync(message);
     }
