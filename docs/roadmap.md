@@ -1,59 +1,64 @@
 # Ecosys Roadmap
 
-## Phase 1 — Protocol foundation
-- [x] Define transport-independent message envelope
-- [x] Define initial control messages
-- [x] Define protocol compatibility rules
-- [x] Document core/transport/platform separation
-- [x] Define file transfer messages and ECS1 BLE framing
+Status snapshot: 3 December 2026. A checked box means the repository contains that implementation
+slice; it does not imply physical-device validation or production security certification.
 
-## Phase 2 — Android foundation
-- [x] Kotlin project
-- [x] Bluetooth transport abstraction (RFCOMM)
-- [x] Android Bluetooth discovery/connection
-- [ ] Pairing/trust UI
-- [ ] Background connection/event handling
+## Shared security core
 
-## Phase 3 — Windows foundation
-- [x] .NET client
-- [x] Bluetooth transport implementation (RFCOMM client, BLE server and client)
-- [x] Installer (online and offline)
-- [ ] Pairing/trust UI
-- [ ] Background/reconnect handling
+- [x] Noise XX Rust core and pairing/trust state machine
+- [x] Encrypted SecureSession API with terminal failure closure
+- [x] Encrypted frame helpers and bounded incremental stream decoder
+- [x] Rust regression tests for tampering, malformed frames and decoder bounds
+- [ ] Fuzzing and independent cryptographic review
 
-## Phase 4 — Android ↔ Windows MVP
-- [x] Discovery
-- [x] hello / hello.ack (legacy control messages; disabled by fail-closed migration until Noise integration)
-- [x] Bidirectional test message (legacy path now disabled; no plaintext compatibility)
-- [x] Diagnostics/logging
-- [x] Explicit peer confirmation (legacy local UI approval only; not cryptographic trust)
-- [x] Fail-closed legacy plaintext message migration on Android, Windows, iOS and Web Bluetooth
-- [x] Android Rust JNI bridge and Android Keystore-backed Noise identity/trust persistence
-- [x] Rust core encrypted SecureSession API with terminal failure closure
-- [x] Rust core encrypted frame helpers and bounded incremental stream decoder
-- [ ] Live Android RFCOMM Noise XX handshake, SAS UI and authenticated framing
-- [ ] Windows .NET binding and protected Noise identity/trust storage
-- [ ] Secure session integrated into live platform transports
+## Android
 
-## Phase 5 — Useful features
-- [x] File transfer message schema (BLE/base64 chunks; live transfer paths disabled until Noise integration)
-- [ ] File receiver in the Android app
-- [ ] Clipboard synchronization (Windows ↔ Android; legacy plaintext path disabled until secure sessions are integrated)
-- [x] Connection history (all three native clients, capped)
-- [x] Multiple locally approved devices (legacy UI list only; Noise key pinning not implemented)
+- [x] Kotlin Bluetooth RFCOMM client/server and discovery
+- [x] Rust JNI binding for identity, Noise XX, SAS, mutual confirmation and frame API
+- [x] Android Keystore AES-256-GCM protection for identity and trust pins
+- [x] Fail-closed transport and application-data gate
+- [ ] Drive Noise XX from the live RFCOMM reader/writer
+- [ ] Add Android SAS confirmation/rejection UI and reconnect lifecycle
+- [ ] Connect authenticated frame decoder and encrypted application messages
+- [ ] Validate Android ↔ iOS and Android ↔ Windows pairing on physical devices
 
-## Phase 6 — More transports
+## Windows
+
+- [x] .NET 8 client with RFCOMM and BLE GATT transport
+- [x] Fail-closed application-data gate
+- [x] Windows C ABI for the shared Rust Noise state machine
+- [x] Managed .NET owners for handshake, pending pairing and secure-session handles
+- [x] DPAPI CurrentUser protection for Noise identity and pinned remote static keys
+- [x] Windows CI builds and packages the Rust ecosys_core.dll beside the app
+- [ ] Connect Noise XX to the live RFCOMM and BLE GATT read/write paths
+- [ ] Add Windows SAS confirmation/rejection UI and trust-management UI
+- [ ] Integrate authenticated framing and encrypted app messages
+
+## iOS / iPadOS
+
+- [x] CoreBluetooth central and peripheral discovery/transport
+- [x] Rust C ABI and Swift ownership facade
+- [x] Device-only Keychain Noise identity and remote static-key pins
+- [x] Live CoreBluetooth Noise XX handshake and SAS pairing UI
+- [x] Mutual encrypted CONFIRM_PAIR, reconnect key-pin verification and bounded timeouts
+- [ ] Verify Keychain persistence and trust-pin recovery on signed physical devices
+- [ ] Validate iOS ↔ iOS and cross-platform pairing on physical devices
+- [ ] Connect authenticated frame decoder and encrypted app messages
+- [ ] Enable Share Extension sending only after the app-data gate is end-to-end verified
+
+## App features and other transports
+
+- [x] File-transfer message schema and local Share Extension staging
+- [ ] Secure text/clipboard transfer
+- [ ] Secure file offer/accept/chunk/ack/done flow and resume
+- [ ] Web Bluetooth secure-session integration
+- [ ] macOS client
 - [ ] Wi-Fi/LAN transport
 - [ ] USB transport
 
-## Phase 7 — Apple platforms
-- [x] iOS/iPadOS BLE client and server (transport only until Noise integration)
-- [x] Connection history and local UI approval (not cryptographic trust or Noise key pinning)
-- [x] iOS Rust C ABI and Swift facade for Noise XX, pairing and secure frames
-- [x] iOS Keychain-backed Noise identity and remote static-key pin storage
-- [ ] Verify Keychain persistence and trust-pin recovery on a signed physical iPad
-- [ ] Validate iOS ↔ iOS live BLE Noise XX pairing on physical devices
-- [x] Live iOS BLE Noise XX handshake, SAS UI and encrypted mutual pairing confirmation (physical device validation pending)
-- [ ] Authenticated iOS application framing and secure message receive/send gate
-- [ ] macOS client
-- [ ] AltStore distribution where appropriate
+## Current hard gate
+
+Clipboard, text, images and files remain disabled on all native platforms. A successful build, a
+Bluetooth connection, local history approval, a generated identity or completion of a Noise
+handshake by itself does not authorize application data. The Rust session must be authorized and
+the encrypted frame API must be used on both live endpoints before any send gate is opened.
