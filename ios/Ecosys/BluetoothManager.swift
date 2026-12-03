@@ -52,6 +52,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var localPairingConfirmed = false
     private var remotePairingConfirmed = false
     private var handshakeTimeout: DispatchWorkItem?
+    private var activePeripheralCentralID: UUID?
     private var peripheralManager: CBPeripheralManager!
     private var peripheralService: CBMutableService?
     private var peripheralTxCharacteristic: CBMutableCharacteristic?
@@ -123,6 +124,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         rxCharacteristic = nil
         connectedName = nil
         resetNoiseState()
+        activePeripheralCentralID = nil
         status = hasPeerSubscriber ? "Windows-Gerät verbunden" : "Bluetooth bereit"
     }
 
@@ -176,7 +178,7 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     private func sendNoiseControl(_ message: Data) throws {
         guard !message.isEmpty else { throw IOSNoiseError.invalidBuffer }
-        if let peripheral = connected, let characteristic = txCharacteristic {
+        if noiseRole == .initiator, let peripheral = connected, let characteristic = txCharacteristic {
             let maximum = peripheral.maximumWriteValueLength(for: .withResponse)
             guard message.count <= maximum else {
                 throw NSError(domain: "EcosysBLE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das ausgehandelte BLE-Schreiblimit (\(maximum) Bytes)."])
@@ -184,7 +186,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             peripheral.writeValue(message, for: characteristic, type: .withResponse)
             return
         }
-        guard hasPeerSubscriber, let characteristic = peripheralRxCharacteristic else {
+        guard noiseRole == .responder, hasPeerSubscriber, let characteristic = peripheralRxCharacteristic else {
             throw NSError(domain: "EcosysBLE", code: 2, userInfo: [NSLocalizedDescriptionKey: "Kein BLE-Empfänger für die Noise-Nachricht verfügbar."])
         }
         let maximum = peripheralManager.maximumUpdateValueLength
@@ -329,8 +331,12 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     // MARK: - Receiving
 
-    private func receive(_ data: Data) {
+    private func receive(_ data: Data, from role: IOSNoiseRole) {
         guard !data.isEmpty else { return }
+        guard noiseRole == role else {
+            status = "BLE-Daten eines nicht aktiven Verbindungswegs verworfen."
+            return
+        }
         if secureNoiseSession != nil {
             // Authenticated application framing is deliberately a separate phase.
             // Never feed arbitrary bytes into legacy JSON/clipboard/file parsers.
@@ -469,7 +475,7 @@ extension BluetoothManager: CBPeripheralDelegate {
             return
         }
         guard let data = characteristic.value else { return }
-        receive(data)
+        receive(data, from: .initiator)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -556,8 +562,12 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             }
             return
         }
-        let hadActiveHandshake = noiseHandshake != nil || pendingNoiseSession != nil
-        receive(value)
+        guard request.central.identifier == activePeripheralCentralID else {
+            peripheral.respond(to: request, withResult: .insufficientAuthentication)
+            return
+        }
+        let hadActiveHandshake = noiseRole == .responder && (noiseHandshake != nil || pendingNoiseSession != nil)
+        receive(value, from: .responder)
         let accepted = hadActiveHandshake && (noiseHandshake != nil || pendingNoiseSession != nil || secureNoiseSession != nil)
         // This is only an ATT transport acknowledgement, never an app-data ack.
         peripheral.respond(to: request, withResult: accepted ? .success : .insufficientAuthentication)
@@ -566,6 +576,11 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID else { return }
+        if let activePeripheralCentralID, activePeripheralCentralID != central.identifier {
+            status = "Ein anderes Gerät verwendet bereits die sichere BLE-Verbindung."
+            return
+        }
+        activePeripheralCentralID = central.identifier
         hasPeerSubscriber = true
         status = "BLE-Gerät verbunden. Starte Noise-XX-Responder…"
         startNoiseHandshake(role: .responder)
@@ -573,9 +588,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
-        guard characteristic.uuid == Self.rxUUID else { return }
+        guard characteristic.uuid == Self.rxUUID, activePeripheralCentralID == central.identifier else { return }
+        activePeripheralCentralID = nil
         hasPeerSubscriber = false
-        resetNoiseState()
+        if noiseRole == .responder { resetNoiseState() }
         if connected == nil {
             status = "Bluetooth bereit"
         }
