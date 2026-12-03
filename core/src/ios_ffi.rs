@@ -96,7 +96,7 @@ pub unsafe extern "C" fn ecosys_ios_identity_generate(
     public_key_out: *mut u8,
     private_key_out: *mut u8,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if public_key_out.is_null() || private_key_out.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_new(
     private_key: *const u8,
     private_key_len: usize,
 ) -> *mut EcosysIOSHandshake {
-    match catch_unwind(AssertUnwindSafe(|| {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
         if private_key_len != 32 || private_key.is_null() || role > 1 {
             return ptr::null_mut();
         }
@@ -137,7 +137,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_new(
 pub unsafe extern "C" fn ecosys_ios_handshake_is_finished(
     handle: *const EcosysIOSHandshake,
 ) -> u8 {
-    catch_unwind(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(|| unsafe {
         handle.as_ref().map(|value| value.inner.is_finished() as u8).unwrap_or(0)
     }))
     .unwrap_or(0)
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_write(
     payload_len: usize,
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_read(
     message_len: usize,
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -187,7 +187,7 @@ pub unsafe extern "C" fn ecosys_ios_handshake_finish(
     handle: *mut EcosysIOSHandshake,
     pending_out: *mut *mut EcosysIOSPending,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || pending_out.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -211,7 +211,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_remote_static(
     handle: *const EcosysIOSPending,
     output: *mut u8,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -225,7 +225,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_pairing_code(
     handle: *const EcosysIOSPending,
     output: *mut u32,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_send_confirmation(
     local_confirmed: u8,
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() || local_confirmed > 1 {
             return Err(INVALID_ARGUMENT);
         }
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_receive_confirmation(
     message: *const u8,
     message_len: usize,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn ecosys_ios_pending_authorize(
     pinned_keys_len: usize,
     session_out: *mut *mut EcosysIOSSession,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || session_out.is_null()
             || pinned_keys_len % 32 != 0
             || pinned_keys_len / 32 > MAX_PINNED_KEYS
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn ecosys_ios_session_remote_static(
     handle: *const EcosysIOSSession,
     output: *mut u8,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -328,7 +328,7 @@ pub unsafe extern "C" fn ecosys_ios_session_encrypt_frame(
     plaintext_len: usize,
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
@@ -347,7 +347,7 @@ pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
     frame_len: usize,
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
-    status(|| {
+    status(|| unsafe {
         if handle.is_null() || output.is_null() {
             return Err(INVALID_ARGUMENT);
         }
