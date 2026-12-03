@@ -217,14 +217,33 @@ final class IOSNoiseHandshake {
         }
 
         let created = try identityStore.withPrivateKey { privateKey in
-            privateKey.withUnsafeBufferPointer { buffer in
-                ecosys_ios_handshake_new(role.rawValue, buffer.baseAddress, buffer.count)
-            }
+            try Self.createHandle(role: role, privateKey: privateKey)
+        }
+        handle = created
+    }
+
+    /// Internal initializer used by interoperability tests with ephemeral keys.
+    init(role: IOSNoiseRole, privateKey: [UInt8]) throws {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+        handle = try Self.createHandle(role: role, privateKey: privateKey)
+    }
+
+    private static func createHandle(
+        role: IOSNoiseRole,
+        privateKey: [UInt8]
+    ) throws -> UnsafeMutablePointer<EcosysIOSHandshake> {
+        guard privateKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        let created = privateKey.withUnsafeBufferPointer { buffer in
+            ecosys_ios_handshake_new(role.rawValue, buffer.baseAddress, buffer.count)
         }
         guard let created else {
             throw IOSNoiseError.coreFailure(2)
         }
-        handle = created
+        return created
     }
 
     var isFinished: Bool {
