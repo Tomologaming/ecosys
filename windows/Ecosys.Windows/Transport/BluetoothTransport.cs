@@ -254,7 +254,12 @@ public sealed class BluetoothTransport : ITransport
         {
             if (count > 1)
             {
-                ReportStatus("Es wird nur eine gleichzeitige sichere BLE-Verbindung unterstützt.");
+                // Do not guess which subscribed central owns the handshake. Reject
+                // the entire server-side session rather than mixing two peers.
+                activeGattClient = null;
+                _ = noiseCoordinator?.AbortAsync();
+                sessionGate.OnDisconnected();
+                ReportStatus("Mehrere BLE-Geräte verbunden. Aus Sicherheitsgründen wurde die Pairing-Sitzung verworfen; nur ein Gerät gleichzeitig ist erlaubt.");
                 return;
             }
             activeGattClient = sender.SubscribedClients.FirstOrDefault();
