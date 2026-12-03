@@ -26,6 +26,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep the artifact paths deterministic from the repository root.
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
           cargo test --manifest-path core/Cargo.toml
           cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-ios
           cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-ios-sim
