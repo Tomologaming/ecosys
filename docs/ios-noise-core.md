@@ -1,0 +1,57 @@
+# iOS Rust Noise Core Integration
+
+**Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
+**Status:** Implemented in this development branch; CI and physical iPad validation are pending.
+**Not included:** Live CoreBluetooth handshake orchestration or application-data transfer.
+
+## Architecture
+
+- The shared Rust crate is built as a static library for iOS device arm64 and simulator arm64/x86_64.
+- `ios/NativeCore/include/ecosys_core.h` defines the narrow C ABI.
+- `ios/Ecosys/Ecosys-Bridging-Header.h` exposes that ABI to Swift.
+- `IOSNoiseCore.swift` owns native handles and releases them deterministically.
+- The Rust core remains the only implementation of Noise XX, SAS derivation, encrypted pairing confirmation, trust authorization and authenticated frame encryption/decryption.
+
+The Swift facade exposes the three-message Noise XX handshake, handshake completion, remote static-key inspection, SAS display, encrypted mutual pairing confirmation, authorization against Keychain-pinned keys, and encrypted frame operations. Native buffers are released through `ecosys_ios_buffer_free`, which zeroizes their bytes before freeing them.
+
+## Keychain storage
+
+The iOS app stores one versioned identity record under the generic-password service
+`com.tomologaming.ecosys.noise.identity.v1`, account `static-keypair`:
+
+- byte 0: record version (currently 1)
+- bytes 1–32: Noise static public key
+- bytes 33–64: Noise static private key
+
+The item uses `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. The private key is not stored in UserDefaults, the app container, logs, or source control. It is copied into a temporary Swift byte buffer only for a synchronous Rust handshake-construction call, then overwritten.
+
+Remote Noise static public-key pins are separate Keychain generic-password items under
+`com.tomologaming.ecosys.noise.trust.v1`, keyed by the lowercase hex representation of the 32-byte public key. Existing local history approvals are not imported as Noise pins.
+
+**Platform limitation:** X25519 static keys are not generated as non-exportable Secure Enclave keys by this implementation. The private key is protected at rest by the device-only Keychain, but must be present briefly in process memory for the Rust Noise library to use it.
+
+## Authorization boundary
+
+- Swift loads the Keychain pin set and passes the concatenated 32-byte public keys to Rust.
+- Rust compares a completed peer's remote static key against those pins.
+- A new peer still requires local SAS approval and an authenticated encrypted `CONFIRM_PAIR` from the remote peer.
+- After Rust authorizes the session, Swift persists the remote key pin. If persistence fails, Swift immediately closes and frees the new session.
+- A transport connection or a successful Rust library build does not authenticate a peer.
+
+## Build
+
+The iOS workflow installs the Rust Apple targets and runs the host Rust tests. It then builds:
+
+- `aarch64-apple-ios` for physical iPhone/iPad devices
+- `aarch64-apple-ios-sim` and `x86_64-apple-ios` for simulator architectures
+
+The simulator archives are combined with `lipo` into a universal static library. Xcode links the appropriate archive from `ios/NativeCore/lib/$(PLATFORM_NAME)`.
+
+## Still disabled
+
+- The iOS CoreBluetooth central/peripheral callbacks do not yet drive the Rust handshake.
+- No handshake timeout, cancellation, retry or disconnect lifecycle is wired into BluetoothManager.
+- The Share Extension does not use this facade and must continue to keep its send action disabled.
+- Clipboard, text, image and file transfer remain disabled on all platforms until both endpoints use authenticated sessions and the live receive loops reject all unauthenticated input.
+
+This is an integration foundation, not a production security certification. Physical iPad testing, cross-platform interoperability tests, fuzzing and independent cryptographic review remain required.
