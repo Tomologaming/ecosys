@@ -69,7 +69,7 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' ios/Ecosys/Info.plist)" = "APPL"
           test "$(/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' ios/Ecosys/Info.plist | wc -c)" -gt 10
 
-      - name: Run known-peers unit tests
+      - name: Run iOS unit and Noise-core integration tests
         shell: bash
         run: |
           set -euo pipefail
@@ -88,6 +88,7 @@ jobs:
             -scheme EcosysTests \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -derivedDataPath build/DerivedDataTests \
+            -parallel-testing-enabled NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO | tee "$LOG"
           # A scheme that silently runs nothing must not look green.
