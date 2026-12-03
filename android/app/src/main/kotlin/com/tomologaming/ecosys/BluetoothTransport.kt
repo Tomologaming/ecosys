@@ -134,12 +134,16 @@ class BluetoothTransport(
      */
     private fun readLoop(connected: BluetoothSocket) {
         val scratch = ByteArray(4096)
+        var warned = false
         try {
             val input = connected.inputStream
             while (running && connected.isConnected) {
                 val count = input.read(scratch)
                 if (count < 0) break
-                if (count > 0) onState(SecureSessionGate.BLOCKED_REASON)
+                if (count > 0 && !warned) {
+                    warned = true
+                    onState(SecureSessionGate.BLOCKED_REASON)
+                }
             }
         } catch (t: Throwable) {
             if (running) onState("Verbindung beendet: ${t.message ?: t.javaClass.simpleName}")
