@@ -246,7 +246,7 @@ public sealed class BluetoothTransport : ITransport
         var count = sender.SubscribedClients.Count;
         if (count == 0)
         {
-            noiseCoordinator?.Dispose();
+            _ = noiseCoordinator?.AbortAsync();
             activeGattClient = null;
             sessionGate.OnDisconnected();
             legacyPayloadWarningReported = false;
@@ -273,9 +273,10 @@ public sealed class BluetoothTransport : ITransport
         GattWriteRequestedEventArgs args)
     {
         var deferral = args.GetDeferral();
+        GattWriteRequest? request = null;
         try
         {
-            var request = await args.GetRequestAsync();
+            request = await args.GetRequestAsync();
             if (request is null)
                 return;
             if (noiseCoordinator is null || activeGattClient is null)
@@ -301,17 +302,13 @@ public sealed class BluetoothTransport : ITransport
         }
         catch (Exception ex)
         {
-            if (args.Option == GattWriteOption.WriteWithResponse)
+            if (request?.Option == GattWriteOption.WriteWithResponse)
             {
-                try
-                {
-                    var request = await args.GetRequestAsync();
-                    request?.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication);
-                }
+                try { request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication); }
                 catch { }
             }
             ReportStatus($"BLE-Noise-Empfang fehlgeschlagen: {ex.Message}");
-            noiseCoordinator?.Dispose();
+            _ = noiseCoordinator?.AbortAsync();
             sessionGate.OnDisconnected();
         }
         finally
@@ -497,8 +494,7 @@ public sealed class BluetoothTransport : ITransport
     public async Task DisconnectAsync()
     {
         running = false;
-        noiseCoordinator?.Dispose();
-        noiseCoordinator = null;
+        await (noiseCoordinator?.AbortAsync() ?? Task.CompletedTask).ConfigureAwait(false);
         rfcommWriter?.Dispose();
         rfcommWriter = null;
         activeGattClient = null;
@@ -602,8 +598,7 @@ public sealed class BluetoothTransport : ITransport
         {
             if (ReferenceEquals(socket, connectedSocket))
             {
-                noiseCoordinator?.Dispose();
-                noiseCoordinator = null;
+                await (noiseCoordinator?.AbortAsync() ?? Task.CompletedTask).ConfigureAwait(false);
                 sessionGate.OnDisconnected();
                 socket = null;
                 rfcommWriter?.Dispose();
@@ -636,6 +631,7 @@ public sealed class BluetoothTransport : ITransport
     {
         running = false;
         noiseCoordinator?.Dispose();
+        noiseCoordinator = null;
         noiseCoordinator = null;
         rfcommWriter?.Dispose();
         rfcommWriter = null;
