@@ -15,6 +15,7 @@ and the project currently uses an Unreleased section until the first version is 
 - Added device-only Apple Keychain storage for the persistent Noise static keypair and pinned remote static public keys. Private-key bytes are exposed to the Rust handshake only for a synchronous callback and temporary Swift buffers are cleared afterward.
 - Added iOS app startup initialization and a visible security status card for Keychain identity readiness; this status does not indicate an authenticated Bluetooth session.
 - Added iOS device and simulator Rust static-library builds (arm64 device, arm64 simulator and x86_64 simulator) to the macOS CI workflow.
+- Added an injectable iOS persistence backend: simulator tests use an isolated in-memory implementation because unsigned CI builds lack the Keychain access-group entitlement; the shipped app defaults to the real device-only Apple Keychain backend.
 - Added an Android JNI facade for Rust Noise XX covering static identity generation, three-message handshake operations, SAS retrieval, encrypted mutual pairing confirmation, trust authorization, and session encrypt/decrypt. Opaque native handles are owned and freed by typed Kotlin wrappers.
 - Added Android Keystore AES-256-GCM wrapping for the persistent Noise static private key and authenticated storage for pinned remote Noise public keys. Private-key plaintext is unwrapped only for the duration of a handshake callback and cleared afterward.
 - Added Android NDK build automation for arm64-v8a, armeabi-v7a and x86_64, plus host Rust core tests on pull requests.
