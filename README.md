@@ -19,11 +19,31 @@ Share Extension and Web Bluetooth bridge remain local-only.
 | Part | Path | State |
 |------|------|-------|
 | Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper and DPAPI identity/trust store; live Bluetooth handshake and frame integration still disabled |
-| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity/trust; live RFCOMM handshake and app-data path still fail-closed |
+| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and encrypted mutual pairing; app-data path remains fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
-| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; live iOS pairing integrated, Android/Windows handshakes and all app-frame paths pending |
+| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; iOS and Android pairing integrated, Windows handshake and all app-frame paths pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
+
+## Projekt-Checkliste
+
+- [x] Gemeinsamer Rust-Noise-XX-Core, Secure Sessions und begrenztes Frame-Protokoll ([PR #96](https://github.com/Tomologaming/ecosys/pull/96))
+- [x] Android-JNI-Anbindung und geschützte Geräteidentität im Android Keystore ([PR #95](https://github.com/Tomologaming/ecosys/pull/95))
+- [x] iOS-Rust-Anbindung und Keychain-Identität ([PR #97](https://github.com/Tomologaming/ecosys/pull/97))
+- [x] iOS-BLE-Handshake mit SAS-Bestätigung ([PR #98](https://github.com/Tomologaming/ecosys/pull/98))
+- [x] Windows-Rust/.NET-Anbindung und DPAPI-Identität ([PR #99](https://github.com/Tomologaming/ecosys/pull/99))
+- [x] Android-RFCOMM-Handshake, SAS-Freigabe und verschlüsselte gegenseitige Bestätigung ([PR #100](https://github.com/Tomologaming/ecosys/pull/100))
+- [ ] Windows-Noise-Handshake über RFCOMM und BLE GATT
+- [ ] Authentifizierte Frame-Ein-/Ausgabe auf allen nativen Plattformen
+- [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
+- [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
+- [ ] Fuzzing und unabhängige kryptografische Prüfung
+
+### Design
+
+- [ ] Einheitliches plattformübergreifendes Designsystem
+- [ ] Pairing-, Sicherheits- und Verbindungszustände visuell ausarbeiten
+- [ ] Accessibility, Ladezustände und Fehlermeldungen prüfen
 
 ## Build
 
