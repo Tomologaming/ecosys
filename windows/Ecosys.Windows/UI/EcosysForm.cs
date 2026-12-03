@@ -674,7 +674,7 @@ internal sealed class EcosysForm : Form
         {
             AddLog($"Verbinde mit {device.Name}");
             await transport.ConnectAsync(device);
-            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zur Noise-XX-Integration gesperrt");
+            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zum Live-Noise-Handshake und zur Frame-Integration gesperrt");
             AddLog($"Verbunden mit {device.Name}");
         }
         catch (Exception ex)
@@ -689,7 +689,7 @@ internal sealed class EcosysForm : Form
     private Task SendHelloAsync()
     {
         SetStatus(SecureSessionGate.BlockedReason);
-        AddLog("Hello blockiert: Noise-XX-Sitzung ist noch nicht integriert");
+        AddLog("Hello blockiert: Live-Noise-Handshake und App-Frames sind noch nicht mit Bluetooth verbunden");
         return Task.CompletedTask;
     }
 
