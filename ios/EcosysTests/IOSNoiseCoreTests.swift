@@ -1,8 +1,8 @@
 import XCTest
 
 final class IOSNoiseCoreTests: XCTestCase {
-    func testKeychainIdentityIsStableAcrossLoads() throws {
-        let store = IOSNoiseIdentityStore()
+    func testIdentityStorePersistsAcrossLoads() throws {
+        let store = IOSNoiseIdentityStore(backend: InMemoryIOSNoiseKeychain())
         let first = try store.loadOrCreateIdentity()
         let second = try store.loadOrCreateIdentity()
 
@@ -49,7 +49,7 @@ final class IOSNoiseCoreTests: XCTestCase {
         try initiatorPending.receiveConfirmation(responderConfirmation)
         try responderPending.receiveConfirmation(initiatorConfirmation)
 
-        let keychain = IOSNoiseIdentityStore()
+        let keychain = IOSNoiseIdentityStore(backend: InMemoryIOSNoiseKeychain())
         let initiatorSession = try initiatorPending.authorize(using: keychain)
         let responderSession = try responderPending.authorize(using: keychain)
         let storedPins = try keychain.trustedStaticKeys()
@@ -85,5 +85,26 @@ final class IOSNoiseCoreTests: XCTestCase {
                 buffer[index] = 0
             }
         }
+    }
+}
+
+
+private final class InMemoryIOSNoiseKeychain: IOSNoiseKeychainBackend {
+    private var records: [String: [String: Data]] = [:]
+
+    func read(service: String, account: String) throws -> Data? {
+        records[service]?[account]
+    }
+
+    func add(service: String, account: String, data: Data) throws -> Bool {
+        if records[service]?[account] != nil {
+            return false
+        }
+        records[service, default: [:]][account] = data
+        return true
+    }
+
+    func readAll(service: String) throws -> [Data] {
+        Array(records[service]?.values ?? Dictionary<String, Data>().values)
     }
 }
