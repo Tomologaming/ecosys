@@ -12,6 +12,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
     private readonly NativeNoise core;
     private readonly NoiseIdentityMaterial identity;
     private readonly NoiseIdentityStore identityStore;
+    private readonly SecureSessionGate gate;
     private readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> send;
     private readonly Func<string, CancellationToken, Task<bool>> requestApproval;
     private readonly SemaphoreSlim serial = new(1, 1);
@@ -33,12 +34,14 @@ internal sealed class NoisePairingCoordinator : IDisposable
         NativeNoise core,
         NoiseIdentityMaterial identity,
         NoiseIdentityStore identityStore,
+        SecureSessionGate gate,
         Func<ReadOnlyMemory<byte>, CancellationToken, Task> send,
         Func<string, CancellationToken, Task<bool>> requestApproval)
     {
         this.core = core ?? throw new ArgumentNullException(nameof(core));
         this.identity = identity ?? throw new ArgumentNullException(nameof(identity));
         this.identityStore = identityStore ?? throw new ArgumentNullException(nameof(identityStore));
+        this.gate = gate ?? throw new ArgumentNullException(nameof(gate));
         this.send = send ?? throw new ArgumentNullException(nameof(send));
         this.requestApproval = requestApproval ?? throw new ArgumentNullException(nameof(requestApproval));
     }
@@ -54,6 +57,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
             BeginTimeout();
             initiatorRole = true;
+            gate.OnNoiseHandshakeStarted();
             handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Initiator, key));
             Report("Noise XX gestartet. Sende ersten Handshake-Schritt …");
             var first = handshake.Write(ReadOnlySpan<byte>.Empty);
@@ -80,6 +84,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
                 return;
             BeginTimeout();
             initiatorRole = false;
+            gate.OnNoiseHandshakeStarted();
             handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Responder, key));
             Report("Noise XX bereit. Warte auf den ersten Handshake-Schritt …");
         }
@@ -231,6 +236,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
             if (known)
             {
+                gate.OnKnownPeerKeyMatched();
                 localConfirmed = true;
                 var confirmation = pending.SendConfirmation(localUserConfirmed: true);
                 await SendAndZeroAsync(confirmation, cancellationToken).ConfigureAwait(false);
@@ -245,12 +251,14 @@ internal sealed class NoisePairingCoordinator : IDisposable
             CryptographicOperations.ZeroMemory(pins);
         }
 
+        gate.OnPairingPending();
         Report("Neues Gerät: SAS-Code auf beiden Geräten vergleichen und nur bei Übereinstimmung bestätigen.");
         var approved = await requestApproval(pending.PairingCode, timeout?.Token ?? cancellationToken)
             .ConfigureAwait(false);
         if (!approved)
             throw new CryptographicException("SAS-Vergleich wurde lokal abgelehnt oder abgebrochen.");
 
+        gate.OnPairingApproved();
         localConfirmed = true;
         var response = pending.SendConfirmation(localUserConfirmed: true);
         await SendAndZeroAsync(response, cancellationToken).ConfigureAwait(false);
@@ -265,6 +273,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
         session = pending.Authorize(identityStore);
         pending = null;
+        gate.OnAuthenticatedAfterNoiseCore();
         timeout?.Cancel();
         Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Daten bleiben bis zur Frame-Integration gesperrt.");
         Authenticated?.Invoke(this, EventArgs.Empty);
