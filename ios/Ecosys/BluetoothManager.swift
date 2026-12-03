@@ -32,8 +32,8 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
-    /// True only when the secure session exists. It is intentionally false until
-    /// the Rust Noise XX core is integrated and authorized on both endpoints.
+    /// Application data remains disabled until authenticated app framing and
+    /// every platform receive path are integrated, even after Noise authorization.
     var canSend: Bool { false }
 
     /// The BLE transport is connected, but this alone never authorizes messages.
