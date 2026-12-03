@@ -76,10 +76,10 @@ encrypted mutual CONFIRM_PAIR.
 ## Validation status
 
 PR #96's Rust session/framing core passed CI. PR #97's iOS Rust/Swift/Keychain integration passed
-the iOS, Android and Windows build workflows at that revision. PR #98's corrected iOS build passed
-pull-request CI; the main-branch iOS build was running in the last status snapshot. The Windows
-Rust FFI and DPAPI changes are awaiting their dedicated Windows CI run and must not be described as
-build-verified until that run succeeds.
+the iOS, Android and Windows build workflows at that revision. PR #98's corrected iOS build passed pull-request CI. PR #99's Windows CI passed the Rust tests,
+native DLL build/package, .NET build, real ABI/DPAPI pairing self-test and publish checks; Android
+and iOS workflows also passed for that PR head. PR #100 adds the live Android RFCOMM handshake;
+its Android and iOS pull-request workflows are currently running.
 
 This is an implementation foundation, not a production security certification. Physical hardware
 tests, fuzzing, independent cryptographic review and the full cross-platform interoperability matrix
