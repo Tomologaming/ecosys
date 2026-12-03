@@ -72,13 +72,10 @@ The offline installer was installed, started and uninstalled on Windows 11:
 1. `Ecosys-Offline-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` installs to
    `%LOCALAPPDATA%\\Programs\\Ecosys` and creates the start-menu entry.
 2. `Ecosys.Windows.exe` starts, initializes or loads the DPAPI-protected Noise identity and
-   advertises the BLE service. This does not yet run a live Noise handshake or enable app-data
-   transfer.
+   advertises the BLE service. On an RFCOMM or BLE GATT connection, the Windows client now runs Noise XX, shows the SAS approval dialog for first-time peers and requires encrypted mutual confirmation. This does not enable app-data transfer.
 3. `unins000.exe /VERYSILENT` removes the shortcuts, the uninstall registry key and — through
    `[UninstallDelete]` — the complete application directory.
 
 The Windows native Noise binding, identity storage and ABI smoke test passed the PR #99 Windows
-CI workflow on 3 December 2026. Live RFCOMM/GATT handshake orchestration, SAS UI, authenticated app-frame routing,
-physical-device interoperability, fuzzing and independent cryptographic review remain release
-gates. Text, clipboard and file transfer remain disabled until both endpoints use the authenticated
+CI workflow on 3 December 2026. Authenticated app-frame routing, physical-device interoperability, fuzzing and independent cryptographic review remain release gates. The live Windows RFCOMM/GATT Noise handshake and SAS UI are implemented in PR #101 but still require physical-device validation. Text, clipboard and file transfer remain disabled until both endpoints use the authenticated
 Rust session/frame API end to end.
