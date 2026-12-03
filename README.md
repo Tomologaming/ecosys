@@ -17,8 +17,8 @@ file transfer and message parsing are also disabled.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; .NET Noise binding and protected identity storage not implemented |
-| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity; live handshake and app-data path still fail-closed |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper and DPAPI identity/trust store; live Bluetooth handshake and frame integration still disabled |
+| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity/trust; live RFCOMM handshake and app-data path still fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; platform transports not yet integrated |
@@ -54,7 +54,15 @@ cd android && gradle assembleDebug
 cd android && gradle testDebugUnitTest
 ```
 
-The iOS app is built by the `Build iOS` workflow on a macOS runner. The workflow tests the Rust
+The Windows client uses the shared Rust cdylib; build it before .NET so MSBuild can copy
+ecosys_core.dll beside the application:
+
+~~~powershell
+cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
+~~~
+
+The iOS app is built by the Build iOS workflow on a macOS runner. The workflow tests the Rust
 core, builds device and simulator static libraries, runs Swift unit tests, and packages an unsigned
 IPA for Sideloadly. Local builds need Xcode 15+ and Rust stable with the Apple targets
 `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios`.
@@ -84,4 +92,5 @@ Current release action:
 
 ### iOS Share Extension
 
-The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until the secure core is integrated and negotiated by both endpoints.
+The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until authenticated application framing is wired into both
+platform receive/send loops and verified end to end.
