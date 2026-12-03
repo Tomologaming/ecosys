@@ -27,6 +27,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var connectedName: String?
     @Published private(set) var hasPeerSubscriber = false
     @Published private(set) var pendingPairingCode: String?
+    @Published private(set) var isNoiseAuthenticated = false
 
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
@@ -142,7 +143,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             status = "Eigene SAS-Bestätigung gesendet; warte auf die verschlüsselte Bestätigung des Gegenübers."
             authorizeNoiseSessionIfReady()
         } catch {
-            failNoiseHandshake("Kopplung fehlgeschlagen: \\(error.localizedDescription)")
+            failNoiseHandshake("Kopplung fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
@@ -169,7 +170,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                 try sendNoiseControl(handshake.write())
             }
         } catch {
-            failNoiseHandshake("Noise-XX konnte nicht gestartet werden: \\(error.localizedDescription)")
+            failNoiseHandshake("Noise-XX konnte nicht gestartet werden: \(error.localizedDescription)")
         }
     }
 
@@ -178,7 +179,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         if let peripheral = connected, let characteristic = txCharacteristic {
             let maximum = peripheral.maximumWriteValueLength(for: .withResponse)
             guard message.count <= maximum else {
-                throw NSError(domain: "EcosysBLE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das ausgehandelte BLE-Schreiblimit (\\(maximum) Bytes)."])
+                throw NSError(domain: "EcosysBLE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das ausgehandelte BLE-Schreiblimit (\(maximum) Bytes)."])
             }
             peripheral.writeValue(message, for: characteristic, type: .withResponse)
             return
@@ -188,7 +189,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
         let maximum = peripheralManager.maximumUpdateValueLength
         guard message.count <= maximum else {
-            throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\\(maximum) Bytes)."])
+            throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\(maximum) Bytes)."])
         }
         guard peripheralManager.updateValue(message, for: characteristic, onSubscribedCentrals: nil) else {
             throw NSError(domain: "EcosysBLE", code: 4, userInfo: [NSLocalizedDescriptionKey: "BLE-Benachrichtigungspuffer ist ausgelastet."])
@@ -224,7 +225,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                 completeNoiseHandshake()
             }
         } catch {
-            failNoiseHandshake("Noise-XX-Nachricht verworfen: \\(error.localizedDescription)")
+            failNoiseHandshake("Noise-XX-Nachricht verworfen: \(error.localizedDescription)")
         }
     }
 
@@ -243,10 +244,15 @@ final class BluetoothManager: NSObject, ObservableObject {
                 authorizeNoiseSessionIfReady(forceKnownPeer: true)
             } else {
                 pendingPairingCode = pending.pairingCode
+                let pairingTimeout = DispatchWorkItem { [weak self] in
+                    self?.failNoiseHandshake("SAS-Bestätigung abgelaufen. Bitte erneut verbinden.")
+                }
+                handshakeTimeout = pairingTimeout
+                DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: pairingTimeout)
                 status = "Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
             }
         } catch {
-            failNoiseHandshake("Noise-XX-Abschluss fehlgeschlagen: \\(error.localizedDescription)")
+            failNoiseHandshake("Noise-XX-Abschluss fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
@@ -258,11 +264,12 @@ final class BluetoothManager: NSObject, ObservableObject {
             pendingNoiseSession = nil
             secureNoiseSession = session
             pendingPairingCode = nil
+            isNoiseAuthenticated = true
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
             status = "Noise-XX-Sitzung authentifiziert. App-Daten bleiben bis zur plattformübergreifenden Framing-Integration gesperrt."
         } catch {
-            failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \\(error.localizedDescription)")
+            failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
@@ -283,6 +290,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         localPairingConfirmed = false
         remotePairingConfirmed = false
         pendingPairingCode = nil
+        isNoiseAuthenticated = false
     }
 
     /// All pre-authentication BLE bytes are exclusively Noise handshake/control
@@ -395,7 +403,9 @@ extension BluetoothManager: CBCentralManagerDelegate {
         if connected?.identifier == peripheral.identifier {
             connected = nil
             txCharacteristic = nil
+            rxCharacteristic = nil
             connectedName = nil
+            resetNoiseState()
         }
         status = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
     }
@@ -404,7 +414,9 @@ extension BluetoothManager: CBCentralManagerDelegate {
         guard connected?.identifier == peripheral.identifier else { return }
         connected = nil
         txCharacteristic = nil
+        rxCharacteristic = nil
         connectedName = nil
+        resetNoiseState()
         status = error == nil
             ? "Bluetooth-Verbindung getrennt"
             : "Bluetooth-Verbindung getrennt: \(error!.localizedDescription)"
@@ -444,8 +456,11 @@ extension BluetoothManager: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
-            status = "BLE-Benachrichtigungen konnten nicht aktiviert werden: \(error.localizedDescription)"
+            failNoiseHandshake("BLE-Benachrichtigungen konnten nicht aktiviert werden: \(error.localizedDescription)")
+            return
         }
+        guard characteristic.uuid == Self.rxUUID, characteristic.isNotifying else { return }
+        startNoiseHandshake(role: .initiator)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -459,7 +474,7 @@ extension BluetoothManager: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
-            status = "BLE-Senden fehlgeschlagen: \(error.localizedDescription)"
+            failNoiseHandshake("BLE-Senden fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 }
@@ -475,6 +490,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             status = "Bluetooth-Berechtigung fehlt – bitte in Einstellungen erlauben"
         case .poweredOff:
             hasPeerSubscriber = false
+            resetNoiseState()
         default:
             break
         }
@@ -540,10 +556,11 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             }
             return
         }
+        let hadActiveHandshake = noiseHandshake != nil || pendingNoiseSession != nil
         receive(value)
-        // The write is acknowledged only as a transport-level receipt. It never
-        // acknowledges application data or bypasses Noise authentication.
-        peripheral.respond(to: request, withResult: .success)
+        let accepted = hadActiveHandshake && (noiseHandshake != nil || pendingNoiseSession != nil || secureNoiseSession != nil)
+        // This is only an ATT transport acknowledgement, never an app-data ack.
+        peripheral.respond(to: request, withResult: accepted ? .success : .insufficientAuthentication)
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
