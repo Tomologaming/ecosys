@@ -78,8 +78,7 @@ encrypted mutual CONFIRM_PAIR.
 PR #96's Rust session/framing core passed CI. PR #97's iOS Rust/Swift/Keychain integration passed
 the iOS, Android and Windows build workflows at that revision. PR #98's corrected iOS build passed pull-request CI. PR #99's Windows CI passed the Rust tests,
 native DLL build/package, .NET build, real ABI/DPAPI pairing self-test and publish checks; Android
-and iOS workflows also passed for that PR head. PR #100 adds the live Android RFCOMM handshake;
-its Android and iOS pull-request workflows are currently running.
+and iOS workflows also passed for that PR head. PR #100's Android workflow passed on implementation commit `adc4dcd`: Rust core tests, Android native builds for all configured ABIs, debug APK build, JVM tests and native-library packaging all succeeded. The iOS workflow for PR #100 is still queued; this PR does not change iOS application code.
 
 This is an implementation foundation, not a production security certification. Physical hardware
 tests, fuzzing, independent cryptographic review and the full cross-platform interoperability matrix
