@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
  * the shared Rust Noise XX handshake and encrypted mutual pairing confirmation
  * complete. Application frames remain disabled in this milestone.
  */
-class BluetoothTransport(
+class BluetoothTransport internal constructor(
     private val adapter: BluetoothAdapter,
     private val onState: (String) -> Unit,
     private val onConnected: (Boolean) -> Unit,
