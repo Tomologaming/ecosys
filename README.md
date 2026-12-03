@@ -35,7 +35,8 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Windows-Rust/.NET-Anbindung und DPAPI-Identität ([PR #99](https://github.com/Tomologaming/ecosys/pull/99))
 - [x] Android-RFCOMM-Handshake, SAS-Freigabe und verschlüsselte gegenseitige Bestätigung ([PR #100](https://github.com/Tomologaming/ecosys/pull/100))
 - [x] Windows-Noise-Handshake über RFCOMM und BLE GATT mit SAS-Bestätigung ([PR #101](https://github.com/Tomologaming/ecosys/pull/101))
-- [ ] Authentifizierte Frame-Ein-/Ausgabe auf allen nativen Plattformen
+- [x] Android-JNI: Rust-authentifizierte Frame-API verfügbar (PR #102)
+- [ ] Authentifizierte Frame-Ein-/Ausgabe in den Live-Transporten aller Plattformen
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
 - [ ] Fuzzing und unabhängige kryptografische Prüfung
