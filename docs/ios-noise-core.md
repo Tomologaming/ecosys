@@ -47,6 +47,8 @@ The iOS workflow installs the Rust Apple targets and runs the host Rust tests. I
 
 The simulator archives are combined with `lipo` into a universal static library. Xcode links the appropriate archive from `ios/NativeCore/lib/$(PLATFORM_NAME)`.
 
+The Swift simulator tests inject an in-memory implementation of the persistence contract. GitHub's unsigned simulator build has no Keychain access-group entitlement (`errSecMissingEntitlement`), so these tests deliberately do not claim to validate the real Keychain service. The production app uses `IOSKeychainBackend` by default; its identity creation, restart persistence and trust-pin storage must be verified on a signed physical iPad/iPhone build.
+
 ## Still disabled
 
 - The iOS CoreBluetooth central/peripheral callbacks do not yet drive the Rust handshake.
