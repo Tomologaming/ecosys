@@ -273,15 +273,21 @@ public sealed class NativeNoise
 
         public byte[] SendConfirmation(bool localUserConfirmed)
         {
+            if (!localUserConfirmed)
+            {
+                Dispose();
+                throw new InvalidOperationException("Local SAS approval was rejected; the pending Noise session was closed.");
+            }
+
             var current = RequireHandle();
-            var status = NativeMethods.PendingSendConfirmation(current, localUserConfirmed ? (byte)1 : (byte)0, out var output);
+            var status = NativeMethods.PendingSendConfirmation(current, 1, out var output);
             try
             {
                 return ConsumeBuffer(status, output, "pair confirmation");
             }
             catch
             {
-                if (localUserConfirmed) Dispose();
+                Dispose();
                 throw;
             }
         }
@@ -338,9 +344,10 @@ public sealed class NativeNoise
             try
             {
                 var session = Authorize(pins);
-                var remoteKey = session.RemoteStaticKey;
+                byte[]? remoteKey = null;
                 try
                 {
+                    remoteKey = session.RemoteStaticKey;
                     identityStore.RememberTrustedKey(remoteKey);
                     return session;
                 }
@@ -351,7 +358,8 @@ public sealed class NativeNoise
                 }
                 finally
                 {
-                    CryptographicOperations.ZeroMemory(remoteKey);
+                    if (remoteKey is not null)
+                        CryptographicOperations.ZeroMemory(remoteKey);
                 }
             }
             finally
