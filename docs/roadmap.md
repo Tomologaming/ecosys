@@ -17,8 +17,8 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Rust JNI binding for identity, Noise XX, SAS, mutual confirmation and frame API
 - [x] Android Keystore AES-256-GCM protection for identity and trust pins
 - [x] Fail-closed transport and application-data gate
-- [ ] Drive Noise XX from the live RFCOMM reader/writer
-- [ ] Add Android SAS confirmation/rejection UI and reconnect lifecycle
+- [x] Drive Noise XX from the live RFCOMM reader/writer (PR #100)
+- [x] Add Android SAS confirmation/rejection UI, encrypted mutual confirmation and pinned-key reconnect checks (PR #100)
 - [ ] Connect authenticated frame decoder and encrypted application messages
 - [ ] Validate Android ↔ iOS and Android ↔ Windows pairing on physical devices
 
