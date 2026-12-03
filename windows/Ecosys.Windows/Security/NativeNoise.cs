@@ -85,64 +85,64 @@ public sealed class NativeNoise
 
     internal static class NativeMethods
     {
-        [DllImport(Library, EntryPoint = "ecosys_windows_abi_version", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_abi_version", CallingConvention = CallingConvention.Cdecl)]
         internal static extern uint AbiVersion();
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_identity_generate", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_identity_generate", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int IdentityGenerate([Out] byte[] publicKey, [Out] byte[] privateKey);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_new", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_new", CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr HandshakeNew(uint role, [In] byte[] privateKey, nuint privateKeyLength);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_is_finished", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_is_finished", CallingConvention = CallingConvention.Cdecl)]
         internal static extern byte HandshakeIsFinished(IntPtr handle);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_write", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_write", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int HandshakeWrite(IntPtr handle, [In] byte[] payload, nuint payloadLength, out NativeBuffer output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_read", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_read", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int HandshakeRead(IntPtr handle, [In] byte[] message, nuint messageLength, out NativeBuffer output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_finish", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_finish", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int HandshakeFinish(IntPtr handle, out IntPtr pending);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_handshake_free", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_handshake_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void HandshakeFree(IntPtr handle);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_remote_static", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_remote_static", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingRemoteStatic(IntPtr handle, [Out] byte[] output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_pairing_code", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_pairing_code", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingPairingCode(IntPtr handle, out uint output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_send_confirmation", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_send_confirmation", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingSendConfirmation(IntPtr handle, byte localConfirmed, out NativeBuffer output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_receive_confirmation", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_receive_confirmation", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingReceiveConfirmation(IntPtr handle, [In] byte[] message, nuint messageLength);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_authorize", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_authorize", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingAuthorize(IntPtr handle, [In] byte[] pinnedKeys, nuint pinnedKeysLength, out IntPtr session);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_pending_free", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void PendingFree(IntPtr handle);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_session_remote_static", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_remote_static", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionRemoteStatic(IntPtr handle, [Out] byte[] output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_session_encrypt_frame", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_encrypt_frame", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionEncryptFrame(IntPtr handle, [In] byte[] plaintext, nuint plaintextLength, out NativeBuffer output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_session_decrypt_frame", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_decrypt_frame", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionDecryptFrame(IntPtr handle, [In] byte[] frame, nuint frameLength, out NativeBuffer output);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_session_close", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_close", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void SessionClose(IntPtr handle);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_session_free", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void SessionFree(IntPtr handle);
 
-        [DllImport(Library, EntryPoint = "ecosys_windows_buffer_free", CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_buffer_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void BufferFree(NativeBuffer buffer);
     }
 
