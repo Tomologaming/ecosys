@@ -1,39 +1,63 @@
 # ADR-001: Shared Rust security core and Noise XX
 
-- **Status:** Accepted as the target architecture for Ecosys v1
+- **Status:** Accepted and partially implemented
 - **Date:** 2026-11-30
 - **Decision owners:** Ecosys project
 
 ## Context
 
-The repository currently has native Bluetooth and protocol implementations in Swift, Kotlin, and C#. The authenticated encrypted session is not implemented. The current `protocol/security.md` also described an ECDSA-P256/ECDH-P256/AES-GCM handshake that conflicts with the newer `VERSCHLÜSSLUNG.MD` implementation plan.
-
-Implementing cryptography independently in each platform would multiply the number of security-sensitive implementations and increase the risk of behavioral drift.
+The repository has native Bluetooth and protocol implementations in Swift, Kotlin, and C#.
+Implementing cryptography independently in each platform would multiply the number of
+security-sensitive implementations and increase the risk of behavioral drift.
 
 ## Decision
 
-Use one transport-independent Rust crate (`ecosys-core`) for framing, Noise handshake/session state, pairing/SAS, trust decisions, and transfer state. Use thin native platform adapters for Bluetooth, UI, file access, and protected secret storage.
+Use one transport-independent Rust crate (`core/`) for Noise handshake/session state,
+pairing/SAS, trust authorization, encrypted frames and bounded framing. Use thin native platform
+adapters for Bluetooth, UI, file access and protected secret storage.
 
 The v1 handshake is exactly:
 
 `Noise_XX_25519_ChaChaPoly_BLAKE2s`
 
-Use the audited Rust `snow` crate for Noise. Use only audited standard implementations for supporting primitives. Platform bindings are planned through UniFFI for Swift/Kotlin and an appropriate C# binding for Windows.
+Use the audited Rust `snow` crate for Noise. Platform bindings must call the same Rust state
+machine rather than reimplementing cryptographic protocol logic in Swift, Kotlin or C#.
 
-The first implementation uses Noise XX for all peers. Do not introduce the older ECDSA-P256/ECDH-P256/AES-GCM custom handshake or silently mix its identity model with Noise static keys.
+Current native bindings:
+- Android: narrow JNI binding, Kotlin handle wrappers and Android Keystore AES-256-GCM wrapping.
+- iOS/iPadOS: C ABI, Swift handle wrappers and device-only Apple Keychain identity/trust records.
+- Windows: Windows-named C ABI forwarding to the shared Rust FFI, .NET handle wrappers and DPAPI
+  CurrentUser-protected identity/trust records (in the Windows integration branch).
+- Web: no Rust Noise binding yet; local discovery/staging only.
+
+The first implementation uses Noise XX for all peers. Do not introduce the older
+ECDSA-P256/ECDH-P256/AES-GCM custom handshake or silently mix its identity model with Noise
+static keys. Existing P-256 display identities are legacy UI material, not Noise identities.
 
 ## Consequences
 
-- A single core and shared test vectors define security behavior across platforms.
-- Each platform still needs a native BLE transport and secure secret-store adapter.
-- Existing clients remain unencrypted until the core is integrated on both ends. New user data types remain blocked until then.
-- The current iOS Share Extension cannot send securely by itself; it must use the same authenticated session implementation as the receiving peer.
-- An initial M1 Rust crate now exists with the Noise handshake, SAS derivation, mutual encrypted pairing confirmation, encrypted transport API, framing, and in-memory tests. The native clients do not use it yet.
-- The SAS display is a confirmation aid for the first pairing, not a substitute for Noise authentication.
+- A single Rust core and shared test vectors define security behavior across platforms.
+- Each platform still needs its own native Bluetooth transport and protected secret-store adapter.
+- Android and Windows have bindings and protected identity records, but their live Bluetooth
+  transports do not yet drive the Noise handshake.
+- iOS drives the three-message Noise XX handshake, SAS comparison and mutual encrypted
+  CONFIRM_PAIR over CoreBluetooth. Its authorized SecureSession is retained, but authenticated
+  application framing is not connected to the live app-data path.
+- No native platform currently sends or accepts authenticated application frames. Clipboard,
+  text, images and files remain disabled.
+- The iOS Share Extension cannot send securely by itself; it must use the same authenticated
+  session implementation as the receiving peer.
+- SAS is a confirmation aid for first pairing, not a substitute for Noise authentication.
 
 ## Required follow-up milestones
 
-1. Finish M1: run cargo tests, add fixed protocol test vectors, property/fuzz tests, and validate failure paths.
-2. M2: integrate the same core with Android and Windows BLE/GATT adapters and protected secret stores.
-3. M4/M6: add iOS Keychain and Share Extension integration, followed by macOS and Linux.
-4. Do not enable file or share sending until both communicating endpoints pass authenticated-session and negative security tests.
+1. Connect Android JNI Noise XX, bounded RFCOMM I/O, SAS UI, deadlines and pin persistence.
+2. Connect Windows .NET/DPAPI Noise XX to the live RFCOMM and BLE GATT byte paths; add SAS UI.
+3. Connect the Rust authenticated frame API and bounded stream decoder to the live read/write paths
+   on all platforms. Application parsing is allowed only after authenticated decryption.
+4. Validate iOS Keychain persistence and iOS↔iOS pairing on physical devices; validate all
+   cross-platform combinations and reconnect/failure cases.
+5. Complete fuzzing, dependency review and independent cryptographic review before release.
+
+Do not enable file or share sending until both communicating endpoints pass authenticated-session
+and negative security tests.
