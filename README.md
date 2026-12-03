@@ -10,8 +10,7 @@ creates and persists its static Noise identity using an Android Keystore AES-GCM
 The Rust core now also exposes framed authenticated sessions and a bounded incremental stream
 decoder that closes a session on malformed or unauthenticated input. iOS now has a Swift C-ABI
 facade and stores its static Noise identity and remote-key pins in the device-only Apple Keychain.
-The iOS facade is not yet connected to the live BLE transport: the live RFCOMM/GATT handshake
-drivers and platform receive loops remain incomplete, so no app-level transfer is available yet. Historical device approvals are local-only,
+The iOS CoreBluetooth central/peripheral callbacks now drive the three-message Noise XX handshake, SAS comparison and encrypted mutual pairing confirmation using the Rust core. Physical iPad validation and cross-platform Android/Windows interoperability are still pending; authenticated application framing and all app-level transfers remain disabled. Historical device approvals are local-only,
 not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
 disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
 file transfer and message parsing are also disabled.
@@ -20,7 +19,7 @@ file transfer and message parsing are also disabled.
 |------|------|-------|
 | Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; .NET Noise binding and protected identity storage not implemented |
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity; live handshake and app-data path still fail-closed |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade and Keychain identity/trust pins; BLE remains transport-only and Share Extension sending disabled |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; platform transports not yet integrated |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
