@@ -52,6 +52,9 @@ final class IOSNoiseCoreTests: XCTestCase {
         let keychain = IOSNoiseIdentityStore()
         let initiatorSession = try initiatorPending.authorize(using: keychain)
         let responderSession = try responderPending.authorize(using: keychain)
+        let storedPins = try keychain.trustedStaticKeys()
+        XCTAssertTrue(storedPins.contains(Data(initiatorIdentity.publicKey)))
+        XCTAssertTrue(storedPins.contains(Data(responderIdentity.publicKey)))
 
         let plaintext = Data("Ecosys encrypted iPad test".utf8)
         let ciphertext = try initiatorSession.encryptFrame(plaintext)
