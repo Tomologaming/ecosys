@@ -21,6 +21,7 @@ public sealed class BluetoothTransport : ITransport
     private GattLocalCharacteristic? gattServerRx;
     private BluetoothLEAdvertisementPublisher? discoveryPublisher;
     private GattSubscribedClient? activeGattClient;
+    private bool gattServerSessionActive;
     private DataWriter? rfcommWriter;
     private readonly SemaphoreSlim rfcommWriteLock = new(1, 1);
     private readonly SecureSessionGate sessionGate = new();
@@ -83,6 +84,7 @@ public sealed class BluetoothTransport : ITransport
         gattTx = null;
         gattRx = null;
         activeGattClient = null;
+        gattServerSessionActive = false;
         sessionGate.OnDisconnected();
     }
 
@@ -245,27 +247,44 @@ public sealed class BluetoothTransport : ITransport
         var count = sender.SubscribedClients.Count;
         if (count == 0)
         {
-            _ = noiseCoordinator?.AbortAsync();
-            activeGattClient = null;
-            sessionGate.OnDisconnected();
-            legacyPayloadWarningReported = false;
+            if (gattServerSessionActive)
+            {
+                _ = noiseCoordinator?.AbortAsync();
+                activeGattClient = null;
+                gattServerSessionActive = false;
+                sessionGate.OnDisconnected();
+                legacyPayloadWarningReported = false;
+            }
         }
         else
         {
+            if (socket is not null || gattTx is not null)
+            {
+                ReportStatus("Eine andere Bluetooth-Verbindung ist bereits aktiv. Die zusätzliche BLE-Verbindung wird nicht für Noise-Pairing verwendet.");
+                return;
+            }
             if (count > 1)
             {
                 // Do not guess which subscribed central owns the handshake. Reject
                 // the entire server-side session rather than mixing two peers.
-                activeGattClient = null;
-                _ = noiseCoordinator?.AbortAsync();
-                sessionGate.OnDisconnected();
+                if (gattServerSessionActive)
+                {
+                    activeGattClient = null;
+                    gattServerSessionActive = false;
+                    _ = noiseCoordinator?.AbortAsync();
+                    sessionGate.OnDisconnected();
+                }
                 ReportStatus("Mehrere BLE-Geräte verbunden. Aus Sicherheitsgründen wurde die Pairing-Sitzung verworfen; nur ein Gerät gleichzeitig ist erlaubt.");
                 return;
             }
             activeGattClient = sender.SubscribedClients.FirstOrDefault();
-            sessionGate.OnTransportConnected();
-            legacyPayloadWarningReported = false;
-            _ = StartGattResponderAsync();
+            gattServerSessionActive = activeGattClient is not null;
+            if (gattServerSessionActive)
+            {
+                sessionGate.OnTransportConnected();
+                legacyPayloadWarningReported = false;
+                _ = StartGattResponderAsync();
+            }
         }
         ReportStatus(count == 0
             ? "Kein BLE-Gerät mehr verbunden"
@@ -514,6 +533,7 @@ public sealed class BluetoothTransport : ITransport
         rfcommWriter?.Dispose();
         rfcommWriter = null;
         activeGattClient = null;
+        gattServerSessionActive = false;
 
         if (gattRx is not null)
         {
@@ -649,6 +669,7 @@ public sealed class BluetoothTransport : ITransport
         rfcommWriter?.Dispose();
         rfcommWriter = null;
         activeGattClient = null;
+        gattServerSessionActive = false;
         sessionGate.OnDisconnected();
         if (gattServerTx is not null)
             gattServerTx.WriteRequested -= OnGattServerWriteRequested;
