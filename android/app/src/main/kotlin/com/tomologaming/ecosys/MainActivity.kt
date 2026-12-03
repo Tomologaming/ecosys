@@ -141,7 +141,7 @@ class MainActivity : ComponentActivity() {
         noiseCoreDetail.text = when {
             nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
             noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
-            else -> "Noise XX bereit · statischer Schlüssel geschützt im Android Keystore · Handshake noch nicht mit dem Transport verbunden"
+            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar; Nutzdaten bleiben gesperrt"
         }
 
         updateClipboardUi()
