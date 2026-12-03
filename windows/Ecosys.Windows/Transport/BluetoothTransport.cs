@@ -34,6 +34,7 @@ public sealed class BluetoothTransport : ITransport
     private bool legacyPayloadWarningReported;
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
+    public SecureSessionGate.SessionState SecurityState => sessionGate.State;
 
     public event EventHandler<string>? StatusChanged;
     public event EventHandler<string>? MessageReceived;
@@ -520,9 +521,9 @@ public sealed class BluetoothTransport : ITransport
 
     public Task SendAsync(string message, CancellationToken cancellationToken = default)
     {
-        var reason = !sessionGate.CanExchangeApplicationData
-            ? SecureSessionGate.BlockedReason
-            : "Der verschlüsselte Ecosys-Frame-Writer ist noch nicht integriert.";
+        var reason = sessionGate.State == SecureSessionGate.SessionState.Authenticated
+            ? SecureSessionGate.FramesNotReadyReason
+            : SecureSessionGate.BlockedReason;
         return Task.FromException(new InvalidOperationException(reason));
     }
 
