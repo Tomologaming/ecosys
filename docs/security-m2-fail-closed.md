@@ -1,6 +1,6 @@
 # M2 security migration: fail-closed native and browser transports
 
-**Status:** Code changes prepared; platform builds and tests have not been executed for this change.
+**Status:** The fail-closed migration and Android JNI/Keystore integration are merged. The M2 Rust Secure Session Engine additions are under review and awaiting CI validation.
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
 ## Result
@@ -27,7 +27,7 @@ Only `authenticated` enables application data. Current platform code can reach o
 `disconnected` and `transport_connected`: Rust FFI bindings and platform handshake drivers have
 not yet been added. On disconnect, the state resets to `disconnected`.
 
-The state gate is a guardrail, not a cryptographic primitive. It has separate authorization paths:
+The state gate is a guardrail, not a cryptographic primitive. The Rust core now also exposes an authorized encrypted session and bounded frame decoder, but no live platform transport invokes them yet. The gate has separate authorization paths:
 an existing peer must match its pinned Noise static key, while a new peer must complete the local
 SAS approval. Both paths move to `authorization_granted`; only then may the Rust core finish the
 authenticated session and transition to `authenticated`.
@@ -44,20 +44,20 @@ authenticated session and transition to `authenticated`.
 Existing peer history is retained to avoid deleting user data, but its old `trusted` bit is treated
 as **local UI approval only**. The UI labels this distinction explicitly.
 
-## Remaining M2 work: integrate the actual secure session
+## Remaining M2 work: integrate the core into live transports
 
 1. Produce stable Rust FFI surfaces for Kotlin, C# and Swift.
 2. Add protected static Noise key persistence per platform.
 3. Add a persistent trust store keyed by the remote Noise static public key.
 4. Implement Noise XX over live RFCOMM/GATT BLE transport bytes; do not reuse the old JSON envelope.
 5. Exchange HELLO only inside encrypted Noise handshake payloads.
-6. Implement bounded encrypted framing and authenticated receive decoding.
+6. Wire the Rust encrypted-frame API and incremental decoder into bounded live transport read/write loops.
 7. Make UI states reflect handshake, SAS comparison, accepted/rejected pairing and authenticated status.
 8. Add cross-platform test vectors and negative tests; test physical devices and reconnects.
 9. Only then enable clipboard, file transfer, Web Bluetooth sending and Share Extension sending.
 
 ## Validation status
 
-This branch adds an Android JVM test and Windows self-test assertions for the state gate. They have
-not been run. No Android, Windows or iOS build has been executed, and no CI workflow was started.
-This branch is therefore not presented as build-verified or production-ready.
+The merged PR #95 passed its Android, Windows and iOS CI checks, including the Android Rust core
+tests, NDK native builds and APK packaging. The new M2 Rust session/framing changes in this branch
+have not yet been run in CI and are not presented as build-verified or production-ready.
