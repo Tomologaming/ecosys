@@ -191,6 +191,13 @@ final class IOSNoiseIdentityStore {
         return keys
     }
 
+    func isTrusted(_ publicKey: Data) throws -> Bool {
+        guard publicKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        return try trustedStaticKeys().contains(publicKey)
+    }
+
     func rememberTrustedKey(_ publicKey: Data) throws {
         guard publicKey.count == 32 else {
             throw IOSNoiseError.invalidIdentity

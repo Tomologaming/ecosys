@@ -20,6 +20,7 @@ struct ContentView: View {
                     securityCard
                     deviceCard
                     nearbySection
+                    pairingSection
                     testSection
                     knownPeersSection
                     footer
@@ -260,6 +261,59 @@ struct ContentView: View {
         }
     }
 
+    private var pairingSection: some View {
+        Group {
+            if let code = bluetooth.pendingPairingCode {
+                VStack(alignment: .leading, spacing: 12) {
+                    sectionLabel("SICHERE KOPPLUNG")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Vergleiche diesen Code mit dem anderen Gerät.")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(ink)
+                        Text(code)
+                            .font(.system(size: 30, weight: .bold, design: .monospaced))
+                            .tracking(2)
+                            .foregroundStyle(blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .accessibilityLabel("Sicherheitscode \\(code)")
+                        Text("Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen. Der Code authentifiziert die erste Kopplung.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ink.opacity(0.65))
+                        HStack(spacing: 10) {
+                            Button {
+                                tapHaptic()
+                                bluetooth.rejectPairing()
+                            } label: {
+                                Text("Ablehnen")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .liquidGlass(cornerRadius: 16)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(ink)
+                            Button {
+                                tapHaptic()
+                                bluetooth.confirmPairing()
+                            } label: {
+                                Text("Code stimmt überein")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(blue, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                    .liquidGlass(cornerRadius: 22)
+                }
+            }
+        }
+    }
+
     private var testSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionLabel("VERBINDUNG TESTEN")
@@ -459,6 +513,7 @@ struct ContentView: View {
     }
 
     private var statusTitle: String {
+        if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert · App-Daten gesperrt" }
         if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
         return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit"
     }

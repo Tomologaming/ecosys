@@ -7,6 +7,12 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
+### Added
+- Connected the iOS CoreBluetooth central and peripheral callbacks to the shared Rust Noise XX state machine. The BLE path now exchanges the three handshake messages, displays the SAS for first-time peers, requires local confirmation and an encrypted mutual `CONFIRM_PAIR`, and authorizes reconnects only against pinned Noise static keys.
+- Added a first-pairing SAS confirmation/rejection surface and bounded handshake/pairing timeouts. BLE writes/notifications are limited to the negotiated ATT payload size and fail closed rather than fragmenting oversized Noise messages.
+- Added role-aware BLE receive/send routing and peer-scoped peripheral notifications so control messages are not delivered to unrelated subscribed centrals.
+
+
 ### Fixed
 - Removed obsolete iOS BLE frame-accumulator reset calls after legacy frame reassembly was removed; incoming unauthenticated payloads continue to be discarded before parsing.
 
@@ -41,5 +47,5 @@ and the project currently uses an Unreleased section until the first version is 
 - A Bluetooth socket, GATT subscription, device name, address, service UUID, local device ID or historical approval never authorizes application data.
 - A new peer requires explicit SAS approval; a known peer requires a matching pinned Noise static public key. Only after authorization and completed Noise session establishment may the app-data gate open.
 - No plaintext fallback is permitted. The shared Rust core provides encrypted session/frame APIs and bounded incremental frame decoding. Android JNI/Keystore and the new iOS Swift/Keychain binding exist, but neither live platform transport is yet connected to the authenticated session; Windows native binding and protected identity/trust storage are still incomplete.
-- PR #96's Rust Secure Session Engine changes passed CI and are merged. The iOS Swift/Keychain binding in the current development branch still requires CI validation and physical iPad testing. The core remains an implementation slice, not a production security certification; independent cryptographic review, fuzzing and cross-platform interoperability validation remain outstanding.
+- PR #96's Rust Secure Session Engine changes passed CI and are merged. The iOS Swift/Keychain binding and live BLE Noise XX/SAS handshake are implemented in the current development branch; CI validation and physical iPad testing remain required. The core remains an implementation slice, not a production security certification; independent cryptographic review, fuzzing and cross-platform interoperability validation remain outstanding.
 - The iOS Share Extension may stage selected content locally, but it must not transmit until both endpoints use the authenticated encrypted session.

@@ -52,6 +52,8 @@
 - [x] iOS Rust C ABI and Swift facade for Noise XX, pairing and secure frames
 - [x] iOS Keychain-backed Noise identity and remote static-key pin storage
 - [ ] Verify Keychain persistence and trust-pin recovery on a signed physical iPad
-- [ ] Live iOS BLE Noise XX handshake, SAS UI and authenticated framing
+- [ ] Validate iOS ↔ iOS live BLE Noise XX pairing on physical devices
+- [x] Live iOS BLE Noise XX handshake, SAS UI and encrypted mutual pairing confirmation (physical device validation pending)
+- [ ] Authenticated iOS application framing and secure message receive/send gate
 - [ ] macOS client
 - [ ] AltStore distribution where appropriate

@@ -1,8 +1,8 @@
 # iOS Rust Noise Core Integration
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
-**Status:** Implemented in this development branch; CI and physical iPad validation are pending.
-**Not included:** Live CoreBluetooth handshake orchestration or application-data transfer.
+**Status:** Rust/Swift bridge, Keychain identity storage and live CoreBluetooth Noise XX/SAS pairing are implemented in this development branch; CI and physical iPad validation are pending.
+**Not included:** Authenticated application-data framing or transfer.
 
 ## Architecture
 
@@ -49,11 +49,16 @@ The simulator archives are combined with `lipo` into a universal static library.
 
 The Swift simulator tests inject an in-memory implementation of the persistence contract. GitHub's unsigned simulator build has no Keychain access-group entitlement (`errSecMissingEntitlement`), so these tests deliberately do not claim to validate the real Keychain service. The production app uses `IOSKeychainBackend` by default; its identity creation, restart persistence and trust-pin storage must be verified on a signed physical iPad/iPhone build.
 
-## Still disabled
+## Live CoreBluetooth handshake
 
-- The iOS CoreBluetooth central/peripheral callbacks do not yet drive the Rust handshake.
-- No handshake timeout, cancellation, retry or disconnect lifecycle is wired into BluetoothManager.
+`BluetoothManager` now assigns the CoreBluetooth central role as the Noise initiator and the peripheral role as the Noise responder. The initiator sends Noise message 1 after the RX notification subscription is active; the responder returns message 2; the initiator returns message 3. Handshake payloads must be empty, so no application data can be smuggled in the clear during negotiation.
+
+The Rust pending-session API derives the same SAS on both sides. A first-time peer sees a confirmation surface and must compare the code locally, then approve. Each side sends the encrypted `CONFIRM_PAIR`; Rust authorizes only after local and remote confirmation and Swift persists the remote static-key pin in Keychain. A previously pinned static key can reconnect without repeating first-pairing confirmation. Handshake and SAS approval each have a bounded timeout, and disconnect/rejection drops the in-memory handshake/session state.
+
+The BLE adapter checks CoreBluetooth's current write/notification payload limit before sending each Noise message. It does not fragment Noise messages yet: if the negotiated ATT payload is too small, the handshake fails closed and the user must reconnect using a compatible transport configuration. Peripheral notifications are scoped to the active subscribed central; only one peripheral-side peer can be paired at a time.
+
+The Rust `SecureSession` handle is retained after successful authentication, but this phase deliberately does not use it to carry app messages. No authenticated app framing is wired into the live BLE receive path, so clipboard, text, image and file transfer remain blocked. `canSend` remains hard-coded false.
 - The Share Extension does not use this facade and must continue to keep its send action disabled.
-- Clipboard, text, image and file transfer remain disabled on all platforms until both endpoints use authenticated sessions and the live receive loops reject all unauthenticated input.
+- Authenticated application framing is not yet integrated into the iOS receive loop; clipboard, text, image and file transfer remain disabled on all platforms.
 
-This is an integration foundation, not a production security certification. Physical iPad testing, cross-platform interoperability tests, fuzzing and independent cryptographic review remain required.
+This is an integration foundation, not a production security certification. Physical iPad Keychain persistence testing, iOS ↔ iOS BLE pairing, cross-platform Android/Windows interoperability tests, fuzzing and independent cryptographic review remain required.
