@@ -311,6 +311,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
     public async Task AbortAsync()
     {
+        timeout?.Cancel();
         await serial.WaitAsync().ConfigureAwait(false);
         try { Reset(); }
         finally { serial.Release(); }
