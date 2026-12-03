@@ -17,8 +17,10 @@
   rather than silently rotating the key.
 - The Windows application initializes the Rust ABI and protected identity at startup and reports
   whether that foundation is available. This does not start a Bluetooth handshake.
-- The Windows workflow tests the Rust core, builds ecosys_core.dll for x86_64-pc-windows-msvc,
-  packages it beside the app and runs a .NET self-test through the real native ABI and DPAPI store.
+- The Windows workflow is configured to run Rust tests, build ecosys_core.dll for
+  x86_64-pc-windows-msvc, package it beside the app and run a .NET self-test through the real
+  native ABI and DPAPI store. These new workflow steps remain unverified until the branch's
+  GitHub Actions run completes successfully.
 
 ## Managed ABI lifecycle
 
@@ -33,7 +35,10 @@
 5. Read the derived SAS. A first-time peer requires explicit local approval and an encrypted
    CONFIRM_PAIR from the remote side. Known-peer authorization must use the exact saved Noise
    static-key pin.
-6. Persist the remote static-key pin before an application-data gate is opened.
+6. Use `NoisePendingSession.Authorize(NoiseIdentityStore)` for the integrated path. It reads the
+   DPAPI pin list, asks Rust to authorize the peer, persists the authenticated remote static key,
+   and closes the new Rust session if persistence fails. Do not separately open a data gate before
+   this operation returns.
 7. Use the Rust encrypted-frame API and bounded stream frame decoder before application parsing.
 
 ## Explicitly not delivered yet
