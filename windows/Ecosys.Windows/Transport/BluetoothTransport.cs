@@ -283,7 +283,7 @@ public sealed class BluetoothTransport : ITransport
             request = await args.GetRequestAsync();
             if (request is null)
                 return;
-            if (noiseCoordinator is null || activeGattClient is null)
+            if (noiseCoordinator is null || activeGattClient is null || noiseCoordinator.IsAuthenticated)
             {
                 if (request.Option == GattWriteOption.WriteWithResponse)
                     request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication);
