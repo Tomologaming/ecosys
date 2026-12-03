@@ -28,7 +28,8 @@ Share Extension and Web Bluetooth bridge remain local-only.
 ## Build
 
 ```powershell
-# Windows client
+# Windows client (build the native Rust DLL first)
+cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
 dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
 dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj -c Release
 dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x64 --self-contained true -o dist/publish
@@ -54,14 +55,6 @@ cd ..
 cd android && gradle assembleDebug
 cd android && gradle testDebugUnitTest
 ```
-
-The Windows client uses the shared Rust cdylib; build it before .NET so MSBuild can copy
-ecosys_core.dll beside the application:
-
-~~~powershell
-cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
-dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
-~~~
 
 The iOS app is built by the Build iOS workflow on a macOS runner. The workflow tests the Rust
 core, builds device and simulator static libraries, runs Swift unit tests, and packages an unsigned
