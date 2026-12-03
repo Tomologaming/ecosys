@@ -1,10 +1,10 @@
 # M2 security migration: fail-closed transports and platform bindings
 
-**Status snapshot:** The Rust M2 Secure Session Engine, Android JNI/Keystore binding, iOS
-Swift/Keychain binding and live iOS CoreBluetooth Noise XX/SAS handshake are merged. The Windows
-Rust C ABI/.NET binding and DPAPI identity/trust store are implemented in the current Windows
-integration branch. Android and Windows live transport handshakes, and authenticated application
-frame integration on every platform, remain outstanding.
+**Status snapshot:** The Rust M2 Secure Session Engine, Android JNI/Keystore binding and live Android RFCOMM Noise XX/SAS
+pairing flow, iOS Swift/Keychain binding and live iOS CoreBluetooth Noise XX/SAS handshake are
+merged or proposed in the current integration PR. The Windows Rust C ABI/.NET binding and DPAPI
+identity/trust store are merged. The Windows live transport handshake and authenticated application
+frame integration on every platform remain outstanding.
 
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
@@ -16,7 +16,7 @@ peer and does not permit application messages. There is no plaintext fallback.
 
 | Platform | Discovery / connection | Noise binding and key storage | Live Noise handshake | App data |
 |---|---|---|---|---|
-| Android | RFCOMM | JNI + Android Keystore | Not yet driven by RFCOMM | Blocked |
+| Android | RFCOMM | JNI + Android Keystore | Implemented; physical validation pending | Blocked |
 | Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Not yet driven by transport | Blocked |
 | iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented; physical validation pending | Blocked |
 | Web | Web Bluetooth GATT | None | Not implemented | Blocked |
@@ -31,8 +31,7 @@ The intended state progression is:
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
 Only the authenticated state may send/receive app data, and then only through the Rust
-SecureSession encrypted-frame API. Android and Windows currently remain at the transport state
-because their Rust bindings are not connected to the live Bluetooth readers/writers. iOS can
+SecureSession encrypted-frame API. Android can complete Noise XX, first-time SAS approval, encrypted mutual confirmation and pinned-key reconnect checks over RFCOMM; it deliberately remains at authorization_granted until encrypted app-frame loops are connected. Windows remains at transport_connected because its Rust binding is not connected to live Bluetooth readers/writers. iOS can
 complete Noise XX, SAS and encrypted mutual pairing confirmation through its live CoreBluetooth
 callbacks, but the authenticated session is not yet used by the BLE app-data read/write path.
 
@@ -44,7 +43,9 @@ encrypted mutual CONFIRM_PAIR.
 ## Platform binding boundaries
 
 - Android: JNI owns the Rust handles; Android Keystore wraps the long-term X25519 private key and
-  authenticates the trust-pin record.
+  authenticates the trust-pin record. The RFCOMM driver exchanges bounded two-byte-length-prefixed
+  Noise messages, displays the SAS for new peers and requires encrypted mutual confirmation. The
+  retained secure session is not yet connected to an application-frame reader/writer.
 - iOS: Swift owns the C-ABI handles; Keychain stores the static keypair and device-only remote
   pins. The implementation does not claim Secure Enclave non-exportability.
 - Windows: the Windows C ABI forwards to the same Rust FFI implementation; .NET owns each opaque
@@ -62,8 +63,7 @@ encrypted mutual CONFIRM_PAIR.
 
 ## Remaining integration and validation gates
 
-1. Connect Android JNI Noise XX operations to the RFCOMM reader/writer and add deadlines,
-   cancellation, SAS UI, pin persistence and disconnect cleanup.
+1. Validate Android's RFCOMM Noise XX/SAS flow on physical devices and against the other native platforms.
 2. Connect the Windows .NET binding and DPAPI store to the live RFCOMM and BLE GATT byte paths.
 3. Add a bounded transport frame reader/writer on every platform and feed only complete frames to
    the Rust encrypted-frame API.
