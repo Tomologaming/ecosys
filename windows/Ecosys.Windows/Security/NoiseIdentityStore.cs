@@ -15,6 +15,7 @@ public sealed class NoiseIdentityStore
     private static readonly byte[] IdentityEntropy = Encoding.UTF8.GetBytes("Ecosys/Noise/identity/v1");
     private static readonly byte[] TrustEntropy = Encoding.UTF8.GetBytes("Ecosys/Noise/trust/v1");
     private readonly string identityPath;
+    private readonly string identityMarkerPath;
     private readonly string trustPath;
 
     public NoiseIdentityStore(string? rootDirectory = null)
@@ -27,6 +28,7 @@ public sealed class NoiseIdentityStore
             throw new InvalidOperationException("The Windows user profile path is unavailable.");
         Directory.CreateDirectory(root);
         identityPath = Path.Combine(root, "noise-identity.dpapi");
+        identityMarkerPath = Path.Combine(root, "noise-identity.present");
         trustPath = Path.Combine(root, "noise-trust.dpapi");
     }
 
@@ -34,7 +36,14 @@ public sealed class NoiseIdentityStore
     {
         ArgumentNullException.ThrowIfNull(core);
         if (File.Exists(identityPath))
-            return ReadIdentity();
+        {
+            var existing = ReadIdentity();
+            EnsureIdentityMarker();
+            return existing;
+        }
+        if (File.Exists(identityMarkerPath))
+            throw new CryptographicException(
+                "The saved Noise identity record is missing. Refusing to generate a replacement identity.");
 
         using var generated = core.GenerateIdentity();
         var plaintext = new byte[1 + KeyBytes + KeyBytes];
@@ -63,7 +72,22 @@ public sealed class NoiseIdentityStore
             CryptographicOperations.ZeroMemory(plaintext);
         }
 
-        return ReadIdentity();
+        var identity = ReadIdentity();
+        EnsureIdentityMarker();
+        return identity;
+    }
+
+    private void EnsureIdentityMarker()
+    {
+        if (File.Exists(identityMarkerPath)) return;
+        try
+        {
+            WriteAtomically(identityMarkerPath, Encoding.UTF8.GetBytes("Ecosys Noise identity present v1"), overwrite: false);
+        }
+        catch (IOException) when (File.Exists(identityMarkerPath))
+        {
+            // Another process completed the same marker write.
+        }
     }
 
     public byte[] LoadTrustedKeysFlat()
