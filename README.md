@@ -5,8 +5,9 @@ other over Bluetooth and talk to each other; no cloud, no account, no relay serv
 
 Current status (3 December 2026): all native clients discover/connect over Bluetooth, but
 application-data paths remain fail-closed. The shared Rust Noise XX core provides the handshake,
-pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding and
-Android Keystore-protected identity/pins; its live RFCOMM handshake is not yet wired. iOS has a
+pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
+Android Keystore-protected identity/pins and a live RFCOMM Noise XX/SAS pairing flow. Authenticated
+application frames are not yet connected to Android's receive/send loops. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
 pairing flow. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
 identity/pins; its live RFCOMM/GATT handshake is not yet connected. The iOS authenticated session
