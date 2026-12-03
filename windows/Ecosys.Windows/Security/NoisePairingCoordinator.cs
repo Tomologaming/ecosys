@@ -61,7 +61,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
             handshake = identity.WithPrivateKey(key => core.CreateHandshake(NativeNoise.Initiator, key));
             Report("Noise XX gestartet. Sende ersten Handshake-Schritt …");
             var first = handshake.Write(ReadOnlySpan<byte>.Empty);
-            await SendAndZeroAsync(first, cancellationToken).ConfigureAwait(false);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout!.Token);
+            await SendAndZeroAsync(first, linked.Token).ConfigureAwait(false);
         }
         catch
         {
@@ -108,6 +109,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
         try
         {
             ThrowIfDisposed();
+            var operationToken = timeout?.Token ?? cancellationToken;
             if (session is not null)
             {
                 Report("Noise-Sitzung ist authentifiziert; App-Frames bleiben bis zur Frame-Integration gesperrt.");
@@ -139,7 +141,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
             {
                 if (IsResponder())
                 {
-                    await CompleteHandshakeAsync(cancellationToken).ConfigureAwait(false);
+                    await CompleteHandshakeAsync(operationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -149,12 +151,12 @@ internal sealed class NoisePairingCoordinator : IDisposable
             else if (IsResponder())
             {
                 var response = active.Write(ReadOnlySpan<byte>.Empty);
-                await SendAndZeroAsync(response, cancellationToken).ConfigureAwait(false);
+                await SendAndZeroAsync(response, operationToken).ConfigureAwait(false);
             }
             else
             {
                 var finalMessage = active.Write(ReadOnlySpan<byte>.Empty);
-                await SendAndZeroAsync(finalMessage, cancellationToken).ConfigureAwait(false);
+                await SendAndZeroAsync(finalMessage, operationToken).ConfigureAwait(false);
                 await CompleteHandshakeAsync(cancellationToken).ConfigureAwait(false);
             }
         }
