@@ -278,6 +278,7 @@ public sealed class BluetoothTransport : ITransport
     {
         var deferral = args.GetDeferral();
         GattWriteRequest? request = null;
+        var responded = false;
         try
         {
             request = await args.GetRequestAsync();
@@ -295,9 +296,18 @@ public sealed class BluetoothTransport : ITransport
             reader.ReadBytes(message);
             try
             {
-                await noiseCoordinator.ReceiveAsync(message);
+                if (message.Length == 0)
+                    throw new InvalidDataException("BLE Noise message is empty.");
+                var processing = noiseCoordinator.ReceiveAsync(message);
                 if (request.Option == GattWriteOption.WriteWithResponse)
+                {
+                    // ATT acknowledges receipt of a handshake control message, not
+                    // authorization or application-data acceptance. Do not hold the
+                    // ATT transaction open while the user compares the SAS dialog.
                     request.Respond();
+                    responded = true;
+                }
+                await processing;
             }
             finally
             {
@@ -306,7 +316,7 @@ public sealed class BluetoothTransport : ITransport
         }
         catch (Exception ex)
         {
-            if (request?.Option == GattWriteOption.WriteWithResponse)
+            if (!responded && request?.Option == GattWriteOption.WriteWithResponse)
             {
                 try { request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication); }
                 catch { }
