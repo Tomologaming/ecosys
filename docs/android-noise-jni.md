@@ -9,7 +9,7 @@
   - completing the handshake and reading the remote static key/SAS;
   - sending and receiving encrypted mutual CONFIRM_PAIR;
   - authorizing against pinned remote Noise public keys;
-  - encrypting and authenticating application frames.
+  - encrypting and authenticating application frames through Rust `encrypt_frame`/`decrypt_frame` JNI calls.
 - Kotlin NativeNoise wrappers own opaque native handles and consume/free them exactly once.
 - Android wraps the 32-byte static Noise private key with an Android Keystore AES-256-GCM key.
   The remote static-key pin list is also AES-GCM authenticated.
@@ -27,9 +27,7 @@ both peers then exchange encrypted mutual `CONFIRM_PAIR`. Reconnects require the
 to match a stored pin and complete encrypted mutual confirmation. Handshake timeout, rejection,
 malformed lengths and disconnects close the in-memory handshake/session state.
 
-The transport currently retains the authorized Rust session but still consumes and discards
-post-handshake bytes. It does not yet run the Rust encrypted-frame decoder or parse/send application
-messages.
+The typed Kotlin secure-session owner now exposes the shared Rust `encrypt_frame` and `decrypt_frame` operations through dedicated JNI calls. The Rust frame envelope is validated centrally, and malformed or unauthenticated inbound frames terminally close the session. The live RFCOMM read/write loop is not yet connected to these methods.
 
 The app-data gate remains closed. Clipboard, text, image and file payloads are not sent.
 
