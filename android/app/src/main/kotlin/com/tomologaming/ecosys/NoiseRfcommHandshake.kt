@@ -11,11 +11,11 @@ import java.io.EOFException
  * Runs Noise XX over the connected RFCOMM byte stream.
  *
  * RFCOMM is a stream, not a message transport: every Noise message is therefore
- * carried in a bounded 4-byte big-endian length envelope. This envelope is
+ * carried in a bounded 2-byte big-endian length envelope. This envelope is
  * transport framing only and never contains application plaintext.
  */
 internal object NoiseRfcommHandshake {
-    private const val MAX_HANDSHAKE_MESSAGE = 64 * 1024
+    private const val MAX_HANDSHAKE_MESSAGE = 65_535
     private const val HANDSHAKE_TIMEOUT_MS = 120_000
 
     fun run(
@@ -103,14 +103,14 @@ internal object NoiseRfcommHandshake {
         require(message.isNotEmpty() && message.size <= MAX_HANDSHAKE_MESSAGE) {
             "Noise handshake message length is invalid."
         }
-        output.writeInt(message.size)
+        output.writeShort(message.size)
         output.write(message)
         output.flush()
     }
 
     private fun readMessage(input: DataInputStream): ByteArray {
         val length = try {
-            input.readInt()
+            input.readUnsignedShort()
         } catch (error: EOFException) {
             throw EOFException("Peer disconnected during Noise handshake.")
         }
