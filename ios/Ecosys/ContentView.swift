@@ -3,6 +3,7 @@ import UIKit
 
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothManager()
+    @StateObject private var noiseCore = IOSNoiseCoreStatus()
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -16,6 +17,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
                     statusCard
+                    securityCard
                     deviceCard
                     nearbySection
                     testSection
@@ -113,6 +115,32 @@ struct ContentView: View {
                 .font(.system(size: 20))
                 .foregroundStyle(statusColor)
                 .accessibilityHidden(true)
+        }
+        .padding(16)
+        .liquidGlass(cornerRadius: 22)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var securityCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill((noiseCore.isReady ? green : Color.orange).opacity(0.16))
+                    .frame(width: 42, height: 42)
+                Image(systemName: noiseCore.isReady ? "lock.shield.fill" : "exclamationmark.shield.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(noiseCore.isReady ? green : Color.orange)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(noiseCore.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(ink)
+                Text(noiseCore.detail)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
         }
         .padding(16)
         .liquidGlass(cornerRadius: 22)
