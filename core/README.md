@@ -25,7 +25,11 @@ Android Keystore. The JNI surface can invoke handshake, pairing and encrypted-se
 operations. The live RFCOMM handshake driver and the new framed session API are not
 connected to the Android socket reader/writer.
 
-Windows and iOS still need native bindings and protected identity/trust storage.
+Android loads this crate through JNI and Android Keystore. The iOS app now has a C ABI, Swift
+ownership wrappers and device-only Keychain storage for its static Noise identity and remote-key
+pins. Neither platform has connected the core to its live Bluetooth socket/reader yet.
+
+Windows still needs a native binding and protected identity/trust storage.
 All native and Web Bluetooth clients remain fail-closed: a Bluetooth connection is
 only a transport state and does not authorize HELLO, clipboard, file or other
 application data. No client send gate is opened by the core-only M2 work.
@@ -33,7 +37,7 @@ application data. No client send gate is opened by the core-only M2 work.
 ## Not implemented yet
 
 - Live RFCOMM/GATT handshake and authenticated read/write loops on Android, Windows and iOS.
-- Windows CNG/DPAPI and Apple Keychain identity/trust adapters; Android device-backed
+- Windows CNG/DPAPI identity/trust adapters; Android and iOS device-backed
   storage still needs physical-device and recovery tests.
 - Handshake deadlines, per-peer retry/rate limiting, and platform lifecycle orchestration.
 - Persistent peer metadata, changed-key warning UI and cross-platform pairing UX.
