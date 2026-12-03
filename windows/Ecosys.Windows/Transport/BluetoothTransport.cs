@@ -86,7 +86,7 @@ public sealed class BluetoothTransport : ITransport
         sessionGate.OnDisconnected();
     }
 
-    private static Windows.Storage.Streams.IBuffer ToBuffer(ReadOnlyMemory<byte> bytes)
+    private static IBuffer ToBuffer(ReadOnlyMemory<byte> bytes)
     {
         using var writer = new DataWriter();
         var copy = bytes.ToArray();
