@@ -83,19 +83,21 @@ try
     alicePending.ReceiveConfirmation(bobConfirmation);
     bobPending.ReceiveConfirmation(aliceConfirmation);
 
-    using var aliceSession = alicePending.Authorize(Array.Empty<byte>());
-    using var bobSession = bobPending.Authorize(Array.Empty<byte>());
+    using var aliceSession = alicePending.Authorize(aliceStore);
+    using var bobSession = bobPending.Authorize(bobStore);
     var nativePlaintext = Encoding.UTF8.GetBytes("native Noise frame round-trip");
     var encryptedFrame = aliceSession.EncryptFrame(nativePlaintext);
     var decryptedFrame = bobSession.DecryptFrame(encryptedFrame);
     Check("Windows Rust sessions encrypt and authenticate a complete frame",
         nativePlaintext.SequenceEqual(decryptedFrame));
 
-    Check("Windows DPAPI trust store persists a remote static key",
-        aliceStore.RememberTrustedKey(bobIdentity.PublicKey));
-    var pins = aliceStore.LoadTrustedKeysFlat();
-    Check("Windows DPAPI trust store reloads the remote static key",
-        pins.Length == 32 && pins.SequenceEqual(bobIdentity.PublicKey));
+    var alicePins = aliceStore.LoadTrustedKeysFlat();
+    var bobPins = bobStore.LoadTrustedKeysFlat();
+    Check("authorization persists the authenticated remote key in DPAPI",
+        alicePins.Length == 32 && alicePins.SequenceEqual(bobIdentity.PublicKey) &&
+        bobPins.Length == 32 && bobPins.SequenceEqual(aliceIdentity.PublicKey));
+    CryptographicOperations.ZeroMemory(alicePins);
+    CryptographicOperations.ZeroMemory(bobPins);
 
     var identityFile = Path.Combine(nativeTestRoot, "alice", "noise-identity.dpapi");
     File.WriteAllBytes(identityFile, new byte[] { 0x01, 0x02, 0x03 });
