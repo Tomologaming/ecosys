@@ -77,8 +77,8 @@ The offline installer was installed, started and uninstalled on Windows 11:
 3. `unins000.exe /VERYSILENT` removes the shortcuts, the uninstall registry key and — through
    `[UninstallDelete]` — the complete application directory.
 
-The Windows native Noise binding, identity storage and local ABI smoke test are an implementation
-foundation only. Live RFCOMM/GATT handshake orchestration, SAS UI, authenticated app-frame routing,
+The Windows native Noise binding, identity storage and ABI smoke test passed the PR #99 Windows
+CI workflow on 3 December 2026. Live RFCOMM/GATT handshake orchestration, SAS UI, authenticated app-frame routing,
 physical-device interoperability, fuzzing and independent cryptographic review remain release
 gates. Text, clipboard and file transfer remain disabled until both endpoints use the authenticated
 Rust session/frame API end to end.
