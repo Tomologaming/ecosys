@@ -49,13 +49,13 @@ final class IOSNoiseIdentityStore {
     private let trustService = "com.tomologaming.ecosys.noise.trust.v1"
 
     func loadOrCreateIdentity() throws -> IOSNoiseIdentity {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+
         if var record = try read(service: identityService, account: identityAccount) {
             defer { wipe(&record) }
             return try identity(from: record)
-        }
-
-        guard ecosys_ios_abi_version() == 1 else {
-            throw IOSNoiseError.incompatibleCore
         }
 
         var publicKey = [UInt8](repeating: 0, count: 32)
@@ -350,8 +350,15 @@ final class IOSNoisePendingSession {
             localUserConfirmed ? 1 : 0,
             &output
         )
-        try checkCore(result)
-        return try takeBuffer(&output)
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            if localUserConfirmed {
+                close()
+            }
+            throw error
+        }
     }
 
     func receiveConfirmation(_ message: Data) throws {
