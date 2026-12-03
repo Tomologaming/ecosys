@@ -326,6 +326,40 @@ public sealed class NativeNoise
             }
         }
 
+        /// <summary>
+        /// Authorizes against the protected Windows pin list and persists the
+        /// authenticated remote static key before returning a usable session.
+        /// If persistence fails, the newly authorized Rust session is closed.
+        /// </summary>
+        public NoiseSecureSession Authorize(NoiseIdentityStore identityStore)
+        {
+            ArgumentNullException.ThrowIfNull(identityStore);
+            var pins = identityStore.LoadTrustedKeysFlat();
+            try
+            {
+                var session = Authorize(pins);
+                var remoteKey = session.RemoteStaticKey;
+                try
+                {
+                    identityStore.RememberTrustedKey(remoteKey);
+                    return session;
+                }
+                catch
+                {
+                    session.Close();
+                    throw;
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(remoteKey);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pins);
+            }
+        }
+
         private IntPtr RequireHandle() =>
             handle != IntPtr.Zero ? handle : throw new ObjectDisposedException(nameof(NoisePendingSession));
 
