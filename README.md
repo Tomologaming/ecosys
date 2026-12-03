@@ -7,7 +7,9 @@ Current status: Windows, Android and iOS can discover and establish Bluetooth tr
 connections, but all three native clients now fail closed on legacy application traffic. Plaintext
 Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX core is now loaded by Android through a narrow JNI boundary. Android
 creates and persists its static Noise identity using an Android Keystore AES-GCM wrapping key.
-The live RFCOMM handshake driver, encrypted framing/receive loop and end-to-end peer-key pinning
+The Rust core now also exposes framed authenticated sessions and a bounded incremental stream
+decoder that closes a session on malformed or unauthenticated input. These APIs are core-only:
+the live RFCOMM/GATT handshake drivers, platform receive loops and end-to-end peer-key pinning
 are not connected yet; no app-level transfer is available until both endpoints complete that work. Historical device approvals are local-only,
 not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
 disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
@@ -19,6 +21,7 @@ file transfer and message parsing are also disabled.
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity; live handshake and app-data path still fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | BLE discovery/connection; legacy app messages fail-closed; Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
+| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; platform transports not yet integrated |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
 
 ## Build
@@ -39,6 +42,8 @@ dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x6
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+cargo test --manifest-path core/Cargo.toml
+
 cd core
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
   -o ../android/app/src/main/jniLibs \
@@ -63,9 +68,9 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/adr/ADR-001-secure-core-noise-xx.md](docs/adr/ADR-001-secure-core-noise-xx.md) — shared Rust Noise XX core
 - [docs/adr/ADR-002-fail-closed-legacy-transports.md](docs/adr/ADR-002-fail-closed-legacy-transports.md) — fail-closed migration and compatibility impact
 - [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
+- [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
 - [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
-- [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — what runs on which platform and how to test it
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status
 - [protocol/messages.md](protocol/messages.md) — envelope, messages, BLE framing
@@ -76,4 +81,4 @@ Current release action:
 
 ### iOS Share Extension
 
-The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until authenticated encryption and pairing are implemented.
+The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until the secure core is integrated and negotiated by both endpoints.
