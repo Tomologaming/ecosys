@@ -94,7 +94,7 @@ Only `secure` sessions may exchange application-level messages. A failed or reje
 
 ## Implementation status
 
-The Rust M1 core implements the Noise XX handshake state, SAS derivation, encrypted mutual CONFIRM_PAIR, a trust-store interface, encrypted transport messages, bounded framing, and an encrypted HELLO codec. It is not yet integrated into any shipping client.
+The Rust core implements the Noise XX handshake state, SAS derivation, encrypted mutual CONFIRM_PAIR, a trust-store interface, and an authorized SecureSession API. The M2 core slice adds encrypted frame helpers, a bounded incremental stream decoder for fragmented/coalesced input, and terminal session closure on malformed inbound frames or authentication failures. These APIs are not yet integrated into any live shipping-client transport.
 
 The Android RFCOMM, Windows RFCOMM/BLE, iOS BLE and Web Bluetooth shells now run in fail-closed transport-only mode:
 - Bluetooth discovery and socket/GATT connection remain available.
@@ -106,7 +106,7 @@ The Android RFCOMM, Windows RFCOMM/BLE, iOS BLE and Web Bluetooth shells now run
 - The Web Bluetooth bridge can discover/connect and queue files locally, but no longer sends legacy HELLO/file messages or parses incoming ECS1/JSON data. Its send handler exits before reading file chunks, and GATT writes to Windows/iOS servers are rejected until authenticated.
 - Historical “trusted” flags represent only old local UI approval. They are not Noise static-key pins, are not cryptographic identity, and do not authorize any application message.
 
-The encrypted frame writer, authenticated receive decoder, native Rust bindings, Keychain/Android Keystore/Windows DPAPI identity adapters, persistent Noise-key trust stores, and end-to-end handshake are still missing. iOS Share Extension sending also remains disabled. The in-memory Rust trust store is test-only.
+The platform-integrated encrypted frame writer/receive loop, live end-to-end handshakes, Windows and iOS native bindings, and Keychain/Windows protected identity adapters are still missing. Android JNI and Android Keystore-backed identity/trust persistence are present, but live RFCOMM orchestration and device-level validation remain outstanding. The in-memory Rust trust store is test-only. iOS Share Extension sending also remains disabled. The in-memory Rust trust store is test-only.
 
 This fail-closed change is a deliberate compatibility break: clients on this branch cannot exchange application messages with older builds. Discovery and Bluetooth connection remain available; app data resumes only after a compatible authenticated Noise session is implemented on both peers.
 
