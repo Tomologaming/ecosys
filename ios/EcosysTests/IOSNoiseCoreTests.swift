@@ -70,7 +70,9 @@ final class IOSNoiseCoreTests: XCTestCase {
                 ecosys_ios_identity_generate(publicBuffer.baseAddress, privateBuffer.baseAddress)
             }
         }
-        try checkCore(result)
+        guard result == 0 else {
+            throw IOSNoiseError.coreFailure(result)
+        }
         return (publicKey, privateKey)
     }
 
