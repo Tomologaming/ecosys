@@ -105,6 +105,9 @@ private final class InMemoryIOSNoiseKeychain: IOSNoiseKeychainBackend {
     }
 
     func readAll(service: String) throws -> [Data] {
-        Array(records[service]?.values ?? Dictionary<String, Data>().values)
+        guard let serviceRecords = records[service] else {
+            return []
+        }
+        return Array(serviceRecords.values)
     }
 }
