@@ -29,7 +29,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Windows C ABI for the shared Rust Noise state machine
 - [x] Managed .NET owners for handshake, pending pairing and secure-session handles
 - [x] DPAPI CurrentUser protection for Noise identity and pinned remote static keys
-- [x] Windows CI builds and packages the Rust ecosys_core.dll beside the app
+- [ ] Verify Windows CI build, Rust DLL packaging and native .NET/DPAPI self-test
 - [ ] Connect Noise XX to the live RFCOMM and BLE GATT read/write paths
 - [ ] Add Windows SAS confirmation/rejection UI and trust-management UI
 - [ ] Integrate authenticated framing and encrypted app messages
