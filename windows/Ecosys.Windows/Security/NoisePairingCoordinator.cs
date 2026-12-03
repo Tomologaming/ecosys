@@ -157,7 +157,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
             {
                 var finalMessage = active.Write(ReadOnlySpan<byte>.Empty);
                 await SendAndZeroAsync(finalMessage, operationToken).ConfigureAwait(false);
-                await CompleteHandshakeAsync(cancellationToken).ConfigureAwait(false);
+                await CompleteHandshakeAsync(operationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
