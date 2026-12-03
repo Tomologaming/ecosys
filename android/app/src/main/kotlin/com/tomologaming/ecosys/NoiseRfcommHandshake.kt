@@ -1,6 +1,8 @@
 package com.tomologaming.ecosys
 
 import android.bluetooth.BluetoothSocket
+import android.os.Handler
+import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -27,12 +29,13 @@ internal object NoiseRfcommHandshake {
     ): NativeNoise.SecureSession {
         val input = DataInputStream(socket.inputStream)
         val output = DataOutputStream(socket.outputStream)
-        socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+        val timeoutHandler = Handler(Looper.getMainLooper())
+        val timeout = Runnable { runCatching { socket.close() } }
+        timeoutHandler.postDelayed(timeout, HANDSHAKE_TIMEOUT_MS.toLong())
         gate.onNoiseHandshakeStarted()
 
         var handshake: NativeNoise.Handshake? = null
         var pending: NativeNoise.PendingSession? = null
-        var session: NativeNoise.SecureSession? = null
         var trustedKeys: ByteArray? = null
         var remoteKey: ByteArray? = null
         try {
@@ -52,21 +55,17 @@ internal object NoiseRfcommHandshake {
 
             pending = handshake.finish()
             handshake = null
-            remoteKey = pending.remoteStaticKey()
-            trustedKeys = identityStore.trustedKeysFlat()
-            val alreadyPinned = trustedKeys.asList()
+            val peerKey = pending.remoteStaticKey()
+            remoteKey = peerKey
+            val savedTrustedKeys = identityStore.trustedKeysFlat()
+            trustedKeys = savedTrustedKeys
+            val alreadyPinned = savedTrustedKeys.asList()
                 .chunked(KEY_BYTES)
-                .any { it.size == KEY_BYTES && it.toByteArray().contentEquals(remoteKey) }
+                .any { it.size == KEY_BYTES && it.toByteArray().contentEquals(peerKey) }
 
             if (alreadyPinned) {
                 gate.onKnownPeerKeyMatched()
             } else {
-                // A different key for an already-known transport peer is not
-                // a new pairing opportunity: the Noise static key is the identity.
-                val existingKeys = trustedKeys.asList().chunked(KEY_BYTES)
-                check(existingKeys.none { it.size == KEY_BYTES && it.toByteArray().contentEquals(remoteKey) }) {
-                    "Noise peer key mismatch."
-                }
                 gate.onPairingPending()
                 check(requestApproval(pending.pairingCode())) {
                     val rejection = pending.sendPairConfirmation(false)
@@ -82,14 +81,17 @@ internal object NoiseRfcommHandshake {
             writeMessage(output, confirmation)
             pending.receivePairConfirmation(readMessage(input))
 
-            session = pending.authorize(trustedKeys)
+            val authorizedSession = pending.authorize(savedTrustedKeys)
             pending = null
-            identityStore.persistTrustedKey(remoteKey)
-            return session.also { session = null }
-        } catch (error: Throwable) {
-            session?.close()
-            throw error
+            try {
+                identityStore.persistTrustedKey(peerKey)
+            } catch (error: Throwable) {
+                authorizedSession.close()
+                throw error
+            }
+            return authorizedSession
         } finally {
+            timeoutHandler.removeCallbacks(timeout)
             handshake?.close()
             pending?.close()
             trustedKeys?.fill(0)
