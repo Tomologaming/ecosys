@@ -8,6 +8,8 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Connected the Windows RFCOMM client and BLE GATT central/peripheral callbacks to the shared Rust Noise XX coordinator. Windows now exchanges bounded RFCOMM handshake messages, performs BLE GATT control-message pairing, displays a cancellable SAS approval dialog for new peers, verifies pinned keys on reconnect and completes encrypted mutual `CONFIRM_PAIR`. Authenticated app-frame routing remains disabled.
+
 - Connected Android RFCOMM to the shared Rust Noise XX initiator/responder handshake using bounded two-byte big-endian message framing. First-time peers require matching SAS confirmation and encrypted mutual `CONFIRM_PAIR`; reconnects verify pinned Noise static keys. The authorized Rust session is retained, but application frames and all payload sending remain disabled.
 
 
