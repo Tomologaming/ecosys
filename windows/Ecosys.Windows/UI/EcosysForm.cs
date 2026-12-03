@@ -395,8 +395,9 @@ internal sealed class EcosysForm : Form
             nativeNoise = new NativeNoise();
             noiseIdentityStore = new NoiseIdentityStore();
             noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
+            transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
             noiseSecurityDetail.Text =
-                "Noise-Identität geschützt mit Windows DPAPI (CurrentUser). Live-Bluetooth-Handshake und App-Frames bleiben noch gesperrt.";
+                "Noise-Identität mit Windows DPAPI geschützt. Live-RFCOMM- und BLE-Pairing mit SAS-Bestätigung verfügbar; App-Frames bleiben gesperrt.";
         }
         catch (Exception ex)
         {
@@ -404,6 +405,40 @@ internal sealed class EcosysForm : Form
                 "Rust Noise oder DPAPI-Identität nicht verfügbar. Sichere Sitzung bleibt gesperrt.";
             AddLog($"Noise-Identität nicht verfügbar: {ex.Message}");
         }
+    }
+
+    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = cancellationToken.Register(() => completion.TrySetResult(false));
+
+        void ShowPrompt()
+        {
+            if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetResult(false);
+                return;
+            }
+
+            var result = MessageBox.Show(
+                this,
+                "Vergleiche den folgenden Sicherheitscode mit dem anderen Gerät.\n\n" +
+                pairingCode +
+                "\n\nNur bestätigen, wenn beide Geräte exakt denselben Code anzeigen. " +
+                "Bei Abweichung oder Unsicherheit bitte ablehnen.",
+                "Sicheres Gerät koppeln",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2);
+            completion.TrySetResult(result == DialogResult.Yes);
+        }
+
+        if (InvokeRequired)
+            BeginInvoke((Action)ShowPrompt);
+        else
+            ShowPrompt();
+
+        return completion.Task;
     }
 
     private Control BuildNearbyHeader()
