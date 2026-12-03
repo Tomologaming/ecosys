@@ -11,6 +11,11 @@ and the project currently uses an Unreleased section until the first version is 
 - Removed obsolete iOS BLE frame-accumulator reset calls after legacy frame reassembly was removed; incoming unauthenticated payloads continue to be discarded before parsing.
 
 ### Added
+- Added an iOS C ABI for the shared Rust Noise core and Swift ownership wrappers for the three-message handshake, SAS, encrypted mutual pairing confirmation, trust authorization and authenticated frame encryption/decryption.
+- Added device-only Apple Keychain storage for the persistent Noise static keypair and pinned remote static public keys. Private-key bytes are exposed to the Rust handshake only for a synchronous callback and temporary Swift buffers are cleared afterward.
+- Added iOS app startup initialization and a visible security status card for Keychain identity readiness; this status does not indicate an authenticated Bluetooth session.
+- Added iOS device and simulator Rust static-library builds (arm64 device, arm64 simulator and x86_64 simulator) to the macOS CI workflow.
+- Added an injectable iOS persistence backend: simulator tests use an isolated in-memory implementation because unsigned CI builds lack the Keychain access-group entitlement; the shipped app defaults to the real device-only Apple Keychain backend.
 - Added an Android JNI facade for Rust Noise XX covering static identity generation, three-message handshake operations, SAS retrieval, encrypted mutual pairing confirmation, trust authorization, and session encrypt/decrypt. Opaque native handles are owned and freed by typed Kotlin wrappers.
 - Added Android Keystore AES-256-GCM wrapping for the persistent Noise static private key and authenticated storage for pinned remote Noise public keys. Private-key plaintext is unwrapped only for the duration of a handshake callback and cleared afterward.
 - Added Android NDK build automation for arm64-v8a, armeabi-v7a and x86_64, plus host Rust core tests on pull requests.
@@ -35,6 +40,6 @@ and the project currently uses an Unreleased section until the first version is 
 ### Security
 - A Bluetooth socket, GATT subscription, device name, address, service UUID, local device ID or historical approval never authorizes application data.
 - A new peer requires explicit SAS approval; a known peer requires a matching pinned Noise static public key. Only after authorization and completed Noise session establishment may the app-data gate open.
-- No plaintext fallback is permitted. The shared Rust core now provides encrypted session/frame APIs and bounded incremental frame decoding, but live platform transport adapters, end-to-end handshakes, Windows/iOS native bindings and protected identity/trust adapters are still incomplete.
-- The Rust M1/M2 core remains an implementation slice, not a production security certification. The Android/Windows/iOS CI checks for merged PR #95 passed; the new M2 core changes still require CI validation. Independent cryptographic review, fuzzing and physical-device interoperability validation remain outstanding.
+- No plaintext fallback is permitted. The shared Rust core provides encrypted session/frame APIs and bounded incremental frame decoding. Android JNI/Keystore and the new iOS Swift/Keychain binding exist, but neither live platform transport is yet connected to the authenticated session; Windows native binding and protected identity/trust storage are still incomplete.
+- PR #96's Rust Secure Session Engine changes passed CI and are merged. The iOS Swift/Keychain binding in the current development branch still requires CI validation and physical iPad testing. The core remains an implementation slice, not a production security certification; independent cryptographic review, fuzzing and cross-platform interoperability validation remain outstanding.
 - The iOS Share Extension may stage selected content locally, but it must not transmit until both endpoints use the authenticated encrypted session.

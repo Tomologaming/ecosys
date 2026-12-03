@@ -8,9 +8,10 @@ connections, but all three native clients now fail closed on legacy application 
 Hello, clipboard and other application messages are not sent or accepted. The shared Rust Noise XX core is now loaded by Android through a narrow JNI boundary. Android
 creates and persists its static Noise identity using an Android Keystore AES-GCM wrapping key.
 The Rust core now also exposes framed authenticated sessions and a bounded incremental stream
-decoder that closes a session on malformed or unauthenticated input. These APIs are core-only:
-the live RFCOMM/GATT handshake drivers, platform receive loops and end-to-end peer-key pinning
-are not connected yet; no app-level transfer is available until both endpoints complete that work. Historical device approvals are local-only,
+decoder that closes a session on malformed or unauthenticated input. iOS now has a Swift C-ABI
+facade and stores its static Noise identity and remote-key pins in the device-only Apple Keychain.
+The iOS facade is not yet connected to the live BLE transport: the live RFCOMM/GATT handshake
+drivers and platform receive loops remain incomplete, so no app-level transfer is available yet. Historical device approvals are local-only,
 not cryptographic trust. The iOS Share Extension still imports text and images locally, with sending
 disabled. The Web Bluetooth bridge can discover/connect and stage files locally, but its legacy
 file transfer and message parsing are also disabled.
@@ -19,7 +20,7 @@ file transfer and message parsing are also disabled.
 |------|------|-------|
 | Windows client (.NET 8, WinForms) | [windows/](windows) | Bluetooth discovery/connection; .NET Noise binding and protected identity storage not implemented |
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity; live handshake and app-data path still fail-closed |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | BLE discovery/connection; legacy app messages fail-closed; Share Extension sending disabled |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade and Keychain identity/trust pins; BLE remains transport-only and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; platform transports not yet integrated |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
@@ -54,8 +55,10 @@ cd android && gradle assembleDebug
 cd android && gradle testDebugUnitTest
 ```
 
-The iOS app is built by the `Build iOS` workflow on a macOS runner, which also runs its unit tests
-on a simulator; local builds and tests need Xcode 15+.
+The iOS app is built by the `Build iOS` workflow on a macOS runner. The workflow tests the Rust
+core, builds device and simulator static libraries, runs Swift unit tests, and packages an unsigned
+IPA for Sideloadly. Local builds need Xcode 15+ and Rust stable with the Apple targets
+`aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios`.
 
 ```bash
 xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
@@ -70,6 +73,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
 - [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
 - [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
+- [docs/ios-noise-core.md](docs/ios-noise-core.md) — iOS Rust C ABI, Swift ownership and Keychain identity/trust storage
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status

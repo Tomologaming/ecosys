@@ -1,0 +1,388 @@
+//! Narrow C ABI for the iOS Swift shell.
+//!
+//! The platform owns persistence and UI. This module owns the Noise protocol
+//! state machine and never exposes plaintext before authenticated decryption.
+
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    ptr,
+    slice,
+};
+
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::{
+    generate_static_keypair,
+    noise::{HandshakeRole, NoiseHandshake, PendingSession},
+    session::SecureSession,
+    CoreError, InMemoryTrustStore,
+};
+
+const OK: i32 = 0;
+const INVALID_ARGUMENT: i32 = 1;
+const CORE_FAILURE: i32 = 2;
+const PANIC: i32 = 3;
+const MAX_PINNED_KEYS: usize = 128;
+
+#[repr(C)]
+pub struct EcosysIOSBuffer {
+    pub data: *mut u8,
+    pub len: usize,
+}
+
+impl Default for EcosysIOSBuffer {
+    fn default() -> Self {
+        Self {
+            data: ptr::null_mut(),
+            len: 0,
+        }
+    }
+}
+
+pub struct EcosysIOSHandshake {
+    inner: NoiseHandshake,
+}
+
+pub struct EcosysIOSPending {
+    inner: PendingSession,
+}
+
+pub struct EcosysIOSSession {
+    inner: SecureSession,
+}
+
+fn status<F>(operation: F) -> i32
+where
+    F: FnOnce() -> Result<(), i32>,
+{
+    match catch_unwind(AssertUnwindSafe(operation)) {
+        Ok(Ok(())) => OK,
+        Ok(Err(code)) => code,
+        Err(_) => PANIC,
+    }
+}
+
+unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a [u8], i32> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if data.is_null() {
+        return Err(INVALID_ARGUMENT);
+    }
+    Ok(slice::from_raw_parts(data, len))
+}
+
+fn into_buffer(bytes: Vec<u8>) -> EcosysIOSBuffer {
+    if bytes.is_empty() {
+        return EcosysIOSBuffer::default();
+    }
+    let boxed = bytes.into_boxed_slice();
+    let len = boxed.len();
+    let data = Box::into_raw(boxed) as *mut u8;
+    EcosysIOSBuffer { data, len }
+}
+
+fn core_status<T>(result: Result<T, CoreError>) -> Result<T, i32> {
+    result.map_err(|_| CORE_FAILURE)
+}
+
+/// ABI version for Swift/C compatibility checks.
+#[no_mangle]
+pub extern "C" fn ecosys_ios_abi_version() -> u32 {
+    1
+}
+
+/// Generate a long-term Noise identity. The caller must persist the private
+/// key in Keychain immediately and zeroize its temporary copy.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_identity_generate(
+    public_key_out: *mut u8,
+    private_key_out: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if public_key_out.is_null() || private_key_out.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let identity = core_status(generate_static_keypair())?;
+        ptr::copy_nonoverlapping(identity.public_key().as_ptr(), public_key_out, 32);
+        ptr::copy_nonoverlapping(identity.private_key().as_ptr(), private_key_out, 32);
+        Ok(())
+    })
+}
+
+/// Create a handshake. role=0 is initiator; role=1 is responder.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_new(
+    role: u32,
+    private_key: *const u8,
+    private_key_len: usize,
+) -> *mut EcosysIOSHandshake {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        if private_key_len != 32 || private_key.is_null() || role > 1 {
+            return None;
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(input(private_key, private_key_len).ok()?);
+        let role = if role == 0 {
+            HandshakeRole::Initiator
+        } else {
+            HandshakeRole::Responder
+        };
+        let inner = NoiseHandshake::new(role, &key).ok()?;
+        Some(Box::into_raw(Box::new(EcosysIOSHandshake { inner })))
+    })) {
+        Ok(Some(handle)) => handle,
+        _ => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_is_finished(
+    handle: *const EcosysIOSHandshake,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| unsafe {
+        handle.as_ref().map(|value| value.inner.is_finished() as u8).unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_write(
+    handle: *mut EcosysIOSHandshake,
+    payload: *const u8,
+    payload_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let payload = input(payload, payload_len)?;
+        let result = core_status((*handle).inner.write_message(payload))?;
+        *output = into_buffer(result);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_read(
+    handle: *mut EcosysIOSHandshake,
+    message: *const u8,
+    message_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let message = input(message, message_len)?;
+        let result = core_status((*handle).inner.read_message(message))?;
+        *output = into_buffer(result);
+        Ok(())
+    })
+}
+
+/// Consumes the handshake handle whether finish succeeds or fails.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_finish(
+    handle: *mut EcosysIOSHandshake,
+    pending_out: *mut *mut EcosysIOSPending,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || pending_out.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *pending_out = ptr::null_mut();
+        let boxed = Box::from_raw(handle);
+        let pending = core_status(boxed.inner.finish())?;
+        *pending_out = Box::into_raw(Box::new(EcosysIOSPending { inner: pending }));
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_handshake_free(handle: *mut EcosysIOSHandshake) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_remote_static(
+    handle: *const EcosysIOSPending,
+    output: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        ptr::copy_nonoverlapping((*handle).inner.remote_static_key().as_ptr(), output, 32);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_pairing_code(
+    handle: *const EcosysIOSPending,
+    output: *mut u32,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = (*handle).inner.pairing_code().value();
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_send_confirmation(
+    handle: *mut EcosysIOSPending,
+    local_confirmed: u8,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() || local_confirmed > 1 {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let bytes = core_status((*handle).inner.send_pair_confirmation(local_confirmed == 1))?;
+        *output = into_buffer(bytes);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_receive_confirmation(
+    handle: *mut EcosysIOSPending,
+    message: *const u8,
+    message_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let message = input(message, message_len)?;
+        core_status((*handle).inner.receive_pair_confirmation(message))?;
+        Ok(())
+    })
+}
+
+/// The Swift shell supplies its Keychain-pinned remote public keys as a
+/// concatenated list of 32-byte values. Rust performs the key comparison and
+/// still requires both encrypted confirmations for an unknown peer.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_authorize(
+    handle: *mut EcosysIOSPending,
+    pinned_keys: *const u8,
+    pinned_keys_len: usize,
+    session_out: *mut *mut EcosysIOSSession,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || session_out.is_null()
+            || pinned_keys_len % 32 != 0
+            || pinned_keys_len / 32 > MAX_PINNED_KEYS
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        *session_out = ptr::null_mut();
+        let pins = input(pinned_keys, pinned_keys_len)?;
+        let mut trust = InMemoryTrustStore::default();
+        for key in pins.chunks_exact(32) {
+            let mut pin = [0u8; 32];
+            pin.copy_from_slice(key);
+            core_status(crate::TrustStore::remember(&mut trust, pin))?;
+        }
+
+        let boxed = Box::from_raw(handle);
+        let session = core_status(boxed.inner.authorize(&mut trust))?;
+        *session_out = Box::into_raw(Box::new(EcosysIOSSession { inner: session }));
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_free(handle: *mut EcosysIOSPending) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_remote_static(
+    handle: *const EcosysIOSSession,
+    output: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        ptr::copy_nonoverlapping((*handle).inner.remote_static_key().as_ptr(), output, 32);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_encrypt_frame(
+    handle: *mut EcosysIOSSession,
+    plaintext: *const u8,
+    plaintext_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let plaintext = input(plaintext, plaintext_len)?;
+        let encrypted = core_status((*handle).inner.encrypt_frame(plaintext))?;
+        *output = into_buffer(encrypted);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
+    handle: *mut EcosysIOSSession,
+    frame: *const u8,
+    frame_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let frame = input(frame, frame_len)?;
+        let plaintext = core_status((*handle).inner.decrypt_frame(frame))?;
+        *output = into_buffer(plaintext);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_close(handle: *mut EcosysIOSSession) {
+    if let Some(session) = handle.as_mut() {
+        session.inner.close();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_free(handle: *mut EcosysIOSSession) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+/// All buffers returned by this ABI must be released with this function.
+/// The memory is zeroized before it is freed (including decrypted plaintext).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_buffer_free(buffer: EcosysIOSBuffer) {
+    if !buffer.data.is_null() {
+        let raw = ptr::slice_from_raw_parts_mut(buffer.data, buffer.len);
+        let mut boxed = Box::from_raw(raw);
+        boxed.as_mut().zeroize();
+    }
+}
