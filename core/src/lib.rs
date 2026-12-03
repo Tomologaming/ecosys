@@ -12,6 +12,7 @@ pub mod session;
 pub mod trust;
 pub mod android_jni;
 pub mod ios_ffi;
+pub mod windows_ffi;
 
 pub use hello::HelloPayload;
 pub use noise::{generate_static_keypair, GeneratedIdentity, HandshakeRole, NoiseHandshake, PendingSession, ECOSYS_SERVICE_UUID_BYTES};
