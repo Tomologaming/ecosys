@@ -271,8 +271,18 @@ internal sealed class NoisePairingCoordinator : IDisposable
         if (!localConfirmed || !remoteConfirmed || pending is null)
             return;
 
-        session = pending.Authorize(identityStore);
+        var completing = pending;
         pending = null;
+        try
+        {
+            session = completing.Authorize(identityStore);
+        }
+        finally
+        {
+            // Authorize consumes the native handle; Dispose also zeroes the
+            // managed copy of the remote static key immediately.
+            completing.Dispose();
+        }
         gate.OnAuthenticatedAfterNoiseCore();
         timeout?.Cancel();
         Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Daten bleiben bis zur Frame-Integration gesperrt.");
