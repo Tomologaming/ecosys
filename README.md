@@ -22,7 +22,7 @@ Share Extension and Web Bluetooth bridge remain local-only.
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI bridge and Keystore-backed Noise identity/trust; live RFCOMM handshake and app-data path still fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
-| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; platform transports not yet integrated |
+| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; live iOS pairing integrated, Android/Windows handshakes and all app-frame paths pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
 
 ## Build
