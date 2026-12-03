@@ -25,6 +25,19 @@ jobs:
         with:
           ref: Safe
           fetch-depth: 0
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Test shared Rust core
+        run: cargo test --manifest-path core/Cargo.toml
+      - name: Build shared Rust Noise core for Windows
+        run: cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+      - name: Verify native Rust library
+        shell: pwsh
+        run: |
+          $dll = "core/target/x86_64-pc-windows-msvc/release/ecosys_core.dll"
+          if (-not (Test-Path $dll)) { throw "Rust Noise DLL is missing: $dll" }
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -33,6 +46,15 @@ jobs:
         run: dotnet --version
       - name: Publish self-contained Windows app
         run: dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release --runtime win-x64 --self-contained true --output dist/publish -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false
+      - name: Verify published Rust Noise core
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/publish/ecosys_core.dll")) {
+            throw "Rust Noise core DLL is missing from the Safe publish output."
+          }
+      - name: Run Windows Noise ABI and DPAPI self-test
+        run: dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj --configuration Release
+
       - name: Create Safe application archive
         shell: pwsh
         run: |

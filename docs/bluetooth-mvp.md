@@ -2,27 +2,39 @@
 
 Die frühere Bluetooth-MVP-Implementierung erlaubte Android ↔ Windows HELLO-Nachrichten und
 optionale Zwischenablage-Synchronisierung im Klartext. Dieser Nachrichtenpfad ist auf dem
-Fail-closed-Branch bewusst deaktiviert. Die Anleitung unten beschreibt deshalb den aktuellen
-Stand und nicht mehr den alten manuellen Sendetest.
+Fail-closed-Branch bewusst deaktiviert. Der gemeinsame Rust Noise-Core ist inzwischen auf allen
+drei nativen Plattformen angebunden, aber noch nicht auf allen Plattformen mit dem Live-Transport
+verbunden.
 
 ## Was weiterhin funktioniert
 
 - Android kann per Bluetooth Classic/RFCOMM sichtbar gemacht werden und Verbindungen annehmen.
-- Windows kann Ecosys-Geräte über RFCOMM und BLE finden und eine Transportverbindung aufbauen. Unauthentifizierte GATT-Schreibvorgänge werden mit einem ATT-Fehler für fehlende Authentifizierung abgelehnt.
-- iOS kann Ecosys-Geräte per BLE finden, verbinden und den BLE-Peripheral-Dienst anbieten. Eingehende GATT-Schreibvorgänge werden als nicht authentifiziert abgelehnt.
+- Windows kann Ecosys-Geräte über RFCOMM und BLE finden und eine Transportverbindung aufbauen.
+- iOS kann Ecosys-Geräte per BLE finden, verbinden und den BLE-Peripheral-Dienst anbieten.
+  iOS führt inzwischen auch den Noise-XX-Handshake und die SAS-/Pairing-Bestätigung über
+  CoreBluetooth aus.
 - Die Web-Brücke kann per Web Bluetooth ein BLE-Gerät auswählen und verbinden.
 - Die Web-Brücke und iOS Share Extension können Dateien/Text/Bilder lokal auswählen oder importieren.
 
-Eine erfolgreiche Verbindung bedeutet ausschließlich, dass die Bluetooth-Transportebene steht.
-Sie bedeutet weder, dass das Gegenüber authentifiziert ist, noch dass Nachrichten verschlüsselt
-übertragen werden können.
+Eine erfolgreiche Transportverbindung bedeutet nicht, dass die Gegenstelle authentifiziert ist
+oder dass App-Daten übertragen werden dürfen. Auf iOS kann die Noise-Sitzung authentifiziert
+werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunden.
+
+## Aktueller Sicherheitsstatus
+
+| Plattform | Noise-Core / Schlüsselablage | Live-Handshake | App-Daten |
+|---|---|---|---|
+| Android | Rust JNI + Android Keystore | Noch nicht mit RFCOMM verbunden | Gesperrt |
+| Windows | Rust C ABI + .NET + DPAPI CurrentUser (Integrationszweig) | Noch nicht mit RFCOMM/GATT verbunden | Gesperrt |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Noise XX/SAS über CoreBluetooth implementiert; Hardwaretests offen | Gesperrt |
+| Web | Keine Noise-Bindung | Nicht implementiert | Gesperrt |
 
 ## Was aktuell bewusst gesperrt ist
 
 | Funktion | Aktueller Zustand |
 |---|---|
-| Android/Windows HELLO und sonstige App-Nachrichten | Senden blockiert; eingehende Legacy-JSON-Daten werden verworfen |
-| iOS HELLO-Test | Deaktiviert; eingehende Legacy-Daten werden vor ECS1/JSON verworfen |
+| Android/Windows HELLO und sonstige App-Nachrichten | Senden blockiert; eingehende Legacy-Bytes werden verworfen |
+| iOS App-Nachrichten | Nur Noise-Handshake-/Pairing-Kontrollnachrichten erlaubt; App-Frames werden nicht verarbeitet |
 | Windows ↔ Android Zwischenablage | Deaktiviert; kein Klartext-Fallback |
 | Web-Bluetooth-Dateiversand | Senden deaktiviert; keine Datei-Chunks werden geschrieben |
 | Web-Bluetooth-Dateieingang | Eingehende Daten werden vor ECS1/JSON verworfen |
@@ -37,27 +49,27 @@ automatischer Fallback auf Klartext darf nicht wieder eingeführt werden.
 Die bestehenden Einträge bleiben erhalten, damit ein Update keine lokal gespeicherten
 Benutzerdaten löscht. Das alte Feld `trusted` ist jedoch nur eine historische lokale Freigabe.
 Es beweist keine Identität, ist nicht an einen Noise-Static-Key gebunden und darf keine
-Nachrichten- oder Clipboard-Aktion autorisieren. Neue Einträge dürfen erst nach einer sicheren
-Noise-Kopplung angelegt werden.
+Nachrichten- oder Clipboard-Aktion autorisieren. Nur die vom Rust Noise-Core geprüften
+öffentlichen Static Keys dürfen für die kryptografische Wiedererkennung verwendet werden.
 
 ## Was für die Wiederfreigabe fehlt
 
-1. Rust Noise XX Core über stabile native Bindings in Android, Windows und iOS einbinden.
-2. Noise Static Keys in Android Keystore, Windows geschütztem CNG/DPAPI-Speicher und Apple
-   Keychain dauerhaft und sicher speichern.
-3. Remote Noise Static Public Keys pinnen; nicht Bluetooth-Adressen, Gerätenamen oder alte IDs.
-4. Noise XX über die tatsächlichen RFCOMM/GATT-Bytekanäle aushandeln und HELLO ausschließlich
-   innerhalb verschlüsselter Handshake-Payloads transportieren.
-5. Encrypted Frame Writer und authentifizierten Receive Decoder auf allen Plattformen integrieren.
-6. SAS-Vergleich, beidseitiges verschlüsseltes Pairing-Confirm, Zeitlimits und Fehlersperren
-   durch die UI führen.
-7. Testvektoren, negative Sicherheits-Tests, Fuzzing und echte Geräteinteroperabilität validieren.
+1. Android JNI Noise XX mit dem tatsächlichen RFCOMM-Reader/Writer verbinden.
+2. Windows .NET-Binding und DPAPI-Store mit dem tatsächlichen RFCOMM-/BLE-GATT-Transport
+   verbinden und eine SAS-Bestätigungsoberfläche ergänzen.
+3. Auf allen Plattformen begrenztes Stream-Framing und den Rust FrameDecoder an den Transport
+   anschließen.
+4. App-Nachrichten ausschließlich nach erfolgreichem Noise-Decrypt parsen.
+5. Cross-Platform-Testvektoren, negative Tests, Reconnect-Tests, Fuzzing und echte Geräte-
+   Interoperabilität validieren.
 
-Erst nachdem beide Endpunkte denselben authentifizierten Noise-Kanal verwenden, dürfen
-Zwischenablage, Dateiübertragung und Share-Extension-Senden wieder aktiviert werden.
+Erst nachdem beide Endpunkte denselben authentifizierten Noise-Kanal verwenden und jeden
+App-Frame über die Rust SecureSession verschlüsseln/authentifizieren, dürfen Zwischenablage,
+Dateiübertragung und Share-Extension-Senden wieder aktiviert werden.
 
 ## Validierung
 
-Auf diesem Branch wurden Tests für die Zustands-Gates ergänzt, aber hier nicht ausgeführt.
-Es wurde kein Android-, Windows- oder iOS-Build und kein CI-Workflow gestartet. Die Änderungen
-sind daher nicht als build-verifiziert oder produktionsreif zu verstehen.
+Der Windows-Integrationszweig ergänzt einen nativen Rust/.NET/DPAPI-Selbsttest und erweitert
+GitHub Actions um den Windows-Rust-Build. Diese neuen Schritte gelten erst nach einem grünen
+GitHub-Actions-Lauf als build-verifiziert. Physische Gerätevalidierung und unabhängiges
+Krypto-Review bleiben offen.

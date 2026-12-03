@@ -1,8 +1,10 @@
 # Ecosys Protocol
 
-The Ecosys protocol is transport-independent. Bluetooth is the first transport; Wi-Fi/LAN and USB can be added later without changing application messages.
+The Ecosys protocol is transport-independent. Bluetooth is the first transport; Wi-Fi/LAN and USB
+can be added later without changing application messages.
 
 ## Goals
+
 - device-to-device communication without a mandatory cloud/server
 - authenticated device identity
 - encrypted sessions
@@ -10,17 +12,22 @@ The Ecosys protocol is transport-independent. Bluetooth is the first transport; 
 - small control messages and separate metadata for large payloads
 - compatibility across Android, Windows, iOS/iPadOS and macOS
 
-## Current scope
-The envelope, control messages, file transfer messages and the ECS1 BLE framing are defined.
-Windows, iOS and the web bridge implement the envelope and framing today:
+## Current implementation scope
 
-| Transport | Platform | Implemented |
-|-----------|----------|-------------|
-| BLE GATT (service `6e6f4d4f-0002-…`) | Windows server + client, iOS server + client, web client | hello, file.*, ECS1 framing |
-| RFCOMM (service `6e6f4d4f-0001-…`) | Android server + client, Windows client | newline-delimited JSON: hello, clipboard.* |
+The shared Rust core implements Noise XX, SAS derivation, mutual encrypted pairing confirmation,
+pinned-key authorization, an authenticated session API and bounded encrypted framing. Its platform
+bindings currently are:
 
-Pairing and the encrypted session described in `security.md` are designed but not implemented
-yet; application data therefore stays limited to the hello test, user-initiated file transfers
-and opt-in clipboard sharing between devices the user explicitly connected.
+| Platform | Binding / key storage | Live Noise handshake | App-data frames |
+|---|---|---|---|
+| Android | JNI + Android Keystore | Not yet wired to RFCOMM | Disabled |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS pairing | Disabled |
+| Windows | C ABI + .NET + DPAPI CurrentUser (integration branch) | Not yet wired to RFCOMM/GATT | Disabled |
+| Web | None | Not implemented | Disabled |
+
+The envelope, message schemas, file-transfer message schema and ECS1 BLE transport framing remain
+specified for the eventual application layer. The older plaintext HELLO/clipboard/file-transfer
+paths are deliberately disabled. No client currently sends or accepts application data over the
+live transport through the authenticated encrypted-frame API.
 
 See `messages.md`, `security.md` and `versioning.md`.

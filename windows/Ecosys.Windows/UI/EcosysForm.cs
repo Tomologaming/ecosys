@@ -35,9 +35,13 @@ internal sealed class EcosysForm : Form
     private readonly RoundedButton clipboardToggle = new();
     private readonly RoundedButton clipboardSendButton = new();
     private readonly KnownPeersCard peersCard = new();
+    private readonly Label noiseSecurityDetail = new();
 
     private KnownPeers peers = new();
     private DeviceIdentity? identity;
+    private NativeNoise? nativeNoise;
+    private NoiseIdentityStore? noiseIdentityStore;
+    private NoiseIdentityMaterial? noiseIdentity;
 
     public EcosysForm()
     {
@@ -55,6 +59,7 @@ internal sealed class EcosysForm : Form
         peers = KnownPeers.Open(PeerStorePath());
         BuildUi();
         WireEvents();
+        InitializeNoiseIdentity();
 
         AddLog("Ecosys gestartet");
         Shown += async (_, _) =>
@@ -67,6 +72,7 @@ internal sealed class EcosysForm : Form
         FormClosed += async (_, _) =>
         {
             identity?.Dispose();
+            noiseIdentity?.Dispose();
             await transport.DisposeAsync();
         };
     }
@@ -228,7 +234,8 @@ internal sealed class EcosysForm : Form
     private void BuildContent()
     {
         var identityCard = BuildIdentityCard();
-        content.AddItem(identityCard, 16);
+        content.AddItem(identityCard, 12);
+        content.AddItem(BuildNoiseSecurityCard(), 16);
 
         content.AddItem(BuildNearbyHeader(), 6);
 
@@ -354,6 +361,49 @@ internal sealed class EcosysForm : Form
         }
 
         return card;
+    }
+
+    private RoundedPanel BuildNoiseSecurityCard()
+    {
+        var card = CreateCard(76);
+        var title = new Label
+        {
+            Text = "RUST NOISE XX · WINDOWS",
+            Font = Theme.Section,
+            ForeColor = Theme.Faint,
+            AutoSize = true,
+            Location = new Point(16, 12),
+            BackColor = Color.Transparent
+        };
+        noiseSecurityDetail.Text = "Rust-Sicherheitskern wird initialisiert …";
+        noiseSecurityDetail.Font = Theme.BodySmall;
+        noiseSecurityDetail.ForeColor = Theme.Muted;
+        noiseSecurityDetail.AutoSize = false;
+        noiseSecurityDetail.AutoEllipsis = true;
+        noiseSecurityDetail.Location = new Point(16, 34);
+        noiseSecurityDetail.Size = new Size(DefaultCardWidth - 32, 30);
+        noiseSecurityDetail.BackColor = Color.Transparent;
+        card.Controls.Add(title);
+        card.Controls.Add(noiseSecurityDetail);
+        return card;
+    }
+
+    private void InitializeNoiseIdentity()
+    {
+        try
+        {
+            nativeNoise = new NativeNoise();
+            noiseIdentityStore = new NoiseIdentityStore();
+            noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
+            noiseSecurityDetail.Text =
+                "Noise-Identität geschützt mit Windows DPAPI (CurrentUser). Live-Bluetooth-Handshake und App-Frames bleiben noch gesperrt.";
+        }
+        catch (Exception ex)
+        {
+            noiseSecurityDetail.Text =
+                "Rust Noise oder DPAPI-Identität nicht verfügbar. Sichere Sitzung bleibt gesperrt.";
+            AddLog($"Noise-Identität nicht verfügbar: {ex.Message}");
+        }
     }
 
     private Control BuildNearbyHeader()
@@ -624,7 +674,7 @@ internal sealed class EcosysForm : Form
         {
             AddLog($"Verbinde mit {device.Name}");
             await transport.ConnectAsync(device);
-            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zur Noise-XX-Integration gesperrt");
+            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zum Live-Noise-Handshake und zur Frame-Integration gesperrt");
             AddLog($"Verbunden mit {device.Name}");
         }
         catch (Exception ex)
@@ -639,7 +689,7 @@ internal sealed class EcosysForm : Form
     private Task SendHelloAsync()
     {
         SetStatus(SecureSessionGate.BlockedReason);
-        AddLog("Hello blockiert: Noise-XX-Sitzung ist noch nicht integriert");
+        AddLog("Hello blockiert: Live-Noise-Handshake und App-Frames sind noch nicht mit Bluetooth verbunden");
         return Task.CompletedTask;
     }
 

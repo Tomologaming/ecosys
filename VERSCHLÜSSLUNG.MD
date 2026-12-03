@@ -1,5 +1,30 @@
 Ecosys v1 – Implementierungsplan (BLE-Dateitransfer)
-Stand: 30. November 2026 · Aufbau top-down: Ziel → Architektur → Protokoll → Plattformen → Meilensteine → Tests → Risiken
+Stand: 03. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll → Plattformen → Meilensteine → Tests → Risiken
+
+> **Wichtig – Ist-Stand hat Vorrang:** Dieses Dokument hält das ursprüngliche Zielbild und den
+> geplanten Meilensteinablauf fest. Die folgende Übersicht beschreibt den tatsächlichen
+> Repository-Stand am 03.12.2026 und ersetzt abweichende Aussagen im älteren Plan. Die Architektur
+> wurde inzwischen konkretisiert: gemeinsamer Rust-Sicherheitskern, native Plattform-Shells,
+> JNI auf Android sowie C-ABI/Swift und C-ABI/.NET auf Apple bzw. Windows.
+
+## Aktueller Implementierungsstand (03.12.2026)
+
+| Bereich | Tatsächlicher Stand | Noch offen |
+|---|---|---|
+| Rust-Core | Noise XX, SAS/Pairing/Trust, SecureSession, AEAD-Frames und begrenzter FrameDecoder implementiert; PR #96 gemerged | Fuzzing, unabhängiges Krypto-Review |
+| Android | JNI und Android-Keystore-Speicher implementiert; PR #95 gemerged | Live-Noise-Handshake über RFCOMM, SAS-UI, sichere Frames |
+| iOS/iPadOS | Swift-C-ABI, Keychain und Live-CoreBluetooth-Noise-XX/SAS-Pairing; PRs #97/#98 gemerged | echte Gerätevalidierung, Frames im App-Datenpfad |
+| Windows | Windows-C-ABI, .NET-Handle-Wrapper und DPAPI-CurrentUser-Speicher im aktuellen Integrations-PR | Live-Handshake über RFCOMM/GATT, SAS-UI, Frames im App-Datenpfad |
+| Web Bluetooth | Discovery und lokale Datei-Vorschau | sicherer Handshake und verschlüsselte Übertragung |
+| Text/Dateien | Nachrichtenschema und lokale Share-Staging-Flows vorhanden | keine Plattform darf App-Nutzdaten aktuell senden oder empfangen |
+
+**Sicherheitsgrenze:** Eine Bluetooth-Verbindung, gespeicherte lokale Freigabe, erzeugte Identität
+oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Auf iOS läuft der Live-
+Handshake; die authentifizierte Sitzung wird jedoch noch nicht für App-Frames verwendet. Android
+und Windows haben bereits den Rust-Core angebunden, aber noch keinen Live-Handshake in ihren
+Bluetooth-Readern/-Writern. Alle App-Daten bleiben daher fail-closed.
+
+
 1. Ziel und Abgrenzung
 Ziel v1: Eine Datei von Gerät A zu Gerät B senden wie bei AirDrop, über Bluetooth Low Energy, zwischen iOS, Android, Windows, macOS und Linux (alle Richtungen), Ende-zu-Ende verschlüsselt, ohne Cloud und ohne Konto.
 Nicht-Ziele v1: Empfang im iOS-Hintergrund, Wi-Fi-Beschleunigung (v2), Ordner und Mehrfachauswahl (v1.1), Gruppen, Internet-Relay.
@@ -11,11 +36,11 @@ Definition of Done v1:
 2. Architektur
 2.1 Entscheidung ADR-001: gemeinsamer Core plus native BLE-Shells
 Problem: Die BLE-Peripheral-Rolle (Advertising plus GATT-Server) bieten plattformübergreifende Bibliotheken kaum an. Jede Plattform braucht also ohnehin nativen BLE-Code.
-Empfehlung:
-• ecosys-core in Rust: Framing, Noise-Handshake, Pairing, Trust-Logik, Transfer-Zustandsmaschine. Einmal geschrieben, einmal getestet, mit festen Testvektoren.
-• Dünne Shells pro Plattform: BLE, UI, Dateizugriff, Secret-Store.
-• Anbindung über UniFFI (Swift, Kotlin) und uniffi-bindgen-cs (C#). Linux nutzt den Rust-Core direkt.
-Alternative: Core als C#-Bibliothek (.NET 8) mit Noise.NET, dazu MAUI und Avalonia für Linux. Weniger Sprachen, aber die Peripheral-Teile bleiben nativ. Diese Entscheidung muss vor M0 fallen. Der Rest des Plans gilt für beide Varianten.
+Umgesetzte Entscheidung:
+• Gemeinsamer core/-Rust-Crate: Noise XX, Pairing/Trust, SecureSession und Framing.
+• Native Shells behalten Bluetooth, UI und plattformspezifischen Secret-Store.
+• Android nutzt JNI; iOS und Windows nutzen schmale C-ABIs mit Swift- bzw. .NET-Ownership-Wrappern. Windows speichert Noise-Identität und Pins mit DPAPI CurrentUser.
+• Linux/macOS sind noch nicht implementiert. Die ursprüngliche UniFFI-/C#-Core-Alternative ist nicht der aktuelle Architekturstand.
 2.2 Schichtenmodell
 Schicht
 Aufgabe
@@ -104,9 +129,9 @@ GATT-Fragment: flags(1) | msgId(1) | fragIdx(2, BE) | payload
 • Muster: Noise_XX_25519_ChaChaPoly_BLAKE2s.
 • Prologue: "ecosys/1" plus Service-UUID-Bytes. Das bindet den Handshake an dieses Protokoll.
 • Nachricht 1 (Initiator): e.
-• Nachricht 2 (Responder): e, ee, s, es plus verschlüsselter HELLO-Payload.
-• Nachricht 3 (Initiator): s, se plus verschlüsselter HELLO-Payload.
-• HELLO-Payload: Version (1), Capabilities (2, Bitfeld), Plattform (1), max_chunk (2), Gerätename (UTF-8, höchstens 32 Byte).
+• Nachricht 2 (Responder): e, ee, s, es; die aktuell implementierte Plattformintegration verwendet leere Handshake-Payloads.
+• Nachricht 3 (Initiator): s, se; auch hier werden derzeit keine App-Daten im Handshake transportiert.
+• Ein HELLO-Payload ist erst nach erfolgreicher Authentifizierung als verschlüsseltes App-Frame zulässig; die alte Planung eines HELLO-Payloads in der Noise-Aushandlung ist nicht der aktuelle Stand.
 • Nach dem Handshake: zwei CipherStates, jede Nachricht ist AEAD-verschlüsselt, Nonce ist ein 64-Bit-Zähler. Rekey nach 2^32 Nachrichten oder bei Sitzungsende (de facto nie erreicht).
 • Versionsabgleich: Bei unbekannter Hauptversion ABORT(VERSION_UNSUPPORTED).
 4.6 Pairing und Trust-Store
@@ -182,10 +207,10 @@ ja
 ja
 Wie iOS, dazu Sandbox-Entitlement com.apple.security.device.bluetooth.
 Windows
-ja (BluetoothLEAdvertisementWatcher)
-ja, wenn BluetoothAdapter.IsPeripheralRoleSupported (GattServiceProvider plus Advertisement-Publisher)
-nein (nach meinem Stand kein öffentliches API, in M2 prüfen)
-Immer GATT-Fallback. MTU über GattSession.MaxPduSize. Bluetooth-Capability im Package-Manifest. Ältere Adapter ohne Peripheral-Rolle: Hinweis anzeigen, Senden bleibt möglich.
+ja (BluetoothLEAdvertisementWatcher) und RFCOMM
+ja, mit GattServiceProvider plus Advertisement-Publisher
+kein L2CAP-CoC-Pfad vorgesehen
+Transport/Discovery implementiert. Rust Noise C ABI, .NET-Wrapper und DPAPI-Store sind vorhanden; Live-Handshake und verschlüsselte Frame-Integration fehlen noch.
 Linux
 ja
 ja (BlueZ: LEAdvertisingManager1, GattManager1)

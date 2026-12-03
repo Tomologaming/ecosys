@@ -1,38 +1,55 @@
-# M2 security migration: fail-closed native and browser transports
+# M2 security migration: fail-closed transports and platform bindings
 
-**Status:** The fail-closed migration, Android JNI/Keystore integration and Rust M2 Secure Session Engine are merged and CI-validated. The iOS Swift/Keychain binding is being added in the current development PR; live BLE handshake integration remains outstanding.
+**Status snapshot:** The Rust M2 Secure Session Engine, Android JNI/Keystore binding, iOS
+Swift/Keychain binding and live iOS CoreBluetooth Noise XX/SAS handshake are merged. The Windows
+Rust C ABI/.NET binding and DPAPI identity/trust store are implemented in the current Windows
+integration branch. Android and Windows live transport handshakes, and authenticated application
+frame integration on every platform, remain outstanding.
+
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
 ## Result
 
-The native clients and browser bridge now distinguish a Bluetooth transport from an authenticated Ecosys session.
-A successful RFCOMM socket, GATT subscription, or BLE connection is not a trusted peer and does
-not permit application messages. GATT server writes are explicitly rejected with an
-insufficient-authentication error until the secure session exists.
+Native clients and the browser bridge distinguish Bluetooth transport from an authenticated
+Ecosys session. A successful RFCOMM socket, GATT subscription or BLE connection is not a trusted
+peer and does not permit application messages. There is no plaintext fallback.
 
-| Platform | Discovery / connection | Legacy app send | Legacy app receive | User-content UI |
+| Platform | Discovery / connection | Noise binding and key storage | Live Noise handshake | App data |
 |---|---|---|---|---|
-| Android | Available via RFCOMM | Always rejected | Bytes discarded before JSON parsing | Hello and clipboard disabled |
-| Windows | Available via RFCOMM and BLE | Failed task; no plaintext writer | Bytes discarded before message parsing | Hello and clipboard disabled |
-| iOS | Available via BLE central/peripheral | Hello sender disabled | Bytes discarded before ECS1/JSON parsing | Rust Swift facade and Keychain identity/pins; Share Extension sending disabled |
-| Web | Available via Web Bluetooth GATT | HELLO/file sends blocked | Bytes discarded before ECS1/JSON parsing | Local queue/preview only; send disabled |
+| Android | RFCOMM | JNI + Android Keystore | Not yet driven by RFCOMM | Blocked |
+| Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Not yet driven by transport | Blocked |
+| iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented; physical validation pending | Blocked |
+| Web | Web Bluetooth GATT | None | Not implemented | Blocked |
+
+The Windows P-256 DeviceIdentity remains legacy display identity material. It is not the Noise
+static key, does not authenticate peers and must not be used by the new session coordinator.
 
 ## Security state model
 
-The Android and Windows shells define the following states:
+The intended state progression is:
 
-`disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated`
+disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
-Only `authenticated` enables application data. Current iOS code now has a Rust C ABI, Swift
-ownership wrappers and Keychain identity/trust storage, but it can still reach only
-`disconnected` and `transport_connected` because its live BLE handshake driver is not connected.
-Windows also still needs its Rust binding and protected identity/trust storage. On disconnect,
-the state resets to `disconnected`.
+Only the authenticated state may send/receive app data, and then only through the Rust
+SecureSession encrypted-frame API. Android and Windows currently remain at the transport state
+because their Rust bindings are not connected to the live Bluetooth readers/writers. iOS can
+complete Noise XX, SAS and encrypted mutual pairing confirmation through its live CoreBluetooth
+callbacks, but the authenticated session is not yet used by the BLE app-data read/write path.
 
-The state gate is a guardrail, not a cryptographic primitive. The Rust core now also exposes an authorized encrypted session and bounded frame decoder, but no live platform transport invokes them yet. The gate has separate authorization paths:
-an existing peer must match its pinned Noise static key, while a new peer must complete the local
-SAS approval. Both paths move to `authorization_granted`; only then may the Rust core finish the
-authenticated session and transition to `authenticated`.
+The state gate is a guardrail, not a cryptographic primitive. Local connection history and legacy
+approval flags do not replace a Noise static-key pin. For a known peer, the remote Noise key must
+match the stored pin. For a new peer, both sides must explicitly approve the same SAS and complete
+encrypted mutual CONFIRM_PAIR.
+
+## Platform binding boundaries
+
+- Android: JNI owns the Rust handles; Android Keystore wraps the long-term X25519 private key and
+  authenticates the trust-pin record.
+- iOS: Swift owns the C-ABI handles; Keychain stores the static keypair and device-only remote
+  pins. The implementation does not claim Secure Enclave non-exportability.
+- Windows: the Windows C ABI forwards to the same Rust FFI implementation; .NET owns each opaque
+  handle, and DPAPI CurrentUser protects the identity and trust-pin records. The Windows Bluetooth
+  transport does not call this binding yet.
 
 ## Removed insecure assumptions
 
@@ -43,22 +60,27 @@ authenticated session and transition to `authenticated`.
 - A plaintext HELLO is not permitted as a compatibility handshake.
 - No platform should automatically fall back to plaintext if the secure session fails.
 
-Existing peer history is retained to avoid deleting user data, but its old `trusted` bit is treated
-as **local UI approval only**. The UI labels this distinction explicitly.
+## Remaining integration and validation gates
 
-## Remaining M2 work: integrate the core into live transports
-
-1. Connect the iOS Rust facade to live CoreBluetooth peripheral/central byte streams and add handshake deadlines.
-2. Add the Windows C# binding and CNG/DPAPI-protected Noise identity and trust storage.
-3. Implement Noise XX over live RFCOMM/GATT BLE transport bytes; do not reuse the old JSON envelope.
-4. Exchange HELLO only inside encrypted Noise handshake payloads.
-5. Wire the Rust encrypted-frame API and incremental decoder into bounded live transport read/write loops on every platform.
-6. Make UI states reflect handshake, SAS comparison, accepted/rejected pairing and authenticated status.
-7. Add cross-platform test vectors and negative tests; test physical devices and reconnects.
-8. Only then enable clipboard, file transfer, Web Bluetooth sending and Share Extension sending.
+1. Connect Android JNI Noise XX operations to the RFCOMM reader/writer and add deadlines,
+   cancellation, SAS UI, pin persistence and disconnect cleanup.
+2. Connect the Windows .NET binding and DPAPI store to the live RFCOMM and BLE GATT byte paths.
+3. Add a bounded transport frame reader/writer on every platform and feed only complete frames to
+   the Rust encrypted-frame API.
+4. Parse application messages only after authenticated decryption succeeds.
+5. Add cross-platform test vectors, negative tests, reconnect tests and physical-device pairing
+   validation for iOS, Android and Windows.
+6. Enable text/clipboard/file sending and Web/Share Extension sending only after the authenticated
+   frame API is used by both endpoints and the full send/receive gate is covered by tests.
 
 ## Validation status
 
-PR #95 passed Android, Windows and iOS CI. PR #96's Rust M2 session/framing changes also passed
-CI and are merged. The iOS Rust/Swift/Keychain binding in the current branch is awaiting its own
-CI run and iPad hardware validation; it is not presented as build-verified or production-ready.
+PR #96's Rust session/framing core passed CI. PR #97's iOS Rust/Swift/Keychain integration passed
+the iOS, Android and Windows build workflows at that revision. PR #98's corrected iOS build passed
+pull-request CI; the main-branch iOS build was running in the last status snapshot. The Windows
+Rust FFI and DPAPI changes are awaiting their dedicated Windows CI run and must not be described as
+build-verified until that run succeeds.
+
+This is an implementation foundation, not a production security certification. Physical hardware
+tests, fuzzing, independent cryptographic review and the full cross-platform interoperability matrix
+remain mandatory before release.
