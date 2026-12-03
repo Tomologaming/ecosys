@@ -209,7 +209,7 @@ final class IOSNoiseIdentityStore {
 }
 
 final class IOSNoiseHandshake {
-    private var handle: UnsafeMutablePointer<EcosysIOSHandshake>?
+    private var handle: OpaquePointer?
 
     init(role: IOSNoiseRole, identityStore: IOSNoiseIdentityStore) throws {
         guard ecosys_ios_abi_version() == 1 else {
@@ -233,7 +233,7 @@ final class IOSNoiseHandshake {
     private static func createHandle(
         role: IOSNoiseRole,
         privateKey: [UInt8]
-    ) throws -> UnsafeMutablePointer<EcosysIOSHandshake> {
+    ) throws -> OpaquePointer {
         guard privateKey.count == 32 else {
             throw IOSNoiseError.invalidIdentity
         }
@@ -293,7 +293,7 @@ final class IOSNoiseHandshake {
 
     func finish() throws -> IOSNoisePendingSession {
         guard let current = handle else { throw IOSNoiseError.missingHandle }
-        var pending: UnsafeMutablePointer<EcosysIOSPending>?
+        var pending: OpaquePointer?
         let result = ecosys_ios_handshake_finish(current, &pending)
         handle = nil // finish consumes the native handle on both success and failure
         try checkCore(result)
@@ -313,11 +313,11 @@ final class IOSNoiseHandshake {
 }
 
 final class IOSNoisePendingSession {
-    private var handle: UnsafeMutablePointer<EcosysIOSPending>?
+    private var handle: OpaquePointer?
     let remoteStaticKey: Data
     let pairingCode: String
 
-    fileprivate init(handle: UnsafeMutablePointer<EcosysIOSPending>) throws {
+    fileprivate init(handle: OpaquePointer) throws {
         self.handle = handle
 
         do {
@@ -382,7 +382,7 @@ final class IOSNoisePendingSession {
             }
         }
 
-        var session: UnsafeMutablePointer<EcosysIOSSession>?
+        var session: OpaquePointer?
         let result = flattenedPins.withUnsafeBytes { bytes in
             ecosys_ios_pending_authorize(
                 current,
@@ -418,9 +418,9 @@ final class IOSNoisePendingSession {
 }
 
 final class IOSNoiseSecureSession {
-    private var handle: UnsafeMutablePointer<EcosysIOSSession>?
+    private var handle: OpaquePointer?
 
-    fileprivate init(handle: UnsafeMutablePointer<EcosysIOSSession>) {
+    fileprivate init(handle: OpaquePointer) {
         self.handle = handle
     }
 
