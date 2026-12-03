@@ -9,24 +9,28 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 /**
- * Classic Bluetooth (RFCOMM) transport. This layer currently handles discovery
- * and socket lifecycle only. Legacy JSON application messages are deliberately
- * discarded until the Rust Noise XX session is integrated end to end.
+ * Classic Bluetooth RFCOMM transport. A connected socket is not trusted until
+ * the shared Rust Noise XX handshake and encrypted mutual pairing confirmation
+ * complete. Application frames remain disabled in this milestone.
  */
-class BluetoothTransport(
+class BluetoothTransport internal constructor(
     private val adapter: BluetoothAdapter,
     private val onState: (String) -> Unit,
-    private val onConnected: (Boolean) -> Unit
+    private val onConnected: (Boolean) -> Unit,
+    private val noiseCore: NativeNoise?,
+    private val noiseIdentity: NoiseIdentityMaterial?,
+    private val identityStore: NoiseIdentityStore?,
+    private val requestPairingApproval: (String) -> Boolean
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
-        private const val MAX_LEGACY_LINE_BYTES = 64 * 1024
     }
 
     @Volatile private var running = false
     private val sessionGate = SecureSessionGate()
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var secureSession: NativeNoise.SecureSession? = null
 
     @Volatile var peerName: String? = null
         private set
@@ -49,7 +53,7 @@ class BluetoothTransport(
                     serverSocket = server
                     if (!isConnected) onState("Warte auf Ecosys-Verbindung …")
                     val accepted = server.accept()
-                    attach(accepted)
+                    attach(accepted, initiator = false)
                 } catch (t: Throwable) {
                     if (running) {
                         onState("Bluetooth-Server: ${t.message ?: t.javaClass.simpleName}")
@@ -71,7 +75,7 @@ class BluetoothTransport(
                 onState("Verbinde mit ${device.name ?: "Gerät"} …")
                 val client = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
                 client.connect()
-                attach(client)
+                attach(client, initiator = true)
             } catch (t: Throwable) {
                 sessionGate.onDisconnected()
                 onState("Verbindung fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
@@ -81,42 +85,64 @@ class BluetoothTransport(
     }
 
     @SuppressLint("MissingPermission")
-    private fun attach(connected: BluetoothSocket) {
+    private fun attach(connected: BluetoothSocket, initiator: Boolean) {
+        closeSession()
         runCatching { socket?.close() }
         socket = connected
         peerName = connected.remoteDevice.name ?: "Ecosys-Gerät"
         sessionGate.onTransportConnected()
         onConnected(true)
-        onState("Bluetooth verbunden mit $peerName. ${SecureSessionGate.BLOCKED_REASON}")
-        thread(name = "ecosys-bt-reader", isDaemon = true) { readLoop(connected) }
+        onState("Bluetooth verbunden mit $peerName · starte Noise XX …")
+        thread(name = "ecosys-noise-xx", isDaemon = true) {
+            try {
+                val core = checkNotNull(noiseCore) { "Rust Noise core is unavailable." }
+                val identity = checkNotNull(noiseIdentity) { "Protected Noise identity is unavailable." }
+                val store = checkNotNull(identityStore) { "Noise trust storage is unavailable." }
+                val established = NoiseRfcommHandshake.run(
+                    socket = connected,
+                    initiator = initiator,
+                    core = core,
+                    identity = identity,
+                    identityStore = store,
+                    gate = sessionGate,
+                    requestApproval = requestPairingApproval
+                )
+                if (socket !== connected || !connected.isConnected) {
+                    established.close()
+                    return@thread
+                }
+                secureSession = established
+                onState("Noise XX und verschlüsselte Gerätebestätigung erfolgreich · Nutzdaten bleiben bis zur Frame-Integration gesperrt")
+                readLoop(connected)
+            } catch (t: Throwable) {
+                if (socket === connected) {
+                    onState("Sicheres Pairing fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
+                    runCatching { connected.close() }
+                    socket = null
+                    peerName = null
+                    closeSession()
+                    sessionGate.onDisconnected()
+                    onConnected(false)
+                }
+            }
+        }
     }
 
     /**
-     * Consume and discard legacy newline-delimited payloads. We deliberately do
-     * not decode JSON or forward callbacks before the Rust Noise XX session is
-     * integrated. The line counter is bounded so an untrusted peer cannot make
-     * this reader accumulate an arbitrarily large string.
+     * Until the authenticated frame reader is implemented, consume and discard
+     * post-handshake bytes. No JSON or plaintext application message is parsed.
      */
     private fun readLoop(connected: BluetoothSocket) {
-        var lineBytes = 0
-        var warned = false
         val scratch = ByteArray(4096)
+        var warned = false
         try {
             val input = connected.inputStream
             while (running && connected.isConnected) {
                 val count = input.read(scratch)
                 if (count < 0) break
-                for (index in 0 until count) {
-                    val value = scratch[index].toInt() and 0xFF
-                    if (value == '\n'.code) {
-                        if (lineBytes > 0 && !warned) {
-                            warned = true
-                            onState(SecureSessionGate.BLOCKED_REASON)
-                        }
-                        lineBytes = 0
-                    } else if (value != '\r'.code && value != 0) {
-                        lineBytes = (lineBytes + 1).coerceAtMost(MAX_LEGACY_LINE_BYTES)
-                    }
+                if (count > 0 && !warned) {
+                    warned = true
+                    onState(SecureSessionGate.BLOCKED_REASON)
                 }
             }
         } catch (t: Throwable) {
@@ -125,23 +151,27 @@ class BluetoothTransport(
             if (socket === connected) {
                 socket = null
                 peerName = null
+                closeSession()
                 sessionGate.onDisconnected()
                 onConnected(false)
             }
         }
     }
 
-    /**
-     * Legacy JSON is never sent. This method intentionally has no plaintext
-     * fallback, even when a transport socket is connected.
-     */
+    /** No application frame writer exists yet; never send legacy JSON. */
     fun send(@Suppress("UNUSED_PARAMETER") message: EcosysMessage): Boolean {
         onState(SecureSessionGate.BLOCKED_REASON)
         return false
     }
 
+    private fun closeSession() {
+        runCatching { secureSession?.close() }
+        secureSession = null
+    }
+
     fun disconnect() {
         sessionGate.onDisconnected()
+        closeSession()
         runCatching { socket?.close() }
         socket = null
         peerName = null

@@ -20,11 +20,16 @@
 
 ## Live transport status
 
-The Rust/JNI calls are **not yet driven by the live RFCOMM reader/writer**. The current Android
-BluetoothTransport deliberately consumes and discards legacy bytes, does not parse JSON and does
-not send application messages. The Android app has not yet wired in the three-message handshake,
-timeout/disconnect orchestration or the SAS confirmation screen. There is no authenticated
-length-prefixed frame reader/writer on Android yet.
+The Rust/JNI calls are now driven by the live RFCOMM connection. The initiator/responder exchange
+uses the three Noise XX messages with empty handshake payloads and a bounded two-byte big-endian
+length envelope. First-time peers display the Rust-derived SAS and require explicit local approval;
+both peers then exchange encrypted mutual `CONFIRM_PAIR`. Reconnects require the remote static key
+to match a stored pin and complete encrypted mutual confirmation. Handshake timeout, rejection,
+malformed lengths and disconnects close the in-memory handshake/session state.
+
+The transport currently retains the authorized Rust session but still consumes and discards
+post-handshake bytes. It does not yet run the Rust encrypted-frame decoder or parse/send application
+messages.
 
 The app-data gate remains closed. Clipboard, text, image and file payloads are not sent.
 

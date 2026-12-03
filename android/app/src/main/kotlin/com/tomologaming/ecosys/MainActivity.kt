@@ -34,6 +34,8 @@ import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
@@ -139,7 +141,7 @@ class MainActivity : ComponentActivity() {
         noiseCoreDetail.text = when {
             nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
             noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
-            else -> "Noise XX bereit · statischer Schlüssel geschützt im Android Keystore · Handshake noch nicht mit dem Transport verbunden"
+            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar; Nutzdaten bleiben gesperrt"
         }
 
         updateClipboardUi()
@@ -584,6 +586,9 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         setStatus(state)
                         addLog(state)
+                        if (state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")) {
+                            connectionDetail.text = "Geräte authentifiziert. App-Nutzdaten bleiben bis zur Frame-Integration gesperrt."
+                        }
                     }
                 },
                 onConnected = { connected ->
@@ -592,19 +597,47 @@ class MainActivity : ComponentActivity() {
                         val now = transport?.peerName
                         connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
                         connectionDetail.text = if (connected)
-                            "Bluetooth verbunden. Keine Nutzdaten: authentifizierte Noise-XX-Session fehlt."
+                            "Bluetooth verbunden · Noise-XX-Handshake und SAS-Prüfung laufen."
                         else "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen."
-                        setStatus(if (connected) "Verbunden · sicherer Kanal noch nicht verfügbar" else "Bereit für Geräte in der Nähe")
-                        if (!connected) {
-                                                    }
+                        setStatus(if (connected) "Verbunden · prüfe sichere Identität …" else "Bereit für Geräte in der Nähe")
                         renderKnownPeers()
                         updateClipboardUi()
                     }
-                }
+                },
+                noiseCore = nativeNoise,
+                noiseIdentity = noiseIdentity,
+                identityStore = noiseIdentityStore,
+                requestPairingApproval = ::requestNoisePairingApproval
             ).also { it.startServer() }
         } else {
             setStatus("Bereit für Geräte in der Nähe")
         }
+    }
+
+    /**
+     * The SAS is derived by the Rust Noise XX core. Both devices must display
+     * the same value and receive explicit local approval for a first pairing.
+     */
+    private fun requestNoisePairingApproval(sas: String): Boolean {
+        val completed = CountDownLatch(1)
+        var approved = false
+        runOnUiThread {
+            if (isFinishing || isDestroyed) {
+                completed.countDown()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Sicheres Gerät koppeln?")
+                    .setMessage("Vergleiche diesen Sicherheitscode mit dem anderen Gerät. Nur fortfahren, wenn beide Codes identisch sind.\n\n$sas")
+                    .setPositiveButton("Code stimmt überein") { _, _ ->
+                        approved = true
+                        completed.countDown()
+                    }
+                    .setNegativeButton("Ablehnen") { _, _ -> completed.countDown() }
+                    .setOnCancelListener { completed.countDown() }
+                    .show()
+            }
+        }
+        return completed.await(120, TimeUnit.SECONDS) && approved
     }
 
     @SuppressLint("MissingPermission")

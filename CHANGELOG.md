@@ -8,6 +8,10 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Connected Android RFCOMM to the shared Rust Noise XX initiator/responder handshake using bounded two-byte big-endian message framing. First-time peers require matching SAS confirmation and encrypted mutual `CONFIRM_PAIR`; reconnects verify pinned Noise static keys. The authorized Rust session is retained, but application frames and all payload sending remain disabled.
+
+
+### Added
 - Added a Windows C ABI over the same Rust Noise state machine, a typed .NET owner wrapper for handshake/pairing/secure-frame handles, and DPAPI CurrentUser persistence for the Windows Noise identity and remote static-key pins.
 - Connected the iOS CoreBluetooth central and peripheral callbacks to the shared Rust Noise XX state machine. The BLE path now exchanges the three handshake messages, displays the SAS for first-time peers, requires local confirmation and an encrypted mutual `CONFIRM_PAIR`, and authorizes reconnects only against pinned Noise static keys.
 - Added a first-pairing SAS confirmation/rejection surface and bounded handshake/pairing timeouts. BLE writes/notifications are limited to the negotiated ATT payload size and fail closed rather than fragmenting oversized Noise messages.
