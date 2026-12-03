@@ -73,6 +73,9 @@ unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a [u8], i32> {
 }
 
 fn into_buffer(bytes: Vec<u8>) -> EcosysIOSBuffer {
+    if bytes.is_empty() {
+        return EcosysIOSBuffer::default();
+    }
     let boxed = bytes.into_boxed_slice();
     let len = boxed.len();
     let data = Box::into_raw(boxed) as *mut u8;
