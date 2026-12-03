@@ -466,7 +466,6 @@ final class IOSNoiseSecureSession {
     }
 }
 
-@MainActor
 final class IOSNoiseCoreStatus: ObservableObject {
     @Published private(set) var title = "Noise-Identität wird vorbereitet"
     @Published private(set) var detail = "Schlüssel werden geschützt im Apple Keychain abgelegt."
