@@ -243,8 +243,13 @@ final class IOSNoiseHandshake {
                 &output
             )
         }
-        try checkCore(result)
-        return try takeBuffer(&output)
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            close()
+            throw error
+        }
     }
 
     func read(_ message: Data) throws -> Data {
@@ -258,8 +263,13 @@ final class IOSNoiseHandshake {
                 &output
             )
         }
-        try checkCore(result)
-        return try takeBuffer(&output)
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            close()
+            throw error
+        }
     }
 
     func finish() throws -> IOSNoisePendingSession {
@@ -272,10 +282,14 @@ final class IOSNoiseHandshake {
         return try IOSNoisePendingSession(handle: pending)
     }
 
+    private func close() {
+        guard let handle else { return }
+        ecosys_ios_handshake_free(handle)
+        self.handle = nil
+    }
+
     deinit {
-        if let handle {
-            ecosys_ios_handshake_free(handle)
-        }
+        close()
     }
 }
 
@@ -287,16 +301,24 @@ final class IOSNoisePendingSession {
     fileprivate init(handle: UnsafeMutablePointer<EcosysIOSPending>) throws {
         self.handle = handle
 
-        var remoteKey = [UInt8](repeating: 0, count: 32)
-        let keyResult = remoteKey.withUnsafeMutableBufferPointer {
-            ecosys_ios_pending_remote_static(handle, $0.baseAddress)
-        }
-        try checkCore(keyResult)
-        remoteStaticKey = Data(remoteKey)
+        do {
+            var remoteKey = [UInt8](repeating: 0, count: 32)
+            let keyResult = remoteKey.withUnsafeMutableBufferPointer {
+                ecosys_ios_pending_remote_static(handle, $0.baseAddress)
+            }
+            try checkCore(keyResult)
+            let resolvedRemoteKey = Data(remoteKey)
 
-        var code: UInt32 = 0
-        try checkCore(ecosys_ios_pending_pairing_code(handle, &code))
-        pairingCode = String(format: "%04u %04u", code / 10_000, code % 10_000)
+            var code: UInt32 = 0
+            try checkCore(ecosys_ios_pending_pairing_code(handle, &code))
+
+            remoteStaticKey = resolvedRemoteKey
+            pairingCode = String(format: "%04u %04u", code / 10_000, code % 10_000)
+        } catch {
+            ecosys_ios_pending_free(handle)
+            self.handle = nil
+            throw error
+        }
     }
 
     func sendConfirmation(localUserConfirmed: Bool) throws -> Data {
@@ -320,7 +342,12 @@ final class IOSNoisePendingSession {
                 bytes.count
             )
         }
-        try checkCore(result)
+        do {
+            try checkCore(result)
+        } catch {
+            close()
+            throw error
+        }
     }
 
     func authorize(using identityStore: IOSNoiseIdentityStore) throws -> IOSNoiseSecureSession {
@@ -360,10 +387,14 @@ final class IOSNoisePendingSession {
         return IOSNoiseSecureSession(handle: session)
     }
 
+    private func close() {
+        guard let handle else { return }
+        ecosys_ios_pending_free(handle)
+        self.handle = nil
+    }
+
     deinit {
-        if let handle {
-            ecosys_ios_pending_free(handle)
-        }
+        close()
     }
 }
 
