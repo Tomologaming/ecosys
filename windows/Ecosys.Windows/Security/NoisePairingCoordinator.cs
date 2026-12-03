@@ -309,6 +309,13 @@ internal sealed class NoisePairingCoordinator : IDisposable
         initiatorRole = false;
     }
 
+    public async Task AbortAsync()
+    {
+        await serial.WaitAsync().ConfigureAwait(false);
+        try { Reset(); }
+        finally { serial.Release(); }
+    }
+
     private void ThrowIfDisposed()
     {
         if (disposed) throw new ObjectDisposedException(nameof(NoisePairingCoordinator));
