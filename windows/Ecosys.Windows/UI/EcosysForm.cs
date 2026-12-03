@@ -395,8 +395,9 @@ internal sealed class EcosysForm : Form
             nativeNoise = new NativeNoise();
             noiseIdentityStore = new NoiseIdentityStore();
             noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
+            transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
             noiseSecurityDetail.Text =
-                "Noise-Identität geschützt mit Windows DPAPI (CurrentUser). Live-Bluetooth-Handshake und App-Frames bleiben noch gesperrt.";
+                "Noise-Identität mit Windows DPAPI geschützt. Live-RFCOMM- und BLE-Pairing mit SAS-Bestätigung verfügbar; App-Frames bleiben gesperrt.";
         }
         catch (Exception ex)
         {
@@ -404,6 +405,91 @@ internal sealed class EcosysForm : Form
                 "Rust Noise oder DPAPI-Identität nicht verfügbar. Sichere Sitzung bleibt gesperrt.";
             AddLog($"Noise-Identität nicht verfügbar: {ex.Message}");
         }
+    }
+
+    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void ShowPrompt()
+        {
+            if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetResult(false);
+                return;
+            }
+
+            using var dialog = new Form
+            {
+                Text = "Sicheres Gerät koppeln",
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                ClientSize = new Size(440, 250),
+                BackColor = Theme.Page,
+                Font = Theme.Body
+            };
+
+            var explanation = new Label
+            {
+                Text = "Vergleiche den folgenden Sicherheitscode mit dem anderen Gerät. Nur fortfahren, wenn beide Geräte exakt denselben Code anzeigen.",
+                Location = new Point(22, 20),
+                Size = new Size(396, 58),
+                ForeColor = Theme.Ink,
+                BackColor = Theme.Page
+            };
+            var code = new Label
+            {
+                Text = pairingCode,
+                Location = new Point(22, 92),
+                Size = new Size(396, 48),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Consolas", 24, FontStyle.Bold),
+                ForeColor = Theme.Blue,
+                BackColor = Theme.Page
+            };
+            var reject = new Button
+            {
+                Text = "Ablehnen",
+                DialogResult = DialogResult.No,
+                Location = new Point(214, 174),
+                Size = new Size(96, 38)
+            };
+            var approve = new Button
+            {
+                Text = "Code stimmt überein",
+                DialogResult = DialogResult.Yes,
+                Location = new Point(316, 174),
+                Size = new Size(108, 38)
+            };
+            dialog.Controls.AddRange([explanation, code, reject, approve]);
+            dialog.CancelButton = reject;
+            dialog.AcceptButton = reject;
+
+            _ = dialog.Handle; // Ensure cancellation can close the modal prompt immediately.
+            using var registration = cancellationToken.Register(() =>
+            {
+                if (!dialog.IsDisposed && dialog.IsHandleCreated)
+                {
+                    try { dialog.BeginInvoke((Action)dialog.Close); }
+                    catch (InvalidOperationException) { }
+                }
+            });
+
+            var result = dialog.ShowDialog(this);
+            completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
+        }
+
+        if (IsDisposed || Disposing)
+            completion.TrySetResult(false);
+        else if (InvokeRequired)
+            BeginInvoke((Action)ShowPrompt);
+        else
+            ShowPrompt();
+
+        return completion.Task;
     }
 
     private Control BuildNearbyHeader()
@@ -762,9 +848,11 @@ internal sealed class EcosysForm : Form
         clipboardToggle.Text = "Sicheres Teilen (in Vorbereitung)";
         clipboardToggle.Enabled = false;
         clipboardSendButton.Enabled = false;
-        clipboardDetail.Text = connected
-            ? SecureSessionGate.BlockedReason
-            : "Verbinde zuerst ein Gerät.";
+        clipboardDetail.Text = !connected
+            ? "Verbinde zuerst ein Gerät."
+            : transport.SecurityState == SecureSessionGate.SessionState.Authenticated
+                ? SecureSessionGate.FramesNotReadyReason
+                : SecureSessionGate.BlockedReason;
     }
 
     private Task ShareClipboardAsync(bool force = false)

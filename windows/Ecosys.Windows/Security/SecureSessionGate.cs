@@ -19,14 +19,23 @@ public sealed class SecureSessionGate
 
     public const string BlockedReason =
         "Sicherer Kanal nicht verfügbar: Noise-XX-Authentifizierung fehlt. Nutzdaten bleiben blockiert.";
+    public const string FramesNotReadyReason =
+        "Gerät authentifiziert; verschlüsselte App-Frame-Ein-/Ausgabe ist noch nicht integriert. Nutzdaten bleiben blockiert.";
 
+    private bool applicationFramesReady;
     public SessionState State { get; private set; } = SessionState.Disconnected;
 
-    public bool CanExchangeApplicationData => State == SessionState.Authenticated;
+    // Noise authentication alone never opens the app-data path. The live encrypted
+    // frame reader and writer must explicitly mark themselves ready in a later milestone.
+    public bool CanExchangeApplicationData => State == SessionState.Authenticated && applicationFramesReady;
 
     public void OnTransportConnected() => State = SessionState.TransportConnected;
 
-    public void OnDisconnected() => State = SessionState.Disconnected;
+    public void OnDisconnected()
+    {
+        applicationFramesReady = false;
+        State = SessionState.Disconnected;
+    }
 
     internal void OnNoiseHandshakeStarted()
     {
@@ -64,5 +73,14 @@ public sealed class SecureSessionGate
             throw new InvalidOperationException(
                 "A verified pinned key or explicit pairing approval is required.");
         State = SessionState.Authenticated;
+        applicationFramesReady = false;
+    }
+
+    /// <summary>Call only after both authenticated encrypted-frame directions are connected.</summary>
+    internal void OnApplicationFramesReady()
+    {
+        if (State != SessionState.Authenticated)
+            throw new InvalidOperationException("Noise authentication is not complete.");
+        applicationFramesReady = true;
     }
 }

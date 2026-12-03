@@ -10,7 +10,7 @@ Android Keystore-protected identity/pins and a live RFCOMM Noise XX/SAS pairing 
 application frames are not yet connected to Android's receive/send loops. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
 pairing flow. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
-identity/pins; its live RFCOMM/GATT handshake is not yet connected. The iOS authenticated session
+identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval. Authenticated application frames are not yet connected. The iOS authenticated session
 is retained after pairing, but authenticated application frames are not connected to its receive/
 send loops. No plaintext Hello, clipboard, text, image or file payload is enabled. Physical-device
 pairing, cross-platform interoperability, fuzzing and independent cryptographic review remain
@@ -19,11 +19,11 @@ Share Extension and Web Bluetooth bridge remain local-only.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper and DPAPI identity/trust store; live Bluetooth handshake and frame integration still disabled |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing; app-frame integration still disabled |
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and encrypted mutual pairing; app-data path remains fail-closed |
 | iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
-| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; iOS and Android pairing integrated, Windows handshake and all app-frame paths pending |
+| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; iOS, Android and Windows Noise pairing integrated; authenticated app-frame paths pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
 
 ## Projekt-Checkliste
@@ -34,7 +34,7 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] iOS-BLE-Handshake mit SAS-Bestätigung ([PR #98](https://github.com/Tomologaming/ecosys/pull/98))
 - [x] Windows-Rust/.NET-Anbindung und DPAPI-Identität ([PR #99](https://github.com/Tomologaming/ecosys/pull/99))
 - [x] Android-RFCOMM-Handshake, SAS-Freigabe und verschlüsselte gegenseitige Bestätigung ([PR #100](https://github.com/Tomologaming/ecosys/pull/100))
-- [ ] Windows-Noise-Handshake über RFCOMM und BLE GATT
+- [x] Windows-Noise-Handshake über RFCOMM und BLE GATT mit SAS-Bestätigung ([PR #101](https://github.com/Tomologaming/ecosys/pull/101))
 - [ ] Authentifizierte Frame-Ein-/Ausgabe auf allen nativen Plattformen
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [ ] Sichere Text-, Zwischenablage- und Dateiübertragung

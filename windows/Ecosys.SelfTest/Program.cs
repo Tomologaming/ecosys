@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
+using Ecosys.Windows.Transport;
 
 // Behavioural checks for the pieces of the Windows client that do not need a
 // Bluetooth peer: clipboard rules, envelope shape and payload parsing.
@@ -23,6 +24,21 @@ Check("Bluetooth connection alone never authorizes application data",
 secureGate.OnDisconnected();
 Check("disconnect keeps the gate closed", !secureGate.CanExchangeApplicationData);
 
+secureGate.OnTransportConnected();
+secureGate.OnNoiseHandshakeStarted();
+secureGate.OnKnownPeerKeyMatched();
+secureGate.OnAuthenticatedAfterNoiseCore();
+CheckEqual("Noise mutual authentication reaches the authenticated state",
+    SecureSessionGate.SessionState.Authenticated, secureGate.State);
+Check("Noise authentication alone does not open the application-data gate",
+    !secureGate.CanExchangeApplicationData);
+secureGate.OnApplicationFramesReady();
+Check("the app-data gate opens only after encrypted frame directions are marked ready",
+    secureGate.CanExchangeApplicationData);
+secureGate.OnDisconnected();
+Check("disconnect closes the app-data gate after frame readiness",
+    !secureGate.CanExchangeApplicationData);
+
 
 void Check(string name, bool condition)
 {
@@ -41,6 +57,32 @@ void CheckEqual<T>(string name, T expected, T actual)
         Console.WriteLine($"      actual:   {actual}");
         failures++;
     }
+}
+
+// ------------------------------------------------------- RFCOMM framing
+var rfcommMessage = new byte[] { 0x11, 0x22, 0x33 };
+var rfcommFrame = RfcommNoiseFraming.Encode(rfcommMessage);
+CheckEqual("RFCOMM Noise envelope uses two-byte big-endian length",
+    "0003112233", Convert.ToHexString(rfcommFrame));
+CheckEqual("RFCOMM Noise envelope decodes the original message length",
+    3, RfcommNoiseFraming.DecodeLength(rfcommFrame.AsSpan(0, 2)));
+Check("RFCOMM Noise envelope rejects an empty message",
+    Throws<InvalidDataException>(() => RfcommNoiseFraming.Encode(Array.Empty<byte>())));
+Check("RFCOMM Noise envelope rejects a zero-length prefix",
+    Throws<InvalidDataException>(() => RfcommNoiseFraming.DecodeLength(new byte[] { 0, 0 })));
+var maximumRfcommMessage = new byte[ RfcommNoiseFraming.MaximumMessageLength ];
+var maximumRfcommFrame = RfcommNoiseFraming.Encode(maximumRfcommMessage);
+CheckEqual("RFCOMM Noise envelope accepts the maximum uint16 message length",
+    RfcommNoiseFraming.MaximumMessageLength,
+    RfcommNoiseFraming.DecodeLength(maximumRfcommFrame.AsSpan(0, 2)));
+CryptographicOperations.ZeroMemory(maximumRfcommMessage);
+CryptographicOperations.ZeroMemory(maximumRfcommFrame);
+CryptographicOperations.ZeroMemory(rfcommFrame);
+
+bool Throws<T>(Action action) where T : Exception
+{
+    try { action(); return false; }
+    catch (T) { return true; }
 }
 
 // ------------------------------------------------ Windows Rust Noise + DPAPI

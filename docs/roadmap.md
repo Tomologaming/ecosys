@@ -30,8 +30,8 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Managed .NET owners for handshake, pending pairing and secure-session handles
 - [x] DPAPI CurrentUser protection for Noise identity and pinned remote static keys
 - [x] Verify Windows CI build, Rust DLL packaging and native .NET/DPAPI self-test (PR #99; CI passed 2026-12-03)
-- [ ] Connect Noise XX to the live RFCOMM and BLE GATT read/write paths
-- [ ] Add Windows SAS confirmation/rejection UI and trust-management UI
+- [x] Connect Noise XX to the live RFCOMM initiator and BLE GATT central/peripheral paths (PR #101)
+- [x] Add Windows SAS confirmation/rejection UI and encrypted mutual pairing confirmation (PR #101)
 - [ ] Integrate authenticated framing and encrypted app messages
 
 ## iOS / iPadOS

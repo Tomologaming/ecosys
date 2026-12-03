@@ -8,6 +8,8 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Connected the Windows RFCOMM client and BLE GATT central/peripheral callbacks to the shared Rust Noise XX coordinator. Windows now exchanges bounded RFCOMM handshake messages, performs BLE GATT control-message pairing, displays a cancellable SAS approval dialog for new peers, verifies pinned keys on reconnect and completes encrypted mutual `CONFIRM_PAIR`. Authenticated app-frame routing remains disabled.
+
 - Connected Android RFCOMM to the shared Rust Noise XX initiator/responder handshake using bounded two-byte big-endian message framing. First-time peers require matching SAS confirmation and encrypted mutual `CONFIRM_PAIR`; reconnects verify pinned Noise static keys. The authorized Rust session is retained, but application frames and all payload sending remain disabled.
 
 
@@ -49,8 +51,8 @@ and the project currently uses an Unreleased section until the first version is 
 - Kept the platform send gates closed: the new Rust framing/session APIs are not yet wired into Android, Windows, iOS or Web Bluetooth transports.
 
 ### Security
-- A Bluetooth socket, GATT subscription, device name, address, service UUID, local device ID or historical approval never authorizes application data.
+- A Bluetooth socket, GATT subscription, device name, address, service UUID, local device ID or historical approval never authorizes application data. Noise authentication alone also leaves the app-data gate closed until both encrypted frame directions are explicitly ready.
 - A new peer requires explicit SAS approval; a known peer requires a matching pinned Noise static public key. Only after authorization and completed Noise session establishment may the app-data gate open.
-- No plaintext fallback is permitted. The shared Rust core provides encrypted session/frame APIs and bounded incremental frame decoding. Android JNI/Keystore, iOS Swift/Keychain and Windows C ABI/.NET/DPAPI bindings are present, but only iOS currently drives a live platform Noise handshake; no native platform transport yet carries authenticated application frames.
-- PRs #96, #97 and #98 are merged. The iOS live BLE Noise XX/SAS handshake has a successful pull-request CI build, but physical iPhone/iPad Keychain persistence and pairing tests remain required. Windows PR #99 passed Rust tests, native DLL/.NET compilation, the real Rust ABI plus DPAPI Noise pairing/frame self-test, and publish verification. Android CI also passed for the PR head, but Android's JNI methods still need live RFCOMM orchestration and SAS UI. The core remains an implementation slice, not a production security certification; independent cryptographic review, fuzzing and cross-platform interoperability validation remain outstanding.
+- No plaintext fallback is permitted. The shared Rust core provides encrypted session/frame APIs and bounded incremental frame decoding. Android JNI/Keystore, iOS Swift/Keychain and Windows C ABI/.NET/DPAPI bindings now drive live Noise pairing over Android RFCOMM, iOS BLE, Windows RFCOMM and Windows BLE GATT; no native platform transport yet carries authenticated application frames.
+- PRs #96, #97 and #98 are merged. The iOS live BLE Noise XX/SAS handshake has a successful pull-request CI build, but physical iPhone/iPad Keychain persistence and pairing tests remain required. Windows PR #99 passed Rust tests, native DLL/.NET compilation, the real Rust ABI plus DPAPI Noise pairing/frame self-test, and publish verification. Android CI also passed for the PR head, but PR #100 adds Android live RFCOMM orchestration and SAS UI. PR #101 adds Windows RFCOMM/BLE GATT orchestration and SAS UI; its Windows CI is pending. The core remains an implementation slice, not a production security certification; independent cryptographic review, fuzzing and cross-platform interoperability validation remain outstanding.
 - The iOS Share Extension may stage selected content locally, but it must not transmit until both endpoints use the authenticated encrypted session.

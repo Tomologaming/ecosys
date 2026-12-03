@@ -15,8 +15,7 @@
 - The identity file is written atomically. A companion presence marker detects deletion of the
   identity record while the marker remains; corrupt or missing protected records fail closed
   rather than silently rotating the key.
-- The Windows application initializes the Rust ABI and protected identity at startup and reports
-  whether that foundation is available. This does not start a Bluetooth handshake.
+- The Windows application initializes the Rust ABI and protected identity at startup, then configures a shared Noise pairing coordinator for the live Bluetooth transports.
 - PR #99 Windows CI passed on 3 December 2026: all 20 Rust core tests passed, the Windows
   ecosys_core.dll built and was copied beside the .NET app, the .NET application compiled, and
   the native ABI/DPAPI self-test passed. The workflow also published the client, verified the
@@ -41,13 +40,13 @@
    this operation returns.
 7. Use the Rust encrypted-frame API and bounded stream frame decoder before application parsing.
 
-## Explicitly not delivered yet
+## Live transport pairing in PR #101
 
-- BluetoothTransport does not call NativeNoise. The RFCOMM and BLE GATT byte readers still discard
-  inbound application bytes, and the send method continues to reject all application data.
-- There is no live Windows Noise handshake timeout/cancel/reconnect coordinator.
-- No Windows SAS comparison/approval/rejection dialog is wired to the Rust pending session.
-- The encrypted-frame functions are exposed to .NET but are not used by the live transport.
+- The RFCOMM client starts the Noise XX initiator and exchanges bounded two-byte big-endian length-prefixed messages with Android's RFCOMM service. The reader handles fragmented stream reads and rejects empty/invalid lengths.
+- The BLE GATT central starts as Noise initiator after RX notifications are enabled. The BLE GATT peripheral starts as responder when its single supported central subscribes. GATT writes and notifications carry one complete Noise message, matching the iOS CoreBluetooth control-message contract.
+- Both roles exchange the three Noise XX messages with empty payloads. First-time peers display the Rust-derived SAS in a cancellable approval dialog and require explicit local confirmation. Known peers require the saved Noise static-key pin. Both sides exchange encrypted mutual `CONFIRM_PAIR` before the DPAPI pin store is updated and the Rust session is retained.
+- Handshake and pairing attempts have a 90-second deadline. Rejection, malformed messages, I/O failure, cancellation and disconnect close native handles and reset the session gate.
+- The Windows application-data sender remains disabled. The live reader only accepts Noise handshake/control messages; no application frame decoder, encrypt/decrypt loop or message parser is connected yet. Even after the Rust Noise session reaches the authenticated state, `CanExchangeApplicationData` remains false until the future frame milestone explicitly calls `SecureSessionGate.OnApplicationFramesReady()` after both encrypted directions are wired.
 - Cross-platform physical-device handshake and application transfer tests are not complete.
 
 ## DPAPI and identity caveats
@@ -63,5 +62,4 @@ reinstalls.
 The Windows legacy DeviceIdentity P-256 key remains display/legacy material and is not used as
 the Noise identity.
 
-This is an integration foundation, not a production security certification. Windows build/CI,
-physical-device pairing, interop tests, fuzzing and independent cryptographic review are required.
+PR #101's Windows CI passed on 3 December 2026: 20 Rust core tests, Windows DLL build, .NET application build, native ABI/DPAPI pairing self-test, publish verification and ZIP artifact upload. This is an integration foundation, not a production security certification. Physical-device pairing, interop tests, fuzzing and independent cryptographic review are required.
