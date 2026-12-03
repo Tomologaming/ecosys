@@ -39,6 +39,11 @@ jobs:
             git add .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
             git -c core.editor=true merge --continue
           }
+          python3 .github/scripts/ensure-safe-release-noise.py
+          git add .github/workflows/release-safe.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "ci(safe): build and package shared Rust Noise core"
+          fi
           git push origin Safe
       - name: Summary
         run: echo "main was merged into Safe. Run Safe Windows Release manually to build the installer."
