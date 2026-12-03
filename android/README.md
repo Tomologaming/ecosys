@@ -36,5 +36,8 @@ gradle testDebugUnitTest
 cargo test --manifest-path core/Cargo.toml
 ~~~
 
+PR #100 Android CI passed on implementation commit `adc4dcd`: Rust tests, native builds for
+arm64-v8a/armeabi-v7a/x86_64, APK build, JVM tests and native-library packaging.
+
 See [the Android Noise integration notes](../docs/android-noise-jni.md) for key handling,
 trust ordering and the remaining integration gates.
