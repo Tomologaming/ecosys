@@ -320,24 +320,26 @@ final class IOSNoisePendingSession {
     fileprivate init(handle: OpaquePointer) throws {
         self.handle = handle
 
+        let resolvedRemoteKey: Data
+        let resolvedPairingCode: String
         do {
             var remoteKey = [UInt8](repeating: 0, count: 32)
             let keyResult = remoteKey.withUnsafeMutableBufferPointer {
                 ecosys_ios_pending_remote_static(handle, $0.baseAddress)
             }
             try checkCore(keyResult)
-            let resolvedRemoteKey = Data(remoteKey)
+            resolvedRemoteKey = Data(remoteKey)
 
             var code: UInt32 = 0
             try checkCore(ecosys_ios_pending_pairing_code(handle, &code))
-
-            remoteStaticKey = resolvedRemoteKey
-            pairingCode = String(format: "%04u %04u", code / 10_000, code % 10_000)
+            resolvedPairingCode = String(format: "%04u %04u", code / 10_000, code % 10_000)
         } catch {
             ecosys_ios_pending_free(handle)
-            self.handle = nil
             throw error
         }
+
+        remoteStaticKey = resolvedRemoteKey
+        pairingCode = resolvedPairingCode
     }
 
     func sendConfirmation(localUserConfirmed: Bool) throws -> Data {
