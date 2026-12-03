@@ -51,6 +51,7 @@
 - [x] Connection history and local UI approval (not cryptographic trust or Noise key pinning)
 - [x] iOS Rust C ABI and Swift facade for Noise XX, pairing and secure frames
 - [x] iOS Keychain-backed Noise identity and remote static-key pin storage
+- [ ] Verify Keychain persistence and trust-pin recovery on a signed physical iPad
 - [ ] Live iOS BLE Noise XX handshake, SAS UI and authenticated framing
 - [ ] macOS client
 - [ ] AltStore distribution where appropriate
