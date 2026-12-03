@@ -8,6 +8,9 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Connected Android RFCOMM to the Rust `encrypt_frame`/`decrypt_frame` API. Bounded outer stream envelopes carry encrypted Rust frames; inbound plaintext reaches the callback only after Noise authentication. A second gate requires both frame directions to be ready. Legacy message sends and clipboard/file UI remain disabled; iOS and Windows transport integration and application-message validation remain pending.
+
+### Added
 - Exposed the shared Rust `encrypt_frame`/`decrypt_frame` operations through Android JNI and typed Kotlin `SecureSession` methods. The live RFCOMM read/write loop is not yet connected; application data remains fail-closed.
 
 ### Added
