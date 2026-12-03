@@ -29,9 +29,11 @@
 - [x] Explicit peer confirmation (legacy local UI approval only; not cryptographic trust)
 - [x] Fail-closed legacy plaintext message migration on Android, Windows, iOS and Web Bluetooth
 - [x] Android Rust JNI bridge and Android Keystore-backed Noise identity/trust persistence
+- [x] Rust core encrypted SecureSession API with terminal failure closure
+- [x] Rust core encrypted frame helpers and bounded incremental stream decoder
 - [ ] Live Android RFCOMM Noise XX handshake, SAS UI and authenticated framing
 - [ ] Windows .NET binding and protected Noise identity/trust storage
-- [ ] Secure session
+- [ ] Secure session integrated into live platform transports
 
 ## Phase 5 — Useful features
 - [x] File transfer message schema (BLE/base64 chunks; live transfer paths disabled until Noise integration)
