@@ -848,9 +848,11 @@ internal sealed class EcosysForm : Form
         clipboardToggle.Text = "Sicheres Teilen (in Vorbereitung)";
         clipboardToggle.Enabled = false;
         clipboardSendButton.Enabled = false;
-        clipboardDetail.Text = connected
-            ? SecureSessionGate.BlockedReason
-            : "Verbinde zuerst ein Gerät.";
+        clipboardDetail.Text = !connected
+            ? "Verbinde zuerst ein Gerät."
+            : transport.SecurityState == SecureSessionGate.SessionState.Authenticated
+                ? SecureSessionGate.FramesNotReadyReason
+                : SecureSessionGate.BlockedReason;
     }
 
     private Task ShareClipboardAsync(bool force = false)
