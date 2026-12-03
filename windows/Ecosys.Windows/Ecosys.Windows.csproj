@@ -21,6 +21,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\..\core\target\x86_64-pc-windows-msvc\release\ecosys_core.dll')">
+    <Content Include="..\..\core\target\x86_64-pc-windows-msvc\release\ecosys_core.dll"
+             Link="ecosys_core.dll"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Assets\ecosys.png" LogicalName="Ecosys.Windows.Assets.ecosys.png" />
     <EmbeddedResource Include="Assets\ecosys.ico" LogicalName="Ecosys.Windows.Assets.ecosys.ico" />
   </ItemGroup>
