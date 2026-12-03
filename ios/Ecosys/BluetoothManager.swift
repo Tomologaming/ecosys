@@ -242,17 +242,24 @@ final class BluetoothManager: NSObject, ObservableObject {
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
 
+            let pairingTimeout = DispatchWorkItem { [weak self] in
+                self?.failNoiseHandshake("SAS-/Gegenbestätigung abgelaufen. Bitte erneut verbinden.")
+            }
+            handshakeTimeout = pairingTimeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: pairingTimeout)
+
             let trustedKeys = try noiseIdentityStore.trustedStaticKeys()
             if trustedKeys.contains(pending.remoteStaticKey) {
-                status = "Bekannter Noise-Schlüssel erkannt; Sitzung wird autorisiert…"
-                authorizeNoiseSessionIfReady(forceKnownPeer: true)
+                // A pinned peer proves its identity by sending the encrypted
+                // confirmation automatically. This also lets a peer that lost
+                // its pin during an interrupted first pairing recover safely.
+                let confirmation = try pending.sendConfirmation(localUserConfirmed: true)
+                localPairingConfirmed = true
+                try sendNoiseControl(confirmation)
+                status = "Bekannter Noise-Schlüssel erkannt; warte auf verschlüsselte Gegenbestätigung…"
+                authorizeNoiseSessionIfReady()
             } else {
                 pendingPairingCode = pending.pairingCode
-                let pairingTimeout = DispatchWorkItem { [weak self] in
-                    self?.failNoiseHandshake("SAS-Bestätigung abgelaufen. Bitte erneut verbinden.")
-                }
-                handshakeTimeout = pairingTimeout
-                DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: pairingTimeout)
                 status = "Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
             }
         } catch {
@@ -260,9 +267,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    private func authorizeNoiseSessionIfReady(forceKnownPeer: Bool = false) {
+    private func authorizeNoiseSessionIfReady() {
         guard let pending = pendingNoiseSession else { return }
-        guard forceKnownPeer || (localPairingConfirmed && remotePairingConfirmed) else { return }
+        guard localPairingConfirmed && remotePairingConfirmed else { return }
         do {
             let session = try pending.authorize(using: noiseIdentityStore)
             pendingNoiseSession = nil
