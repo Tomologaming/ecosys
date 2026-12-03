@@ -27,9 +27,9 @@ both peers then exchange encrypted mutual `CONFIRM_PAIR`. Reconnects require the
 to match a stored pin and complete encrypted mutual confirmation. Handshake timeout, rejection,
 malformed lengths and disconnects close the in-memory handshake/session state.
 
-The typed Kotlin secure-session owner now exposes the shared Rust `encrypt_frame` and `decrypt_frame` operations through dedicated JNI calls. The Rust frame envelope is validated centrally, and malformed or unauthenticated inbound frames terminally close the session. The live RFCOMM read/write loop is not yet connected to these methods.
+The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected; application-protocol validation and UI message routing are follow-up work.
 
-The app-data gate remains closed. Clipboard, text, image and file payloads are not sent.
+The Android RFCOMM encrypted-frame channel is now available for opaque protocol payloads. Clipboard, text UI, image and file payloads remain disabled until application-message validation and the corresponding iOS BLE / Windows RFCOMM and GATT paths are complete.
 
 ## Other platform status
 
