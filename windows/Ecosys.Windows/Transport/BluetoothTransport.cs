@@ -35,6 +35,7 @@ public sealed class BluetoothTransport : ITransport
     private bool legacyPayloadWarningReported;
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
+    public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
     public SecureSessionGate.SessionState SecurityState => sessionGate.State;
 
     public event EventHandler<string>? StatusChanged;
@@ -543,6 +544,14 @@ public sealed class BluetoothTransport : ITransport
         Task.FromException(new InvalidOperationException(SecureSessionGate.BlockedReason));
 
     /// <summary>Sends one opaque payload inside a Rust-authenticated Noise frame.</summary>
+    public Task SendSecureTextAsync(ReadOnlyMemory<byte> payload, string messageId, CancellationToken cancellationToken = default)
+    {
+        if (!sessionGate.CanExchangeApplicationData)
+            throw new InvalidOperationException(SecureSessionGate.BlockedReason);
+        var coordinator = noiseCoordinator ?? throw new InvalidOperationException("Noise coordinator is unavailable.");
+        return coordinator.SendApplicationPayloadAsync(payload, cancellationToken, messageId);
+    }
+
     public Task SendSecurePayloadAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
     {
         if (!sessionGate.CanExchangeApplicationData)
