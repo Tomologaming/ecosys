@@ -105,7 +105,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
     public async Task ReceiveAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default)
     {
         if (message.IsEmpty || message.Length > 65_535)
-            throw new InvalidDataException("Noise handshake message length is invalid.");
+            throw new InvalidDataException("Bluetooth message length is invalid.");
 
         await serial.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
