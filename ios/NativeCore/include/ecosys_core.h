@@ -77,6 +77,15 @@ int32_t ecosys_ios_session_decrypt_frame(
     size_t frame_len,
     EcosysIOSBuffer *output
 );
+int32_t ecosys_ios_encode_text_message(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *text, size_t text_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_delivery_receipt(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
+    EcosysIOSBuffer *output);
+int32_t ecosys_ios_session_track_outgoing_text(
+    EcosysIOSSession *handle, const uint8_t *message_id, size_t message_id_len);
 int32_t ecosys_ios_session_validate_message(
     EcosysIOSSession *handle,
     const uint8_t *message,
