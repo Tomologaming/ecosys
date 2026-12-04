@@ -15,8 +15,10 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Add bounded in-memory sender-side delivery-receipt tracking (Rust core)
 - [x] Add shared Rust encoders for bounded `text` and `receipt` envelopes
 - [x] Route validated hello/text/receipts into Android, Windows and iOS UIs
-- [x] Fuzz targets for the bounded message parser and incremental frame decoder, with scheduled CI smoke runs
-- [ ] Extended fuzz campaigns and independent cryptographic review
+- [x] Seeded fuzz corpus for valid/invalid envelopes, an 8 KiB frame and receipt-ledger capacity boundary
+- [x] Fuzz sender binding, replay protection and bounded delivery-receipt ledger in addition to the message parser and frame decoder
+- [x] Pull-request fuzz smoke tests plus weekly/manual 10-minute campaigns per target
+- [ ] Multi-hour/multi-day fuzz campaigns and independent cryptographic review
 
 ## Android
 
@@ -58,4 +60,4 @@ slice; it does not imply physical-device validation or production security certi
 
 ## Current hard gate
 
-The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates the first ecosys/1 message types; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI now receives validated hello/text/receipt events. User-initiated text sending and automatic delivery receipts are implemented over authenticated Noise frames on all three native platforms. BLE payloads are bounded to the negotiated ATT value; oversized messages are rejected before encryption rather than fragmented. Clipboard, images and files remain disabled pending explicit consent controls and their own end-to-end tests. Physical-device interoperability and real BLE MTU validation remain outstanding. Initial parser/frame fuzz targets and scheduled CI smoke runs are present; longer fuzz campaigns, retained regression corpora and independent cryptographic review remain outstanding.
+The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates the first ecosys/1 message types; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI now receives validated hello/text/receipt events. User-initiated text sending and automatic delivery receipts are implemented over authenticated Noise frames on all three native platforms. BLE payloads are bounded to the negotiated ATT value; oversized messages are rejected before encryption rather than fragmented. Clipboard, images and files remain disabled pending explicit consent controls and their own end-to-end tests. Physical-device interoperability and real BLE MTU validation remain outstanding. Seeded fuzz corpora cover valid/invalid envelopes, a large framed payload and the receipt-ledger eviction boundary. CI runs 45-second per-target smoke tests on relevant pull requests and pushes, plus weekly/manual 10-minute campaigns. Multi-hour/multi-day campaigns and independent cryptographic review remain outstanding.
