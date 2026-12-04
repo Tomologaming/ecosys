@@ -27,6 +27,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
     public event EventHandler<string>? StatusChanged;
     public event EventHandler<string>? Failed;
     public event EventHandler? Authenticated;
+    /// <summary>Plaintext is valid only for the duration of this synchronous callback.</summary>
+    public event Action<ReadOnlyMemory<byte>>? SecurePayloadReceived;
 
     public bool IsAuthenticated => session is not null;
 
@@ -112,7 +114,15 @@ internal sealed class NoisePairingCoordinator : IDisposable
             var operationToken = timeout?.Token ?? cancellationToken;
             if (session is not null)
             {
-                Report("Noise-Sitzung ist authentifiziert; App-Frames bleiben bis zur Frame-Integration gesperrt.");
+                var plaintext = session.DecryptFrame(message.Span);
+                try
+                {
+                    SecurePayloadReceived?.Invoke(plaintext);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
                 return;
             }
 
@@ -289,6 +299,31 @@ internal sealed class NoisePairingCoordinator : IDisposable
         timeout?.Cancel();
         Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Daten bleiben bis zur Frame-Integration gesperrt.");
         Authenticated?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Encrypts one application payload with the authorized Rust session and sends
+    /// the complete authenticated frame over the already-selected Bluetooth path.
+    /// </summary>
+    public async Task SendApplicationPayloadAsync(
+        ReadOnlyMemory<byte> payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (payload.IsEmpty)
+            throw new InvalidDataException("Application payload must not be empty.");
+
+        await serial.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            var active = session ?? throw new InvalidOperationException("Noise session is not authenticated.");
+            var frame = active.EncryptFrame(payload.Span);
+            await SendAndZeroAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            serial.Release();
+        }
     }
 
     private async Task SendAndZeroAsync(byte[] message, CancellationToken cancellationToken)
