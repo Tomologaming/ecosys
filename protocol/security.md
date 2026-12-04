@@ -118,24 +118,16 @@ closes the session. There is no transition from a failed handshake to plaintext 
   disconnects, and key changes.
 - Require a structured cryptographic review before production release.
 
-## Implementation status (3 December 2026)
+## Implementation status (4 December 2026)
 
-The shared Rust core implements Noise XX handshake state, SAS derivation, encrypted mutual
-CONFIRM_PAIR, a trust-store interface, an authorized SecureSession API, encrypted frame helpers
-and a bounded incremental stream decoder. Native bindings and key storage are present on Android,
-iOS and Windows:
+The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt encoders and a bounded delivery-receipt ledger.
 
-- Android: JNI + Keystore identity/trust store; live RFCOMM handshake and SAS UI not connected.
-- iOS/iPadOS: Swift C ABI + device-only Keychain; CoreBluetooth drives Noise XX/SAS/mutual
-  confirmation, but application frames are not connected to its live receive/send path.
-- Windows: Windows C ABI + .NET wrapper + DPAPI CurrentUser identity/trust store in the integration
-  branch; live RFCOMM/GATT handshake and SAS UI not connected.
-- Web Bluetooth: no Noise binding and no secure transfer path.
+- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks.
+- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the SwiftUI surface.
+- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI.
+- Web Bluetooth: no Noise binding and no secure application-data path.
 
-No native platform currently sends or accepts application data through the authenticated
-encrypted-frame API. The Share Extension and Web Bluetooth send paths also remain disabled.
-Physical device validation, cross-platform interoperability tests, fuzzing and independent
-cryptographic review remain outstanding.
+Only validated receive-side hello, text and delivery-receipt messages are displayed. User-initiated text sending, clipboard and file transfer remain disabled pending outbound message integration, explicit consent controls and end-to-end testing. Physical-device validation, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
 
 ## Compatibility
 
