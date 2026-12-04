@@ -112,7 +112,7 @@ fn required_string<'a>(payload: &'a Value, key: &str, max_bytes: usize) -> Resul
 fn required_text(payload: &Value) -> Result<(), CoreError> {
     let value = payload.get("text").and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
     if value.is_empty() || value.len() > MAX_TEXT_BYTES
-        || value.chars().any(|character| character.is_control() && character != '\\n' && character != '\\t')
+        || value.chars().any(|character| character.is_control() && character != '\n' && character != '\t')
     {
         return Err(CoreError::InvalidMessage);
     }
@@ -144,9 +144,7 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
                 return Err(CoreError::InvalidMessage);
             }
         }
-        MessageKind::Text => {
-            required_string(payload, "text", MAX_TEXT_BYTES)?;
-        }
+        MessageKind::Text => required_text(payload)?,
         MessageKind::Receipt => {
             let id = payload.get("receivedMessageId").and_then(Value::as_str)
                 .ok_or(CoreError::InvalidMessage)?;
