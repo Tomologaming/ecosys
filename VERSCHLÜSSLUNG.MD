@@ -9,7 +9,7 @@ Stand: 04. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll 
 > wurde inzwischen konkretisiert: gemeinsamer Rust-Sicherheitskern, native Plattform-Shells,
 > JNI auf Android sowie C-ABI/Swift und C-ABI/.NET auf Apple bzw. Windows.
 
-## Aktueller Implementierungsstand (03.12.2026)
+## Aktueller Implementierungsstand (04.12.2026)
 
 | Bereich | Tatsächlicher Stand | Noch offen |
 |---|---|---|
