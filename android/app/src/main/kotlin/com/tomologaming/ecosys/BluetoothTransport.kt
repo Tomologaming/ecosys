@@ -45,6 +45,9 @@ class BluetoothTransport internal constructor(
     val securityState: SecureSessionGate.State
         get() = sessionGate.state
 
+    val canSendSecurePayload: Boolean
+        get() = sessionGate.canExchangeApplicationData && secureSession != null && isConnected
+
     @SuppressLint("MissingPermission")
     fun startServer() {
         if (running) return
