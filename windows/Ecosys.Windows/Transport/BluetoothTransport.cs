@@ -547,6 +547,8 @@ public sealed class BluetoothTransport : ITransport
     /// <summary>Sends one opaque payload inside a Rust-authenticated Noise frame.</summary>
     public Task SendSecureTextAsync(ReadOnlyMemory<byte> payload, string messageId, CancellationToken cancellationToken = default)
     {
+        if (payload.Length + 18 > MaximumSecurePayloadBytes)
+            throw new InvalidDataException("Application payload exceeds the active Bluetooth frame limit.");
         if (!sessionGate.CanExchangeApplicationData)
             throw new InvalidOperationException(SecureSessionGate.BlockedReason);
         var coordinator = noiseCoordinator ?? throw new InvalidOperationException("Noise coordinator is unavailable.");
@@ -555,6 +557,8 @@ public sealed class BluetoothTransport : ITransport
 
     public Task SendSecurePayloadAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
     {
+        if (payload.Length + 18 > MaximumSecurePayloadBytes)
+            throw new InvalidDataException("Application payload exceeds the active Bluetooth frame limit.");
         if (!sessionGate.CanExchangeApplicationData)
             throw new InvalidOperationException(
                 sessionGate.State == SecureSessionGate.SessionState.Authenticated
