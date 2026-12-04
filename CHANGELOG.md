@@ -7,6 +7,9 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
+### Added
+- Added a bounded Rust delivery-receipt ledger for authenticated sessions. It tracks up to 4,096 outgoing message IDs, transitions known pending messages to delivered once, rejects malformed/duplicate IDs, ignores unknown/expired/duplicate receipts, and exposes explicit session-state clearing. This is protocol groundwork; platform messaging UI and transport integration remain disabled.
+
 ### Security
 - Added bounded per-session replay protection: authenticated messages reusing one of the most recent 4,096 message IDs are rejected before platform dispatch, even if carried in a fresh valid Noise frame. The replay window is cleared when the secure session closes.
 
