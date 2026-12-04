@@ -9,8 +9,7 @@ Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flo
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
 pairing flow with authenticated BLE frame I/O. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
 identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval and authenticated encrypted-frame I/O. All native platforms authenticate and validate received application frames through the shared Rust Noise session; validated hello, text and receipt events are routed to their native UIs. No plaintext fallback is enabled. Text messages use the shared Rust envelope encoder and authenticated Noise frame path; clipboard, images and file transfer remain disabled. Physical-device
-pairing, cross-platform interoperability, fuzzing and independent cryptographic review remain
-outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
+pairing and cross-platform interoperability remain outstanding. Initial bounded parser and frame-decoder fuzz targets now run in scheduled CI smoke tests; longer fuzz campaigns and independent cryptographic review remain outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
 Share Extension and Web Bluetooth bridge remain local-only.
 
 | Part | Path | State |
@@ -39,7 +38,8 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Sichere Textnachrichten mit automatischen Zustellbestätigungen über Noise-Frames
 - [ ] Zwischenablage mit expliziter Peer-Freigabe
 - [ ] Sichere Dateiübertragung
-- [ ] Fuzzing und unabhängige kryptografische Prüfung
+- [x] Fuzzing-Smoke-Tests für Nachrichtenparser und Frame-Decoder
+- [ ] Erweiterte Fuzzing-Kampagnen und unabhängige kryptografische Prüfung
 
 ### Design
 
@@ -101,6 +101,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
 - [docs/roadmap.md](docs/roadmap.md) — phase status
+- [docs/fuzzing.md](docs/fuzzing.md) — Rust core fuzz targets and CI smoke tests
 - [protocol/messages.md](protocol/messages.md) — envelope, messages, BLE framing
 
 Current release action:
