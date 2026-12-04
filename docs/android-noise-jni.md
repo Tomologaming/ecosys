@@ -29,7 +29,7 @@ malformed lengths and disconnects close the in-memory handshake/session state.
 
 The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected. The reader now validates the `ecosys/1` envelope in Rust, binds the sender to the authenticated remote Noise key, applies replay protection and routes validated hello/text/receipt events into the Android UI. Outbound user-content sending remains disabled.
 
-The Android RFCOMM encrypted-frame channel is now available for opaque protocol payloads. Clipboard, text UI, image and file payloads remain disabled until application-message validation and the corresponding iOS BLE / Windows RFCOMM and GATT paths are complete.
+The Android RFCOMM encrypted-frame channel is available for opaque protocol payloads. Receive-side text display is implemented after Rust validation and authenticated sender binding. Outbound text sending, clipboard, images and file payloads remain disabled until their dedicated consent and end-to-end gates are complete.
 
 ## Other platform status
 
