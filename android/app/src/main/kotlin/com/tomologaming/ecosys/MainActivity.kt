@@ -738,15 +738,17 @@ class MainActivity : ComponentActivity() {
         val core = nativeNoise ?: return
         val identity = noiseIdentity ?: return
         val messageId = UUID.randomUUID().toString().replace("-", "")
+        var envelope: ByteArray? = null
         try {
-            val envelope = core.encodeTextMessage(identity.publicKey, messageId, System.currentTimeMillis(), body)
+            envelope = core.encodeTextMessage(identity.publicKey, messageId, System.currentTimeMillis(), body)
             if (transport?.sendSecurePayload(envelope, messageId) == true) {
                 addLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung")
                 setStatus("Textnachricht verschlüsselt gesendet")
             }
-            envelope.fill(0)
         } catch (error: Throwable) {
             setStatus("Sicherer Versand fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName))
+        } finally {
+            envelope?.fill(0)
         }
     }
 
@@ -754,13 +756,15 @@ class MainActivity : ComponentActivity() {
         val core = nativeNoise ?: return
         val identity = noiseIdentity ?: return
         if (receivedId.isBlank() || transport?.canSendSecurePayload != true) return
+        var envelope: ByteArray? = null
         try {
             val receiptId = UUID.randomUUID().toString().replace("-", "")
-            val envelope = core.encodeDeliveryReceipt(identity.publicKey, receiptId, System.currentTimeMillis(), receivedId)
+            envelope = core.encodeDeliveryReceipt(identity.publicKey, receiptId, System.currentTimeMillis(), receivedId)
             if (transport?.sendSecurePayload(envelope) != true) addLog("Zustellbestätigung konnte nicht gesendet werden")
-            envelope.fill(0)
         } catch (error: Throwable) {
             addLog("Zustellbestätigung fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName))
+        } finally {
+            envelope?.fill(0)
         }
     }
 
