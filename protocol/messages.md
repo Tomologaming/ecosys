@@ -92,7 +92,7 @@ Rules:
 - A receiver MUST ignore a `clipboard.set` whose content it already placed on its own clipboard,
   and MUST NOT echo it back. This is what stops two devices from ping-ponging one value.
 - Clipboard content is user data and MUST be carried only in authenticated encrypted Noise frames.
-  The live platform app-data paths are not yet connected, so the feature remains disabled.
+  Authenticated encrypted-frame transport is available, but the clipboard message validator, consent controls and UI routing are not implemented; the feature remains disabled.
 
 ## File transfer
 
