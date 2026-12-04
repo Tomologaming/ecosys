@@ -3,7 +3,7 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform bindings, authenticated-peer sender binding and UI dispatch remain disabled pending integration. The shared Rust Noise XX core provides the handshake,
+Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform bindings, authenticated-peer sender binding and UI dispatch remain disabled pending integration. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
 Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and UI routing remain pending. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS

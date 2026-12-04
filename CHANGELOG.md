@@ -7,6 +7,9 @@ and the project currently uses an Unreleased section until the first version is 
 
 ## [Unreleased]
 
+### Security
+- Added bounded per-session replay protection: authenticated messages reusing one of the most recent 4,096 message IDs are rejected before platform dispatch, even if carried in a fresh valid Noise frame. The replay window is cleared when the secure session closes.
+
 ### Added
 - Exposed shared `ecosys/1` validation through Android JNI and the iOS/Windows C ABIs. Every live Android RFCOMM, iOS BLE and Windows RFCOMM/BLE receive path now validates decrypted envelopes and binds `sender` to the authenticated remote Noise static key using a stable BLAKE2b-256-derived device ID. Invalid or mismatched messages are rejected before reaching platform callbacks; user-facing routing remains disabled until its dedicated integration.
 - Added a shared Rust `ecosys/1` envelope validator for hello/hello.ack, ping/pong, bounded text messages and delivery receipts. It rejects malformed envelopes, unknown message kinds, invalid identifiers, invalid timestamps, non-object payloads and oversized fields. Validation runs only after Noise authentication; platform dispatch and authenticated-peer sender binding remain disabled until separately integrated.

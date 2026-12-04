@@ -25,7 +25,7 @@ Fields:
 - `timestamp`: required Unix epoch time in milliseconds
 - `payload`: required type-specific object
 
-Unknown fields MUST be ignored. Required fields MUST be validated before dispatch.
+Unknown fields MUST be ignored. Required fields MUST be validated before dispatch. Receivers MUST reject a repeated `messageId` within the same authenticated Noise session, even when it arrives in a new valid encrypted frame. Implementations retain a bounded rolling window of the most recent 4,096 IDs per session; the window is cleared when the session closes. This is per-session duplicate suppression, not a persistent cross-session history.
 Implementations MUST drop a message whose `payload` is missing or not an object instead of
 guessing the field layout from the envelope.
 

@@ -78,7 +78,7 @@ int32_t ecosys_ios_session_decrypt_frame(
     EcosysIOSBuffer *output
 );
 int32_t ecosys_ios_session_validate_message(
-    const EcosysIOSSession *handle,
+    EcosysIOSSession *handle,
     const uint8_t *message,
     size_t message_len
 );

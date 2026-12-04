@@ -7,11 +7,14 @@
 use snow::TransportState;
 use zeroize::Zeroizing;
 
+use crate::message::{MessageReplayGuard, ValidatedMessage};
+
 use crate::{frame, CoreError, MAX_MESSAGE_SIZE};
 
 pub struct SecureSession {
     transport: Option<TransportState>,
     remote_static_key: [u8; 32],
+    replay_guard: MessageReplayGuard,
 }
 
 impl SecureSession {
@@ -22,6 +25,7 @@ impl SecureSession {
         Self {
             transport: Some(transport),
             remote_static_key,
+            replay_guard: MessageReplayGuard::default(),
         }
     }
 
@@ -37,6 +41,18 @@ impl SecureSession {
     /// Drop both directional Noise transport cipher states immediately.
     pub fn close(&mut self) {
         self.transport = None;
+        self.replay_guard.clear();
+    }
+
+    /// Validate an authenticated envelope, bind sender to this Noise peer and
+    /// reject duplicate message IDs within the current session.
+    pub fn validate_message(&mut self, input: &[u8]) -> Result<ValidatedMessage, CoreError> {
+        if self.transport.is_none() {
+            return Err(CoreError::SessionClosed);
+        }
+        let message = ValidatedMessage::parse_for_peer(input, &self.remote_static_key)?;
+        self.replay_guard.accept(&message)?;
+        Ok(message)
     }
 
     /// Encrypt one application message using Noise's send cipher state.
