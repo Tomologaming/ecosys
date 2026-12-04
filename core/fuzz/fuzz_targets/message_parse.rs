@@ -13,13 +13,15 @@ fuzz_target!(|data: &[u8]| {
 
     // Keep a valid, peer-bound message in the mutation path so fuzzing reaches
     // successful sender-binding and replay-guard branches, not only errors.
-    // Hex encoding keeps arbitrary input UTF-8/JSON safe and within the text cap.
+    // The leading character also keeps the generated text valid for empty input.
     let sender = device_id_from_static_key(&remote_static_key);
-    let text: String = data
-        .iter()
-        .take(8192)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let mut text = String::from("0");
+    text.push_str(
+        &data.iter()
+            .take(8191)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>(),
+    );
     let valid = format!(
         "{{\"protocol\":\"ecosys/1\",\"type\":\"text\",\"messageId\":\"fuzz-generated\",\"sender\":\"{sender}\",\"timestamp\":0,\"payload\":{{\"text\":\"{text}\"}}}}"
     );
