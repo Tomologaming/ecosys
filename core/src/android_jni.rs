@@ -3,7 +3,7 @@
 //! The platform owns persistence and UI decisions. This module owns every
 //! Noise state transition and never exposes a plaintext fallback.
 use jni::{
-    objects::{JByteArray, JObject},
+    objects::{JByteArray, JObject, JString},
     sys::{jboolean, jbyteArray, jlong, jstring},
     JNIEnv,
 };
@@ -293,6 +293,47 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionVal
         with_session(handle, |session| {
             session.validate_message(&message).is_ok()
         }).map(|valid| if valid { 1 } else { 0 }).or(Some(0))
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeTextMessage(
+    mut env: JNIEnv, _this: JObject, local_key: JByteArray, message_id: JString,
+    timestamp_ms: jlong, text: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = bytes(&mut env, local_key).ok()?;
+        let key: [u8; 32] = key.try_into().ok()?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let body: String = env.get_string(&text).ok()?.into();
+        let encoded = crate::message::encode_text_message(&id, &key, timestamp_ms, &body).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeDeliveryReceipt(
+    mut env: JNIEnv, _this: JObject, local_key: JByteArray, message_id: JString,
+    timestamp_ms: jlong, received_message_id: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = bytes(&mut env, local_key).ok()?;
+        let key: [u8; 32] = key.try_into().ok()?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let received: String = env.get_string(&received_message_id).ok()?.into();
+        let encoded = crate::message::encode_delivery_receipt(&id, &key, timestamp_ms, &received).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionTrackOutgoingText(
+    mut env: JNIEnv, _this: JObject, handle: jlong, message_id: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id: String = env.get_string(&message_id).ok()?.into();
+        with_session(handle, |session| session.record_outgoing_text(&id).is_ok())
+            .map(|ok| if ok { 1 } else { 0 }).or(Some(0))
     })).ok().flatten().unwrap_or(0)
 }
 
