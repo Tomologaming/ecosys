@@ -412,8 +412,16 @@ public sealed class NativeNoise
         if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
         var id = Encoding.UTF8.GetBytes(messageId);
         var body = Encoding.UTF8.GetBytes(text);
-        var status = NativeMethods.EncodeTextMessage(localPublicKey, id, (nuint)id.Length, timestampMs, body, (nuint)body.Length, out var output);
-        return ConsumeBuffer(status, output, "text envelope encoding");
+        try
+        {
+            var status = NativeMethods.EncodeTextMessage(localPublicKey, id, (nuint)id.Length, timestampMs, body, (nuint)body.Length, out var output);
+            return ConsumeBuffer(status, output, "text envelope encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(body);
+        }
     }
 
     public static byte[] EncodeDeliveryReceipt(byte[] localPublicKey, string messageId, long timestampMs, string receivedId)
@@ -422,8 +430,16 @@ public sealed class NativeNoise
         if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
         var id = Encoding.UTF8.GetBytes(messageId);
         var received = Encoding.UTF8.GetBytes(receivedId);
-        var status = NativeMethods.EncodeDeliveryReceipt(localPublicKey, id, (nuint)id.Length, timestampMs, received, (nuint)received.Length, out var output);
-        return ConsumeBuffer(status, output, "receipt envelope encoding");
+        try
+        {
+            var status = NativeMethods.EncodeDeliveryReceipt(localPublicKey, id, (nuint)id.Length, timestampMs, received, (nuint)received.Length, out var output);
+            return ConsumeBuffer(status, output, "receipt envelope encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(received);
+        }
     }
 
     public sealed class NoiseSecureSession : IDisposable
