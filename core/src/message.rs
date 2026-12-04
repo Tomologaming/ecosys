@@ -4,6 +4,7 @@
 //! not establish peer identity: callers must bind `sender` to the authenticated
 //! peer's locally stored device identity before dispatching user data.
 
+use blake2::{digest::consts::U32, Blake2b, Digest};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -15,6 +16,22 @@ pub const MAX_IDENTIFIER_BYTES: usize = 128;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_DEVICE_NAME_BYTES: usize = 64;
 pub const MAX_CAPABILITIES: usize = 32;
+
+type Blake2b256 = Blake2b<U32>;
+
+/// Stable protocol sender ID derived only from the authenticated Noise static
+/// public key. It is intentionally separate from Bluetooth addresses and local
+/// display/history IDs.
+pub fn device_id_from_static_key(public_key: &[u8; 32]) -> String {
+    let digest = Blake2b256::digest(public_key);
+    let mut id = String::with_capacity(70);
+    id.push_str("noise-");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MessageKind {
@@ -90,6 +107,16 @@ impl ValidatedMessage {
             timestamp: envelope.timestamp,
             payload: envelope.payload,
         })
+    }
+
+    /// Parses an authenticated application payload and binds its sender field
+    /// to the remote static key proven by the active Noise session.
+    pub fn parse_for_peer(input: &[u8], remote_static_key: &[u8; 32]) -> Result<Self, CoreError> {
+        let message = Self::parse(input)?;
+        if message.sender != device_id_from_static_key(remote_static_key) {
+            return Err(CoreError::InvalidMessage);
+        }
+        Ok(message)
     }
 }
 
@@ -193,6 +220,19 @@ mod tests {
         assert!(ValidatedMessage::parse(huge.as_bytes()).is_err());
         let many = format!(r#"{{"protocol":"ecosys/1","type":"hello","messageId":"m","sender":"d","timestamp":1,"payload":{{"deviceName":"Phone","platform":"ios","capabilities":[{}]}}}}"#, (0..=MAX_CAPABILITIES).map(|_| r#""text""#).collect::<Vec<_>>().join(","));
         assert!(ValidatedMessage::parse(many.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn sender_is_bound_to_the_authenticated_noise_static_key() {
+        let key = [7u8; 32];
+        let sender = device_id_from_static_key(&key);
+        let valid = format!(
+            r#"{{"protocol":"ecosys/1","type":"ping","messageId":"m","sender":"{sender}","timestamp":1,"payload":{{}}}}"#
+        );
+        assert!(ValidatedMessage::parse_for_peer(valid.as_bytes(), &key).is_ok());
+        let forged = envelope("ping", "{}");
+        assert!(ValidatedMessage::parse_for_peer(&forged, &key).is_err());
+        assert_ne!(device_id_from_static_key(&key), device_id_from_static_key(&[8u8; 32]));
     }
 
     #[test]
