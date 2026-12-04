@@ -53,6 +53,4 @@ a frame boundary or a successful build is not authentication.
 - Clipboard/file transfer, consent controls and transfer resume.
 - Physical-device interoperability validation, fuzzing and independent cryptographic review.
 
-**No client send gate is opened by this change.** Application data remains disabled until both
-endpoints complete the same authenticated Noise session and their transport adapters enforce
-this API end to end.
+**This change does not enable user-initiated content sending.** The authenticated frame channel and receive-side validated UI routing are integrated; outbound text, clipboard and file workflows remain disabled until their consent controls and end-to-end tests are complete.
