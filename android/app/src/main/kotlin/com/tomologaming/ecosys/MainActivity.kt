@@ -683,27 +683,26 @@ class MainActivity : ComponentActivity() {
         }
         val kind = envelope.optString("type")
         val payload = envelope.optJSONObject("payload") ?: return
-        val sender = envelope.optString("sender", "Unbekanntes Gerät")
         val action: () -> Unit = when (kind) {
             "hello" -> {
                 val deviceName = payload.optString("deviceName", "Ecosys-Gerät")
                 val platform = payload.optString("platform", "unbekannte Plattform")
-                {
+                ({
                     connectionDetail.text = "$deviceName ($platform) · Noise-authentifizierter Peer"
                     setStatus("$deviceName ist sicher verbunden")
                     addLog("Sicheres Hello von $deviceName ($platform)")
-                }
+                })
             }
             "text" -> {
                 val message = payload.optString("text")
-                { addLog("Sichere Nachricht: $message") }
+                ({ addLog("Sichere Nachricht: $message") })
             }
             "receipt" -> {
                 val receivedId = payload.optString("receivedMessageId")
-                { addLog("Zustellung bestätigt: $receivedId") }
+                ({ addLog("Zustellung bestätigt: $receivedId") })
             }
-            "ping" -> { { addLog("Authentifizierter Ping empfangen") } }
-            "pong" -> { { addLog("Authentifizierter Pong empfangen") } }
+            "ping" -> ({ addLog("Authentifizierter Ping empfangen") })
+            "pong" -> ({ addLog("Authentifizierter Pong empfangen") })
             else -> return
         }
         runOnUiThread { action() }
