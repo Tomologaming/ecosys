@@ -212,6 +212,73 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
     Ok(())
 }
 
+/// Serialize a bounded ecosys/1 text envelope for an authenticated sender.
+///
+/// The sender ID is derived internally from the local Noise static public key,
+/// so callers cannot accidentally substitute a Bluetooth name or display ID.
+pub fn encode_text_message(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    text: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "text",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({ "text": text }),
+    )
+}
+
+/// Serialize a delivery receipt for one previously received text message.
+pub fn encode_delivery_receipt(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    received_message_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "receipt",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "receivedMessageId": received_message_id,
+            "status": "delivered"
+        }),
+    )
+}
+
+fn encode_envelope(
+    message_type: &str,
+    message_id: &str,
+    sender: &str,
+    timestamp: i64,
+    payload: Value,
+) -> Result<Vec<u8>, CoreError> {
+    if !valid_identifier(message_id) || !valid_identifier(sender) || timestamp < 0 {
+        return Err(CoreError::InvalidMessage);
+    }
+    let envelope = serde_json::json!({
+        "protocol": PROTOCOL_V1,
+        "type": message_type,
+        "messageId": message_id,
+        "sender": sender,
+        "timestamp": timestamp,
+        "payload": payload,
+    });
+    let encoded = serde_json::to_vec(&envelope).map_err(|_| CoreError::InvalidMessage)?;
+    if encoded.len() > MAX_ENVELOPE_BYTES {
+        return Err(CoreError::InvalidMessage);
+    }
+    // Reuse the inbound parser so outbound and inbound schema rules cannot drift.
+    ValidatedMessage::parse(&encoded)?;
+    Ok(encoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +347,33 @@ mod tests {
         }
         assert!(guard.accept(&first).is_ok());
         assert!(guard.seen.len() <= MAX_RECENT_MESSAGE_IDS);
+    }
+
+    #[test]
+    fn outbound_text_and_receipt_envelopes_round_trip_through_inbound_validator() {
+        let local_key = [7u8; 32];
+        let expected_sender = device_id_from_static_key(&local_key);
+        let text = encode_text_message("out-1", &local_key, 1770000000000, "Hallo\nWelt 👋").unwrap();
+        let parsed_text = ValidatedMessage::parse(&text).unwrap();
+        assert_eq!(parsed_text.kind, MessageKind::Text);
+        assert_eq!(parsed_text.message_id, "out-1");
+        assert_eq!(parsed_text.sender, expected_sender);
+        assert_eq!(parsed_text.payload["text"], "Hallo\nWelt 👋");
+
+        let receipt = encode_delivery_receipt("out-2", &local_key, 1770000000001, "in-9").unwrap();
+        let parsed_receipt = ValidatedMessage::parse(&receipt).unwrap();
+        assert_eq!(parsed_receipt.kind, MessageKind::Receipt);
+        assert_eq!(parsed_receipt.payload["receivedMessageId"], "in-9");
+        assert_eq!(parsed_receipt.payload["status"], "delivered");
+    }
+
+    #[test]
+    fn outbound_encoders_reject_invalid_metadata_and_oversized_text() {
+        let local_key = [8u8; 32];
+        assert!(encode_text_message("bad id", &local_key, 1, "hi").is_err());
+        assert!(encode_text_message("out-1", &local_key, -1, "hi").is_err());
+        assert!(encode_text_message("out-1", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
+        assert!(encode_delivery_receipt("out-2", &local_key, 1, "bad id").is_err());
     }
 
     #[test]

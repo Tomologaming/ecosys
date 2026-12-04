@@ -13,6 +13,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Expose bounded message validation through Android JNI and iOS/Windows C ABIs; bind sender IDs to the authenticated Noise static key
 - [x] Add bounded per-session replay protection for authenticated message IDs
 - [x] Add bounded in-memory sender-side delivery-receipt tracking (Rust core)
+- [x] Add shared Rust encoders for bounded `text` and `receipt` envelopes
 - [ ] Route validated hello/text/receipts into each platform UI
 - [ ] Fuzzing and independent cryptographic review
 
