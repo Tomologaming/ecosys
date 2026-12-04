@@ -23,6 +23,6 @@ The shared Rust core implements Noise XX, SAS derivation, mutual encrypted pairi
 | Windows | C ABI + .NET + DPAPI CurrentUser | Live RFCOMM and BLE GATT Noise XX/SAS | Authenticated frames; Rust validation, peer binding and replay checks; validated hello/text/receipt routed to UI |
 | Web | None | Not implemented | Disabled |
 
-Receive-side display is implemented for hello, text and delivery receipts. User-initiated text sending, clipboard and file transfer remain disabled until outbound integration, explicit consent and end-to-end testing are complete. Physical-device interoperability, fuzzing and independent cryptographic review remain open.
+Receive-side display, user-initiated encrypted text sending and automatic delivery receipts are implemented on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. Text payloads are bounded by the current transport frame/ATT limit; BLE fragmentation is not implemented. Clipboard and file transfer remain disabled pending their own explicit consent and end-to-end gates. Physical-device interoperability, fuzzing and independent cryptographic review remain open.
 
 See `messages.md`, `security.md` and `versioning.md`.
