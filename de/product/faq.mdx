@@ -1,0 +1,26 @@
+---
+title: "Häufige Fragen"
+description: "Antworten zu Internetbedarf, Verschlüsselung, Pairing, Downloads und noch nicht verfügbaren Funktionen."
+---
+## Braucht Ecosys ein Konto?
+Nein. Für den direkten Bluetooth-Nachrichtenaustausch ist kein Ecosys-Konto und kein Cloud-Relay vorgesehen. Internet kann für Downloads und Entwicklerwerkzeuge nötig sein.
+
+## Sind Nachrichten Ende-zu-Ende-verschlüsselt?
+Der aktuelle Textnachrichtenpfad verwendet eine autorisierte Noise-Sitzung. Mehr dazu unter [Verschlüsselung](/de/security/encryption).
+
+## Was bedeutet eine Zustellbestätigung?
+Das Gegenüber hat die Nachricht technisch empfangen, entschlüsselt und validiert. Es ist keine Lesebestätigung.
+
+## Kann ich Dateien oder die Zwischenablage senden?
+Noch nicht als sichere Ende-zu-Ende-Funktion. Diese Funktionen bleiben deaktiviert, bis Consent-Steuerung und vollständige Tests vorhanden sind.
+
+## Welche Transporte gibt es?
+Android: Bluetooth Classic RFCOMM. Windows: RFCOMM und BLE GATT. iOS: CoreBluetooth BLE.
+
+## Warum werden große BLE-Nachrichten abgewiesen?
+BLE-Fragmentierung ist noch nicht implementiert. Zu große Payloads werden vor der Verschlüsselung abgewiesen.
+
+## Ist ein grüner CI-Build ein Sicherheitsaudit?
+Nein. Physische Geräte-Interoperabilität und ein unabhängiges kryptografisches Review stehen separat aus.
+
+Fehler kannst du im [GitHub-Repository](https://github.com/Tomologaming/ecosys) melden.

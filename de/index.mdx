@@ -1,0 +1,68 @@
+---
+title: "Ecosys: Überblick"
+description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth. Lerne Produkt, Architektur, sichere Nachrichten und aktuelle Download-Wege kennen."
+keywords:
+  - "Ecosys"
+  - "Bluetooth"
+  - "Peer-to-Peer"
+  - "Noise Protocol"
+  - "Ende-zu-Ende-Verschlüsselung"
+  - "Windows"
+  - "Android"
+  - "iOS"
+sidebarTitle: "Überblick"
+---
+
+Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth finden, eine kryptografisch abgesicherte Verbindung aufbauen und Textnachrichten austauschen. Die Verbindung benötigt für den eigentlichen Geräteaustausch weder ein Benutzerkonto noch einen Cloud-Relay-Server.
+
+<Columns cols={2}>
+  <Card title="Was ist Ecosys?" icon="waypoints" href="/de/product/what-is-ecosys">
+    Idee, Zielgruppe, unterstützte Plattformen und die Abgrenzung zu Cloud-Messengern.
+  </Card>
+
+  <Card title="Verschlüsselung verstehen" icon="shield-check" href="/de/security/encryption">
+    Noise XX, X25519, ChaChaPoly, BLAKE2s und der Weg vom Handshake zur Nachricht.
+  </Card>
+
+  <Card title="Schnellstart" icon="rocket" href="/de/quickstart">
+    Lade einen verfügbaren Build herunter oder baue Ecosys aus dem Quellcode.
+  </Card>
+
+  <Card title="Downloads" icon="download" href="/de/downloads">
+    Aktuelle iOS- und Windows-CI-Artefakte sowie der manuelle Android-Build.
+  </Card>
+</Columns>
+
+## Inhaltsverzeichnis
+
+| Thema | Inhalt |
+| --- | --- |
+| [Was ist Ecosys?](/de/product/what-is-ecosys) | Zweck, Konzept und Plattformen |
+| [Warum Ecosys?](/de/product/why-ecosys) | Die Designentscheidungen hinter dem Projekt |
+| [Wie funktioniert es?](/de/product/how-it-works) | Finden, verbinden, vertrauen, verschlüsselt senden |
+| [Verschlüsselung](/de/security/encryption) | Noise XX und die Kryptobausteine einfach erklärt |
+| [Pairing und Identität](/de/security/pairing-and-identity) | SAS, Schlüsselpins und lokale Speicherung |
+| [Sicherheitsgrenzen](/de/security/limits) | Was geschützt ist und was noch fehlt |
+| [Nachrichtenprotokoll](/de/technology/protocol) | Envelope, Textnachrichten und Zustellbestätigungen |
+| [Architektur](/de/technology/architecture) | Rust-Core und native Plattformadapter |
+| [Downloads](/de/downloads) | IPA, Windows-Paket und Android-Build |
+| [Build und Tests](/de/technology/build-and-test) | Ecosys lokal kompilieren und Tests ausführen |
+
+## Projektstatus
+
+<Note>
+  Der dokumentierte Stand basiert auf dem Repository und den erfolgreichen GitHub-Actions-Läufen vom 4. Dezember 2026. Ein grüner CI-Build belegt, dass die automatisierten Tests und Builds dieses Commits erfolgreich waren. Er ersetzt keine Tests auf echten Geräten oder ein unabhängiges Sicherheitsaudit.
+</Note>
+
+- **Implementiert:** Noise-XX-Handshake, manuelle SAS-Bestätigung, geschützte Identitäten, authentifizierte Frames und validierte Textnachrichten auf Android, Windows und iOS.
+- **Implementiert:** automatische verschlüsselte Zustellbestätigungen für Textnachrichten.
+- **Noch nicht freigegeben:** Dateiübertragung, Zwischenablage, BLE-Fragmentierung und Versand über die iOS Share Extension.
+- **Noch offen:** physische Cross-Platform-Tests und unabhängiges kryptografisches Review.
+
+## Quellcode und Projektplanung
+
+- [GitHub Repository](https://github.com/Tomologaming/ecosys)
+- [Roadmap](https://github.com/Tomologaming/ecosys/blob/main/docs/roadmap.md)
+- [Protokollspezifikation](https://github.com/Tomologaming/ecosys/blob/main/protocol/messages.md)
+- [Änderungsverlauf](https://github.com/Tomologaming/ecosys/blob/main/CHANGELOG.md)
+- [GitHub Actions](https://github.com/Tomologaming/ecosys/actions)
