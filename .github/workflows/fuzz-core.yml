@@ -1,4 +1,4 @@
-name: Core Protocol Fuzz Smoke Tests
+name: Core Protocol Fuzz Tests
 
 on:
   pull_request:
@@ -19,7 +19,8 @@ permissions:
   contents: read
 
 jobs:
-  fuzz:
+  smoke:
+    name: Pull request fuzz smoke tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -34,10 +35,67 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
-      - name: Fuzz message envelope parser
+      - name: Prepare crash artifact directory
+        run: mkdir -p core/fuzz/artifacts
+
+      - name: Fuzz message parser, peer binding and replay guard
         working-directory: core/fuzz
-        run: cargo fuzz run message_parse -- -max_total_time=45 -print_final_stats=1
+        run: cargo fuzz run message_parse -- -max_total_time=45 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/message_parse-
 
       - name: Fuzz incremental frame decoder
         working-directory: core/fuzz
-        run: cargo fuzz run frame_decode -- -max_total_time=45 -print_final_stats=1
+        run: cargo fuzz run frame_decode -- -max_total_time=45 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/frame_decode-
+
+      - name: Fuzz bounded delivery receipt ledger
+        working-directory: core/fuzz
+        run: cargo fuzz run receipt_ledger -- -max_total_time=45 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/receipt_ledger-
+
+      - name: Upload crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-fuzz-smoke-artifacts
+          path: core/fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  extended:
+    name: Scheduled extended fuzz campaigns
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up nightly Rust and LLVM tools
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      - name: Prepare crash artifact directory
+        run: mkdir -p core/fuzz/artifacts
+
+      - name: Extended message parser and peer-binding campaign
+        working-directory: core/fuzz
+        run: cargo fuzz run message_parse -- -max_total_time=600 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/extended-message_parse-
+
+      - name: Extended frame-decoder campaign
+        working-directory: core/fuzz
+        run: cargo fuzz run frame_decode -- -max_total_time=600 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/extended-frame_decode-
+
+      - name: Extended delivery-receipt ledger campaign
+        working-directory: core/fuzz
+        run: cargo fuzz run receipt_ledger -- -max_total_time=600 -max_len=16384 -print_final_stats=1 -artifact_prefix=artifacts/extended-receipt_ledger-
+
+      - name: Upload extended campaign artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-fuzz-extended-artifacts
+          path: core/fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30
