@@ -23,10 +23,7 @@ closed.
 
 ## Not connected yet
 
-The authenticated Rust session is retained, but the post-handshake reader still discards incoming
-bytes. The bounded encrypted application-frame decoder and encrypted application-message path are
-not connected. Text, clipboard and file sending
-remain disabled. A generated identity or connected RFCOMM socket is not an authenticated peer. Pairing success alone does not enable application data.
+The live RFCOMM reader now decrypts complete frames through the Rust session, validates the bounded `ecosys/1` envelope, binds `sender` to the authenticated Noise static key and applies replay protection before invoking the app callback. The Activity routes validated hello, text and receipt events into its UI. Outbound text sending, clipboard and file transfer remain disabled. A generated identity or connected RFCOMM socket is not an authenticated peer.
 
 ## Build and tests
 
