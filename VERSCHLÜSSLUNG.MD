@@ -18,7 +18,7 @@ Stand: 04. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll 
 | iOS/iPadOS | Swift-C-ABI, Keychain, Live-CoreBluetooth-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | echte Gerätevalidierung, ausgehender Nachrichtenversand |
 | Windows | C-ABI, .NET-Wrapper, DPAPI, Live-RFCOMM/BLE-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | physische Interoperabilität, ausgehender Nachrichtenversand |
 | Web Bluetooth | Discovery und lokale Datei-Vorschau | sicherer Handshake und verschlüsselte Übertragung |
-| Text/Dateien | Nachrichtenschema und lokale Share-Staging-Flows vorhanden | keine Plattform darf App-Nutzdaten aktuell senden oder empfangen |
+| Text/Dateien | Empfangene ecosys/1-Textnachrichten werden nach Authentifizierung und Validierung in der UI angezeigt; lokale Share-Staging-Flows vorhanden | ausgehendes Text-Messaging, Zwischenablage und sichere Dateiübertragung |
 
 **Sicherheitsgrenze:** Eine Bluetooth-Verbindung, gespeicherte lokale Freigabe, erzeugte Identität
 oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Auf iOS läuft der Live-
