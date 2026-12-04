@@ -32,7 +32,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] .NET 8 client with RFCOMM and BLE GATT transport
 - [x] Windows C ABI and DPAPI CurrentUser-protected identity/trust pins
 - [x] Live RFCOMM/BLE GATT Noise XX pairing and authenticated frame read/write (PRs #99, #101, #103)
-- [x] Validate inbound BLE envelopes and bind sender to the authenticated Noise peer
+- [x] Validate inbound RFCOMM/BLE envelopes and bind sender to the authenticated Noise peer
 - [ ] Route validated hello/text/receipts into UI
 
 ## iOS / iPadOS
@@ -41,7 +41,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Rust C ABI and Swift ownership facade
 - [x] Device-only Keychain Noise identity and remote static-key pins
 - [x] Live BLE Noise XX pairing and authenticated frame read/write (PRs #97, #98, #103)
-- [ ] Integrate shared message validation and route hello/text/receipts into UI
+- [x] Integrate shared message validation and route hello/text/receipts into UI
 - [ ] Enable Share Extension sending only after the app-data gate is end-to-end verified
 
 ## App features and other transports
