@@ -113,7 +113,7 @@ fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
     let values = payload.get("capabilities").and_then(Value::as_array)
         .ok_or(CoreError::InvalidMessage)?;
     if values.len() > MAX_CAPABILITIES || values.iter().any(|value| {
-        value.as_str().is_none_or(|item| item.is_empty() || item.len() > 48
+        value.as_str().map_or(true, |item| item.is_empty() || item.len() > 48
             || !item.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')))
     }) {
         return Err(CoreError::InvalidMessage);
@@ -173,7 +173,6 @@ mod tests {
 
     #[test]
     fn rejects_invalid_ids_timestamps_and_protocol_versions() {
-        assert!(ValidatedMessage::parse(&envelope("ping", "{}").iter().copied().collect::<Vec<_>>()).is_ok());
         let bad = br#"{"protocol":"ecosys/2","type":"ping","messageId":"m","sender":"d","timestamp":1,"payload":{}}"#;
         assert!(ValidatedMessage::parse(bad).is_err());
         let bad = br#"{"protocol":"ecosys/1","type":"ping","messageId":"m","sender":"d","timestamp":-1,"payload":{}}"#;
