@@ -2,7 +2,7 @@
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
 **Status:** Rust/Swift bridge, device-only Keychain identity/trust storage and live CoreBluetooth Noise XX/SAS pairing are merged on main (PRs #97 and #98). The corrected PR #98 iOS build passed CI; signed physical-device validation remains pending.
-**Not included:** Authenticated application-data framing or transfer.
+**Not included:** `ecosys/1` application-message validation/routing or user-content transfer.
 
 ## Architecture
 
@@ -57,8 +57,8 @@ The Rust pending-session API derives the same SAS on both sides. A first-time pe
 
 The BLE adapter checks CoreBluetooth's current write/notification payload limit before sending each Noise message. It does not fragment Noise messages yet: if the negotiated ATT payload is too small, the handshake fails closed and the user must reconnect using a compatible transport configuration. Peripheral notifications are scoped to the active subscribed central; only one peripheral-side peer can be paired at a time.
 
-The Rust `SecureSession` handle is retained after successful authentication, but this phase deliberately does not use it to carry app messages. No authenticated app framing is wired into the live BLE receive path, so clipboard, text, image and file transfer remain blocked. `canSend` remains hard-coded false.
+The iOS BLE central and peripheral receive paths now pass complete encrypted frames to `IOSNoiseSecureSession.decryptFrame`; plaintext reaches only the synchronous `onSecurePayloadReceived` callback and its temporary buffer is cleared on return. `sendSecurePayload` uses `encryptFrame` and sends the resulting frame through the active CoreBluetooth role, respecting the negotiated ATT value limit. The separate `areApplicationFramesReady` state becomes true only after Noise mutual authorization and both BLE directions are present. User-facing `canSend` remains hard-coded false until `ecosys/1` validation/routing and consent controls are integrated.
 - The Share Extension does not use this facade and must continue to keep its send action disabled.
-- Authenticated application framing is not yet integrated into the iOS receive loop; clipboard, text, image and file transfer remain disabled on all platforms.
+- Authenticated frame I/O is integrated on iOS; clipboard, text, image and file transfer remain disabled until the application protocol and consent lifecycle are implemented.
 
 This is an integration foundation, not a production security certification. Physical iPhone/iPad Keychain persistence and iOS ↔ iOS BLE pairing tests, cross-platform Android/Windows interoperability, authenticated application-frame integration, fuzzing and independent cryptographic review remain required.
