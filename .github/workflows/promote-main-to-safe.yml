@@ -25,6 +25,10 @@ jobs:
         with:
           ref: Safe
           fetch-depth: 0
+          # A PAT with Contents and Workflows write permission is required
+          # because the promotion updates files under .github/workflows/.
+          token: ${{ secrets.ECOSYS_PUSH_TOKEN }}
+          persist-credentials: true
       - name: Merge main into Safe
         shell: bash
         run: |
