@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 
 namespace Ecosys.Windows.Security;
 
@@ -138,6 +139,15 @@ public sealed class NativeNoise
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_validate_message", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionValidateMessage(IntPtr handle, [In] byte[] message, nuint messageLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_text_message", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeTextMessage([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] text, nuint textLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_delivery_receipt", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeDeliveryReceipt([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] receivedId, nuint receivedIdLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_track_outgoing_text", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int SessionTrackOutgoingText(IntPtr handle, [In] byte[] messageId, nuint messageIdLength);
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_close", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void SessionClose(IntPtr handle);
@@ -396,6 +406,26 @@ public sealed class NativeNoise
         ~NoisePendingSession() => Dispose();
     }
 
+    public static byte[] EncodeTextMessage(byte[] localPublicKey, string messageId, long timestampMs, string text)
+    {
+        ArgumentNullException.ThrowIfNull(localPublicKey);
+        if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var body = Encoding.UTF8.GetBytes(text);
+        var status = NativeMethods.EncodeTextMessage(localPublicKey, id, (nuint)id.Length, timestampMs, body, (nuint)body.Length, out var output);
+        return ConsumeBuffer(status, output, "text envelope encoding");
+    }
+
+    public static byte[] EncodeDeliveryReceipt(byte[] localPublicKey, string messageId, long timestampMs, string receivedId)
+    {
+        ArgumentNullException.ThrowIfNull(localPublicKey);
+        if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var received = Encoding.UTF8.GetBytes(receivedId);
+        var status = NativeMethods.EncodeDeliveryReceipt(localPublicKey, id, (nuint)id.Length, timestampMs, received, (nuint)received.Length, out var output);
+        return ConsumeBuffer(status, output, "receipt envelope encoding");
+    }
+
     public sealed class NoiseSecureSession : IDisposable
     {
         private IntPtr handle;
@@ -443,6 +473,13 @@ public sealed class NativeNoise
             {
                 CryptographicOperations.ZeroMemory(bytes);
             }
+        }
+
+        public void RecordOutgoingText(string messageId)
+        {
+            var bytes = Encoding.UTF8.GetBytes(messageId);
+            var status = NativeMethods.SessionTrackOutgoingText(RequireHandle(), bytes, (nuint)bytes.Length);
+            if (status != 0) throw CoreError("delivery tracking", status);
         }
 
         public bool ValidateMessage(ReadOnlySpan<byte> message)
