@@ -38,6 +38,8 @@ public sealed class BluetoothTransport : ITransport
 
     public event EventHandler<string>? StatusChanged;
     public event EventHandler<string>? MessageReceived;
+    /// <summary>Authenticated plaintext; consume synchronously and never retain the memory.</summary>
+    public event Action<ReadOnlyMemory<byte>>? SecurePayloadReceived;
     public event EventHandler<IReadOnlyList<BluetoothDeviceInfo>>? DevicesChanged;
 
     public bool IsConnected =>
@@ -65,7 +67,15 @@ public sealed class BluetoothTransport : ITransport
             requestPairingApproval);
         noiseCoordinator.StatusChanged += (_, message) => ReportStatus(message);
         noiseCoordinator.Authenticated += (_, _) =>
-            ReportStatus("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Frames bleiben bis zur Frame-Integration gesperrt.");
+        {
+            sessionGate.OnApplicationFramesReady();
+            ReportStatus("Noise XX authentifiziert · verschlüsselte App-Frames über Bluetooth bereit.");
+        };
+        noiseCoordinator.SecurePayloadReceived += payload =>
+        {
+            // Subscribers must consume synchronously; the coordinator zeroes plaintext on callback return.
+            SecurePayloadReceived?.Invoke(payload);
+        };
         noiseCoordinator.Failed += (_, message) =>
         {
             sessionGate.OnDisconnected();
@@ -130,6 +140,8 @@ public sealed class BluetoothTransport : ITransport
 
         if (gattTx is not null)
         {
+            if (message.Length > 512)
+                throw new InvalidDataException("BLE frame exceeds the 512-byte ATT value limit; split the application payload before encryption.");
             var buffer = ToBuffer(message);
             var result = await gattTx.WriteValueWithResultAsync(buffer, GattWriteOption.WriteWithResponse)
                 .AsTask(cancellationToken).ConfigureAwait(false);
@@ -140,6 +152,8 @@ public sealed class BluetoothTransport : ITransport
 
         if (gattServerRx is not null && activeGattClient is not null)
         {
+            if (message.Length > 512)
+                throw new InvalidDataException("BLE frame exceeds the 512-byte ATT value limit; split the application payload before encryption.");
             var buffer = ToBuffer(message);
             var result = await gattServerRx.NotifyValueAsync(buffer, activeGattClient)
                 .AsTask(cancellationToken).ConfigureAwait(false);
@@ -304,7 +318,7 @@ public sealed class BluetoothTransport : ITransport
             request = await args.GetRequestAsync();
             if (request is null)
                 return;
-            if (noiseCoordinator is null || activeGattClient is null || noiseCoordinator.IsAuthenticated)
+            if (noiseCoordinator is null || activeGattClient is null)
             {
                 if (request.Option == GattWriteOption.WriteWithResponse)
                     request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication);
@@ -519,12 +533,20 @@ public sealed class BluetoothTransport : ITransport
         await noiseCoordinator.StartInitiatorAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public Task SendAsync(string message, CancellationToken cancellationToken = default)
+    /// <summary>Legacy plaintext/string API stays disabled; use SendSecurePayloadAsync.</summary>
+    public Task SendAsync(string message, CancellationToken cancellationToken = default) =>
+        Task.FromException(new InvalidOperationException(SecureSessionGate.BlockedReason));
+
+    /// <summary>Sends one opaque payload inside a Rust-authenticated Noise frame.</summary>
+    public Task SendSecurePayloadAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
     {
-        var reason = sessionGate.State == SecureSessionGate.SessionState.Authenticated
-            ? SecureSessionGate.FramesNotReadyReason
-            : SecureSessionGate.BlockedReason;
-        return Task.FromException(new InvalidOperationException(reason));
+        if (!sessionGate.CanExchangeApplicationData)
+            throw new InvalidOperationException(
+                sessionGate.State == SecureSessionGate.SessionState.Authenticated
+                    ? SecureSessionGate.FramesNotReadyReason
+                    : SecureSessionGate.BlockedReason);
+        var coordinator = noiseCoordinator ?? throw new InvalidOperationException("Noise coordinator is unavailable.");
+        return coordinator.SendApplicationPayloadAsync(payload, cancellationToken);
     }
 
     public async Task DisconnectAsync()
