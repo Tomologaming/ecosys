@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn accepts_hello_text_and_delivery_receipt() {
         assert_eq!(ValidatedMessage::parse(&envelope("hello", r#"{"deviceName":"Laptop","platform":"windows","capabilities":["hello","text"]}"#)).unwrap().kind, MessageKind::Hello);
-        assert_eq!(ValidatedMessage::parse(&envelope("text", r#"{"text":"Hallo\\nWelt 👋"}"#)).unwrap().kind, MessageKind::Text);
+        assert_eq!(ValidatedMessage::parse(&envelope("text", r#"{"text":"Hallo\nWelt 👋"}"#)).unwrap().kind, MessageKind::Text);
         assert_eq!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m-1","status":"delivered"}"#)).unwrap().kind, MessageKind::Receipt);
     }
 
