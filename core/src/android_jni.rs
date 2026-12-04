@@ -282,6 +282,21 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionDec
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionValidateMessage(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    message: JByteArray,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let message = bytes(&mut env, message).ok()?;
+        with_session(handle, |session| {
+            crate::ValidatedMessage::parse_for_peer(&message, session.remote_static_key()).is_ok()
+        }).map(|valid| if valid { 1 } else { 0 }).or(Some(0))
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFreeHandshake(
     _env: JNIEnv, _this: JObject, handle: jlong,
 ) {

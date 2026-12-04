@@ -157,6 +157,15 @@ pub unsafe extern "C" fn ecosys_windows_session_decrypt_frame(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_session_validate_message(
+    handle: *const EcosysWindowsSession,
+    message: *const u8,
+    message_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_session_validate_message(handle, message, message_len) }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_session_close(handle: *mut EcosysWindowsSession) {
     unsafe { ios_ffi::ecosys_ios_session_close(handle) }
 }

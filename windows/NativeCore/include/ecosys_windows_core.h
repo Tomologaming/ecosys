@@ -51,6 +51,8 @@ int32_t ecosys_windows_session_encrypt_frame(
 int32_t ecosys_windows_session_decrypt_frame(
     EcosysWindowsSession *handle, const uint8_t *frame, size_t frame_len,
     EcosysWindowsBuffer *output);
+int32_t ecosys_windows_session_validate_message(
+    const EcosysWindowsSession *handle, const uint8_t *message, size_t message_len);
 void ecosys_windows_session_close(EcosysWindowsSession *handle);
 void ecosys_windows_session_free(EcosysWindowsSession *handle);
 

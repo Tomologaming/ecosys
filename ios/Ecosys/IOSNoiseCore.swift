@@ -482,6 +482,19 @@ final class IOSNoiseSecureSession {
         return try takeBuffer(&output)
     }
 
+    /// Validates ecosys/1 and binds sender to the authenticated remote Noise peer.
+    func validateMessage(_ message: Data) throws {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        let result = message.withUnsafeBytes { bytes in
+            ecosys_ios_session_validate_message(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count
+            )
+        }
+        try checkCore(result)
+    }
+
     func close() {
         guard let handle else { return }
         ecosys_ios_session_close(handle)

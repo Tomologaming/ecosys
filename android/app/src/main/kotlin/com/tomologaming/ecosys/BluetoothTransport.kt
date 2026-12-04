@@ -146,7 +146,10 @@ class BluetoothTransport internal constructor(
                     val session = checkNotNull(secureSession) { "Authenticated Noise session is unavailable." }
                     val plaintext = session.decryptFrame(encoded)
                     try {
-                        // The callback must consume synchronously; this plaintext buffer is zeroed on return.
+                        check(session.validateMessage(plaintext)) {
+                            "Authenticated ecosys/1 message is invalid or its sender does not match the Noise peer."
+                        }
+                        // Only schema-valid messages bound to the authenticated Noise peer reach the app.
                         onMessageReceived(plaintext)
                     } finally {
                         plaintext.fill(0)
