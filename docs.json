@@ -1,7 +1,7 @@
 {
   "theme": "mint",
   "name": "Ecosys",
-  "description": "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth. Die Dokumentation erklärt Architektur, Noise-Verschlüsselung, Pairing, Protokoll und aktuelle Builds.",
+  "description": "Ecosys is a direct Bluetooth messaging project for Windows, Android and iOS. Explore the project, its Noise-based security model and developer documentation in English or German.",
   "colors": {
     "primary": "#16A34A",
     "light": "#07C983",
@@ -21,8 +21,8 @@
     ],
     "primary": {
       "type": "button",
-      "label": "Downloads",
-      "href": "/downloads"
+      "label": "Choose language",
+      "href": "/"
     }
   },
   "footer": {
