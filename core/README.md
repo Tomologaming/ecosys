@@ -25,18 +25,16 @@ open Bluetooth sockets or access platform storage directly.
 - Windows: C ABI + .NET owner wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated and routed to the Windows UI.
 - Web Bluetooth remains local discovery/staging only; it has no Noise binding or secure application-data path.
 
-The Rust session owns schema validation, sender binding and bounded per-session replay protection. Platform shells decode only the already-validated JSON fields needed for presentation. Receive-side UI routing does not enable outbound user-content sending.
+The Rust session owns schema validation, sender binding, bounded per-session replay protection and a bounded delivery-receipt ledger. Platform shells use Rust-provided text/receipt encoders and decode only already-validated JSON fields for presentation. Outgoing text IDs are registered only after the encrypted frame write succeeds; validated receipts mark known IDs delivered.
 
 ## Not implemented yet
 
-- Outbound user-facing text message and receipt generation/dispatch.
+- Clipboard/file transfer, explicit per-peer consent and transfer resume.
 - Physical-device and recovery validation for Android, iOS and Windows protected identity/trust storage.
 - Per-peer retry/rate limiting and platform lifecycle orchestration.
 - Persistent peer metadata and cross-platform pairing UX improvements.
 - Transfer state machine, chunk/ACK/resume, file hashing and quarantine handling.
 - Fuzz targets, property tests, MITM/interoperability harness and independent cryptographic review.
 
-Do not enable user-content sending until both endpoints complete the same authenticated
-Noise session, platform secret/trust storage is integrated, authenticated framing is
-used by the live transport loops, and negative security tests pass. This core is not
+Text sending is enabled only through the authorized Noise session and Rust envelope encoder. Do not enable clipboard or file sharing until both endpoints complete the same authenticated Noise session, explicit consent is captured, and negative security tests pass. This core is not
 a production security certification.
