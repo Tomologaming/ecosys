@@ -33,7 +33,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Windows C ABI and DPAPI CurrentUser-protected identity/trust pins
 - [x] Live RFCOMM/BLE GATT Noise XX pairing and authenticated frame read/write (PRs #99, #101, #103)
 - [x] Validate inbound RFCOMM/BLE envelopes and bind sender to the authenticated Noise peer
-- [ ] Route validated hello/text/receipts into UI
+- [x] Route validated hello/text/receipts into UI
 
 ## iOS / iPadOS
 
