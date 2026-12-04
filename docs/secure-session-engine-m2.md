@@ -49,8 +49,8 @@ a frame boundary or a successful build is not authentication.
 
 ## Still out of scope
 
-- Outbound user-facing text messaging and delivery-receipt generation.
+- Clipboard/file transfer, explicit per-peer consent and transfer resume.
 - Clipboard/file transfer, consent controls and transfer resume.
 - Physical-device interoperability validation, fuzzing and independent cryptographic review.
 
-**This change does not enable user-initiated content sending.** The authenticated frame channel and receive-side validated UI routing are integrated; outbound text, clipboard and file workflows remain disabled until their consent controls and end-to-end tests are complete.
+**Current status (4 December 2026):** User-initiated text sending and automatic delivery receipts are integrated on Android, Windows and iOS. The shared Rust session owns the bounded receipt ledger; a receipt only updates a known outgoing ID after the envelope has passed authentication, sender binding, schema validation and replay protection. Clipboard and file workflows remain disabled pending consent controls and end-to-end tests.
