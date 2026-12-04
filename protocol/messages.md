@@ -29,6 +29,10 @@ Unknown fields MUST be ignored. Required fields MUST be validated before dispatc
 Implementations MUST drop a message whose `payload` is missing or not an object instead of
 guessing the field layout from the envelope.
 
+## Validation implementation boundary
+
+The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 65,535 bytes, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. A valid envelope is not proof of identity: each platform MUST compare `sender` with the device ID bound to the authenticated Noise peer before routing. This validator is implemented in the shared Rust crate; platform FFI, peer binding, message dispatch and user-visible messaging remain disabled until integrated and tested.
+
 ## Core messages
 
 ### hello

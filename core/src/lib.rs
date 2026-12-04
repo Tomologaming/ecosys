@@ -6,6 +6,7 @@
 
 pub mod frame;
 pub mod hello;
+pub mod message;
 pub mod noise;
 pub mod pairing;
 pub mod session;
@@ -15,6 +16,7 @@ pub mod ios_ffi;
 pub mod windows_ffi;
 
 pub use hello::HelloPayload;
+pub use message::{MessageKind, ValidatedMessage};
 pub use noise::{generate_static_keypair, GeneratedIdentity, HandshakeRole, NoiseHandshake, PendingSession, ECOSYS_SERVICE_UUID_BYTES};
 pub use pairing::PairingCode;
 pub use session::SecureSession;
@@ -37,6 +39,8 @@ pub enum CoreError {
     PairingNotConfirmed,
     #[error("message exceeds the protocol size limit")]
     MessageTooLarge,
+    #[error("invalid application message")]
+    InvalidMessage,
     #[error("trust store error: {0}")]
     TrustStore(String),
     #[error("frame is truncated or malformed")]
