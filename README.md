@@ -36,7 +36,9 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Gemeinsamer Rust-Validator für begrenzte `ecosys/1`-Nachrichten (Hello, Ping/Pong, Text, Zustellbestätigung)
 - [x] Plattform-FFI, Bindung der Sender-ID an den authentifizierten Peer und Routing validierter Hello-/Text-/Receipt-Nachrichten in die Android-, Windows- und iOS-Oberflächen
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
-- [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
+- [x] Sichere Textnachrichten mit automatischen Zustellbestätigungen über Noise-Frames
+- [ ] Zwischenablage mit expliziter Peer-Freigabe
+- [ ] Sichere Dateiübertragung
 - [ ] Fuzzing und unabhängige kryptografische Prüfung
 
 ### Design
