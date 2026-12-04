@@ -4,7 +4,7 @@ namespace Ecosys.Windows.Security;
 
 /// <summary>
 /// Drives the shared Rust Noise XX handshake and encrypted mutual pairing
-/// confirmation over a message-oriented transport. It never opens the app-data gate.
+/// confirmation over a message-oriented transport, then routes all application frames through Rust.
 /// </summary>
 internal sealed class NoisePairingCoordinator : IDisposable
 {
@@ -297,7 +297,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
         }
         gate.OnAuthenticatedAfterNoiseCore();
         timeout?.Cancel();
-        Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich. App-Daten bleiben bis zur Frame-Integration gesperrt.");
+        Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich.");
         Authenticated?.Invoke(this, EventArgs.Empty);
     }
 
