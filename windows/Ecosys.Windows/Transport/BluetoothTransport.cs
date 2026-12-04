@@ -335,9 +335,9 @@ public sealed class BluetoothTransport : ITransport
                 var processing = noiseCoordinator.ReceiveAsync(message);
                 if (request.Option == GattWriteOption.WriteWithResponse)
                 {
-                    // ATT acknowledges receipt of a handshake control message, not
-                    // authorization or application-data acceptance. Do not hold the
-                    // ATT transaction open while the user compares the SAS dialog.
+                    // ATT acknowledges receipt of a control message or encrypted frame, not
+                    // application-level delivery. Do not hold the transaction open
+                    // while the user compares the SAS dialog.
                     request.Respond();
                     responded = true;
                 }
@@ -355,7 +355,7 @@ public sealed class BluetoothTransport : ITransport
                 try { request.RespondWithProtocolError(GattProtocolError.InsufficientAuthentication); }
                 catch { }
             }
-            ReportStatus($"BLE-Noise-Empfang fehlgeschlagen: {ex.Message}");
+            ReportStatus($"BLE-Empfang fehlgeschlagen: {ex.Message}");
             _ = noiseCoordinator?.AbortAsync();
             sessionGate.OnDisconnected();
         }
@@ -604,7 +604,7 @@ public sealed class BluetoothTransport : ITransport
         }
         catch (Exception ex)
         {
-            ReportStatus($"BLE-Noise-Nachricht ungültig: {ex.Message}");
+            ReportStatus($"BLE-Frame oder Noise-Nachricht ungültig: {ex.Message}");
             sessionGate.OnDisconnected();
             CloseActiveTransport();
         }
