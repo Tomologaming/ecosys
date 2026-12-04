@@ -320,6 +320,15 @@ internal sealed class NoisePairingCoordinator : IDisposable
             var frame = active.EncryptFrame(payload.Span);
             await SendAndZeroAsync(frame, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception ex)
+        {
+            // Encryption advances the Noise send nonce. If transport delivery fails,
+            // never reuse that session or risk a peer nonce/state mismatch.
+            Reset();
+            gate.OnDisconnected();
+            Failed?.Invoke(this, $"Sicherer Frame-Versand fehlgeschlagen: {ex.Message}");
+            throw;
+        }
         finally
         {
             serial.Release();
