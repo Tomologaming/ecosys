@@ -10,7 +10,7 @@ Ecosys has three `cargo-fuzz` targets under `core/fuzz`:
 
 The checked-in corpora are part of the regression inputs:
 
-- `corpus/message_parse` contains valid hello, multiline text and receipt envelopes, as well as invalid message type, timestamp and payload-shape examples.
+- `corpus/message_parse` contains valid hello, multiline text and receipt envelopes, valid peer-bound text/receipt envelopes for the fixed fuzz key, as well as invalid message type, timestamp and payload-shape examples. The peer-bound seeds let mutations explore both accepted and rejected sender-binding paths.
 - `corpus/frame_decode` contains a valid 8 KiB length-prefixed frame.
 - `corpus/receipt_ledger` contains more than 4,096 unique-ID operations to cross the ledger's configured capacity.
 
