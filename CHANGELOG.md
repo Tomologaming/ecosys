@@ -8,6 +8,9 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Added a shared Rust `ecosys/1` envelope validator for hello/hello.ack, ping/pong, bounded text messages and delivery receipts. It rejects malformed envelopes, unknown message kinds, invalid identifiers, invalid timestamps, non-object payloads and oversized fields. Validation runs only after Noise authentication; platform dispatch and authenticated-peer sender binding remain disabled until separately integrated.
+
+### Added
 - Connected Windows RFCOMM and BLE GATT central/peripheral receive and send paths to the shared Rust authenticated frame API. Plaintext is exposed only through a synchronous callback and wiped after dispatch; the gate opens only after mutual Noise authorization and both directions are active.
 - Connected iOS CoreBluetooth central/peripheral receive and send paths to `IOSNoiseSecureSession.encryptFrame`/`decryptFrame`, with an independent frame-readiness state and temporary plaintext-buffer clearing.
 - Kept legacy string/message senders, clipboard, text UI, image and file transfer disabled until `ecosys/1` validation, UI routing and consent are implemented. BLE frames above 512 bytes fail closed pending application-layer chunking.
