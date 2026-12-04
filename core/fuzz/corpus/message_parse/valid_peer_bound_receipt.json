@@ -1,0 +1,1 @@
+{"protocol":"ecosys/1","type":"receipt","messageId":"peer-bound-receipt","sender":"noise-4e676a514672d6c80a43c4bc7240bff5c7dacca40021dcb812f97d2c3c3a90cf","timestamp":1,"payload":{"receivedMessageId":"peer-bound-text","status":"delivered"}}
