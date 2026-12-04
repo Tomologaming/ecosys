@@ -3,7 +3,7 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). User-facing application messages remain disabled until the `ecosys/1` validator/router and UI dispatch are connected. The shared Rust Noise XX core provides the handshake,
+Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform bindings, authenticated-peer sender binding and UI dispatch remain disabled pending integration. The shared Rust Noise XX core provides the handshake,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
 Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and UI routing remain pending. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
@@ -33,7 +33,8 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Windows-Noise-Handshake über RFCOMM und BLE GATT mit SAS-Bestätigung ([PR #101](https://github.com/Tomologaming/ecosys/pull/101))
 - [x] Android-RFCOMM: authentifizierte Rust-Frame-Ein-/Ausgabe mit separatem Frame-Readiness-Gate (PR #102)
 - [x] Windows-RFCOMM/BLE GATT und iOS-BLE: authentifizierte Frame-Ein-/Ausgabe (PR #103)
-- [ ] Validierung und Routing der `ecosys/1`-Anwendungsnachrichten
+- [x] Gemeinsamer Rust-Validator für begrenzte `ecosys/1`-Nachrichten (Hello, Ping/Pong, Text, Zustellbestätigung)
+- [ ] Plattform-FFI, Bindung der Sender-ID an den authentifizierten Peer und Routing der `ecosys/1`-Nachrichten
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
 - [ ] Fuzzing und unabhängige kryptografische Prüfung
