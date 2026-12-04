@@ -1,10 +1,6 @@
 # M2 security migration: fail-closed transports and platform bindings
 
-**Status snapshot:** The Rust M2 Secure Session Engine, Android JNI/Keystore binding and live Android RFCOMM Noise XX/SAS
-pairing flow, iOS Swift/Keychain binding and live iOS CoreBluetooth Noise XX/SAS handshake are
-merged or proposed in the current integration PR. The Windows Rust C ABI/.NET binding and DPAPI identity/trust store are merged. The Windows live
-RFCOMM and BLE GATT Noise pairing integration is implemented in PR #101; authenticated application
-frame integration on every platform remains outstanding.
+**Status snapshot (4 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt messages to its UI. Outbound user-content features remain disabled.
 
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
@@ -16,9 +12,9 @@ peer and does not permit application messages. There is no plaintext fallback.
 
 | Platform | Discovery / connection | Noise binding and key storage | Live Noise handshake | App data |
 |---|---|---|---|---|
-| Android | RFCOMM | JNI + Android Keystore | Implemented; physical validation pending | Blocked |
-| Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented in PR #101; physical validation pending | Blocked |
-| iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented; physical validation pending | Blocked |
+| Android | RFCOMM | JNI + Android Keystore | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
+| Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
+| iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
 | Web | Web Bluetooth GATT | None | Not implemented | Blocked |
 
 The Windows P-256 DeviceIdentity remains legacy display identity material. It is not the Noise
@@ -30,11 +26,7 @@ The intended state progression is:
 
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
-The authenticated Noise state alone does not open the app-data gate: each client must also mark
-both encrypted frame directions ready. Only then may app data flow, and only through the Rust
-SecureSession encrypted-frame API. Android can complete Noise XX, first-time SAS approval, encrypted mutual confirmation and pinned-key reconnect checks over RFCOMM; it deliberately remains at authorization_granted until encrypted app-frame loops are connected. Windows now drives Noise XX, SAS approval, encrypted mutual confirmation and pinned-key reconnect checks through its RFCOMM client and BLE GATT central/peripheral paths. It retains the authenticated Rust session but keeps `CanExchangeApplicationData` false until both encrypted frame directions are connected. iOS can
-complete Noise XX, SAS and encrypted mutual pairing confirmation through its live CoreBluetooth
-callbacks, but the authenticated session is not yet used by the BLE app-data read/write path.
+The authenticated Noise state alone does not open the app-data gate: each client must also mark both encrypted frame directions ready. The native clients now do so only after authorization and then pass application frames through Rust decrypt/validate operations before UI dispatch. This receive-side integration does not enable user-initiated sending, clipboard or files.
 
 The state gate is a guardrail, not a cryptographic primitive. Local connection history and legacy
 approval flags do not replace a Noise static-key pin. For a known peer, the remote Noise key must
@@ -65,13 +57,9 @@ encrypted mutual CONFIRM_PAIR.
 
 1. Validate Android's RFCOMM Noise XX/SAS flow on physical devices and against the other native platforms.
 2. Validate Windows RFCOMM and BLE GATT Noise pairing on physical devices and against Android/iOS.
-3. Add a bounded transport frame reader/writer on every platform and feed only complete frames to
-   the Rust encrypted-frame API.
-4. Parse application messages only after authenticated decryption succeeds.
-5. Add cross-platform test vectors, negative tests, reconnect tests and physical-device pairing
-   validation for iOS, Android and Windows.
-6. Enable text/clipboard/file sending and Web/Share Extension sending only after the authenticated
-   frame API is used by both endpoints and the full send/receive gate is covered by tests.
+3. Complete outbound message encoding and user-facing send flows while preserving the Rust-authenticated frame path.
+4. Add cross-platform test vectors, negative tests, reconnect tests and physical-device pairing validation for iOS, Android and Windows.
+5. Add explicit per-peer consent and end-to-end verification before enabling clipboard/file or Web/Share Extension sending.
 
 ## Validation status
 
