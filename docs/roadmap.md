@@ -10,7 +10,8 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Encrypted frame helpers and bounded incremental stream decoder
 - [x] Rust regression tests for tampering, malformed frames and decoder bounds
 - [x] Bounded ecosys/1 envelope and payload validator for hello, ping/pong, text and receipts
-- [ ] Expose message validation through each platform ABI and bind sender IDs to authenticated peer identities
+- [x] Expose bounded message validation through Android JNI and iOS/Windows C ABIs; bind sender IDs to the authenticated Noise static key
+- [ ] Route validated hello/text/receipts into each platform UI
 - [ ] Fuzzing and independent cryptographic review
 
 ## Android
@@ -19,7 +20,8 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Rust JNI binding for identity, Noise XX, SAS, mutual confirmation and frame API
 - [x] Android Keystore AES-256-GCM protection for identity and trust pins
 - [x] Live RFCOMM Noise XX pairing and authenticated Rust frame read/write (PRs #100, #102)
-- [ ] Integrate shared message validation and route hello/text/receipts into UI
+- [x] Validate inbound RFCOMM envelopes and bind sender to the authenticated Noise peer
+- [ ] Route validated hello/text/receipts into UI
 - [ ] Validate Android ↔ iOS and Android ↔ Windows pairing on physical devices
 
 ## Windows
@@ -27,7 +29,8 @@ slice; it does not imply physical-device validation or production security certi
 - [x] .NET 8 client with RFCOMM and BLE GATT transport
 - [x] Windows C ABI and DPAPI CurrentUser-protected identity/trust pins
 - [x] Live RFCOMM/BLE GATT Noise XX pairing and authenticated frame read/write (PRs #99, #101, #103)
-- [ ] Integrate shared message validation and route hello/text/receipts into UI
+- [x] Validate inbound BLE envelopes and bind sender to the authenticated Noise peer
+- [ ] Route validated hello/text/receipts into UI
 
 ## iOS / iPadOS
 

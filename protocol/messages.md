@@ -21,7 +21,7 @@ Fields:
 - `protocol`: required; current value `ecosys/1`
 - `type`: required message type
 - `messageId`: required unique message ID
-- `sender`: required stable Ecosys device ID
+- `sender`: required stable Ecosys device ID, encoded as `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the sender's 32-byte Noise static public key
 - `timestamp`: required Unix epoch time in milliseconds
 - `payload`: required type-specific object
 
@@ -31,7 +31,7 @@ guessing the field layout from the envelope.
 
 ## Validation implementation boundary
 
-The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 65,535 bytes, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. A valid envelope is not proof of identity: each platform MUST compare `sender` with the device ID bound to the authenticated Noise peer before routing. This validator is implemented in the shared Rust crate; platform FFI, peer binding, message dispatch and user-visible messaging remain disabled until integrated and tested.
+The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback; UI routing and outbound message construction remain disabled pending the next integration slice.
 
 ## Core messages
 

@@ -383,6 +383,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                 defer {
                     if !plaintext.isEmpty { plaintext.resetBytes(in: 0..<plaintext.count) }
                 }
+                try session.validateMessage(plaintext)
                 onSecurePayloadReceived?(plaintext)
                 status = "Authentifizierter BLE-Frame empfangen."
             } catch {

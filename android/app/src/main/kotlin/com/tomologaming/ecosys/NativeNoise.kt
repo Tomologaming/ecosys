@@ -34,6 +34,7 @@ class NativeNoise {
     private external fun nativeDecrypt(handle: Long, ciphertext: ByteArray): ByteArray?
     private external fun nativeSessionEncryptFrame(handle: Long, plaintext: ByteArray): ByteArray?
     private external fun nativeSessionDecryptFrame(handle: Long, frame: ByteArray): ByteArray?
+    private external fun nativeSessionValidateMessage(handle: Long, message: ByteArray): Boolean
     private external fun nativeFreeHandshake(handle: Long)
     private external fun nativeFreePending(handle: Long)
     private external fun nativeFreeSession(handle: Long)
@@ -201,6 +202,11 @@ class NativeNoise {
             close()
             throw error
         }
+
+        /** Validates ecosys/1 and binds sender to the authenticated remote Noise key. */
+        @Synchronized
+        fun validateMessage(message: ByteArray): Boolean =
+            owner.nativeSessionValidateMessage(requireHandle(), message)
 
         private fun requireHandle(): Long =
             handle.takeIf { it != 0L } ?: error("Secure Noise session has been closed.")

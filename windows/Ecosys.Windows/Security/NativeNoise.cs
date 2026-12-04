@@ -136,6 +136,9 @@ public sealed class NativeNoise
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_decrypt_frame", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionDecryptFrame(IntPtr handle, [In] byte[] frame, nuint frameLength, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_validate_message", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int SessionValidateMessage(IntPtr handle, [In] byte[] message, nuint messageLength);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_close", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void SessionClose(IntPtr handle);
 
@@ -435,6 +438,19 @@ public sealed class NativeNoise
             {
                 Close();
                 throw;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+
+        public bool ValidateMessage(ReadOnlySpan<byte> message)
+        {
+            var bytes = message.ToArray();
+            try
+            {
+                return NativeMethods.SessionValidateMessage(RequireHandle(), bytes, (nuint)bytes.Length) == 0;
             }
             finally
             {

@@ -117,6 +117,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
                 var plaintext = session.DecryptFrame(message.Span);
                 try
                 {
+                    if (!session.ValidateMessage(plaintext))
+                        throw new InvalidDataException("Authenticated ecosys/1 message is invalid or its sender does not match the Noise peer.");
                     SecurePayloadReceived?.Invoke(plaintext);
                 }
                 finally
