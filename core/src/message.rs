@@ -212,6 +212,72 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
     Ok(())
 }
 
+/// Serialize a bounded ecosys/1 text envelope for an authenticated sender.
+///
+/// `sender` must be derived from the local Noise static public key with
+/// `device_id_from_static_key`. The caller supplies a unique message ID
+/// and Unix-millisecond timestamp.
+pub fn encode_text_message(
+    message_id: &str,
+    sender: &str,
+    timestamp: i64,
+    text: &str,
+) -> Result<Vec<u8>, CoreError> {
+    encode_envelope(
+        "text",
+        message_id,
+        sender,
+        timestamp,
+        serde_json::json!({ "text": text }),
+    )
+}
+
+/// Serialize a delivery receipt for one previously received text message.
+pub fn encode_delivery_receipt(
+    message_id: &str,
+    sender: &str,
+    timestamp: i64,
+    received_message_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    encode_envelope(
+        "receipt",
+        message_id,
+        sender,
+        timestamp,
+        serde_json::json!({
+            "receivedMessageId": received_message_id,
+            "status": "delivered"
+        }),
+    )
+}
+
+fn encode_envelope(
+    message_type: &str,
+    message_id: &str,
+    sender: &str,
+    timestamp: i64,
+    payload: Value,
+) -> Result<Vec<u8>, CoreError> {
+    if !valid_identifier(message_id) || !valid_identifier(sender) || timestamp < 0 {
+        return Err(CoreError::InvalidMessage);
+    }
+    let envelope = serde_json::json!({
+        "protocol": PROTOCOL_V1,
+        "type": message_type,
+        "messageId": message_id,
+        "sender": sender,
+        "timestamp": timestamp,
+        "payload": payload,
+    });
+    let encoded = serde_json::to_vec(&envelope).map_err(|_| CoreError::InvalidMessage)?;
+    if encoded.len() > MAX_ENVELOPE_BYTES {
+        return Err(CoreError::InvalidMessage);
+    }
+    // Reuse the inbound parser so outbound and inbound schema rules cannot drift.
+    ValidatedMessage::parse(&encoded)?;
+    Ok(encoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
