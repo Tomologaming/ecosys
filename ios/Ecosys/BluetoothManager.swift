@@ -71,6 +71,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
         super.init()
         knownPeers = peerStore.list
+        onSecurePayloadReceived = { [weak self] payload in
+            self?.handleSecurePayload(payload)
+        }
         central = CBCentralManager(delegate: self, queue: .main)
         peripheralManager = CBPeripheralManager(delegate: self, queue: .main)
     }
@@ -139,6 +142,37 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     // MARK: - Sending
+
+    /// Decodes only after the Rust session has authenticated, validated and peer-bound the envelope.
+    private func handleSecurePayload(_ data: Data) {
+        guard
+            let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let kind = envelope["type"] as? String,
+            let payload = envelope["payload"] as? [String: Any]
+        else { return }
+
+        switch kind {
+        case "hello":
+            let name = payload["deviceName"] as? String ?? "Ecosys-Gerät"
+            let platform = payload["platform"] as? String ?? "unbekannte Plattform"
+            status = "\(name) (\(platform)) ist Noise-authentifiziert."
+            lastMessage = "Sicheres Hello von \(name) (\(platform))"
+        case "text":
+            guard let text = payload["text"] as? String else { return }
+            lastMessage = text
+            status = "Sichere Nachricht empfangen."
+        case "receipt":
+            let messageID = payload["receivedMessageId"] as? String ?? "unbekannt"
+            lastMessage = "Zustellung bestätigt: \(messageID)"
+            status = "Zustellbestätigung authentifiziert empfangen."
+        case "ping":
+            lastMessage = "Authentifizierter Ping empfangen."
+        case "pong":
+            lastMessage = "Authentifizierter Pong empfangen."
+        default:
+            break
+        }
+    }
 
     func sendHello() {
         lastMessage = "Textnachrichten bleiben gesperrt, bis das ecosys/1-Nachrichtenprotokoll angebunden ist."

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
@@ -795,10 +796,51 @@ internal sealed class EcosysForm : Form
 
     private void OnMessage(string raw)
     {
-        // BluetoothTransport must only raise MessageReceived for authenticated,
-        // decrypted application bytes. Its legacy parser is intentionally off.
-        AddLog("Unverschlüsselte eingehende Nutzdaten verworfen");
-        SetStatus(SecureSessionGate.BlockedReason);
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnMessage(raw));
+            return;
+        }
+
+        // BluetoothTransport raises this event only after Noise decryption, Rust schema
+        // validation, replay protection and sender-to-peer binding have succeeded.
+        try
+        {
+            using var document = JsonDocument.Parse(raw);
+            var root = document.RootElement;
+            var kind = root.GetProperty("type").GetString();
+            var payload = root.GetProperty("payload");
+            switch (kind)
+            {
+                case "hello":
+                {
+                    var name = payload.GetProperty("deviceName").GetString() ?? "Ecosys-Gerät";
+                    var platform = payload.GetProperty("platform").GetString() ?? "unbekannte Plattform";
+                    connectionTitle.Text = name;
+                    connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
+                    AddLog($"Sicheres Hello von {name} ({platform})");
+                    SetStatus($"{name} ist sicher verbunden");
+                    break;
+                }
+                case "text":
+                    AddLog($"Sichere Nachricht: {payload.GetProperty("text").GetString()}");
+                    break;
+                case "receipt":
+                    AddLog($"Zustellung bestätigt: {payload.GetProperty("receivedMessageId").GetString()}");
+                    break;
+                case "ping":
+                    AddLog("Authentifizierter Ping empfangen");
+                    break;
+                case "pong":
+                    AddLog("Authentifizierter Pong empfangen");
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            // Fail closed: never display or log an envelope that cannot be rendered safely.
+            SetStatus("Authentifizierte Nachricht konnte nicht dargestellt werden.");
+        }
     }
 
     private void SetStatus(string message)

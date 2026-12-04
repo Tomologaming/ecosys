@@ -1,5 +1,6 @@
 using Ecosys.Windows.Security;
 using System.Security.Cryptography;
+using System.Text;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -75,6 +76,10 @@ public sealed class BluetoothTransport : ITransport
         {
             // Subscribers must consume synchronously; the coordinator zeroes plaintext on callback return.
             SecurePayloadReceived?.Invoke(payload);
+            // The coordinator has already authenticated, schema-validated and peer-bound this envelope.
+            // Raise the legacy-shaped event only with this validated secure payload, never raw transport bytes.
+            var message = new UTF8Encoding(false, true).GetString(payload.Span);
+            MessageReceived?.Invoke(this, message);
         };
         noiseCoordinator.Failed += (_, message) =>
         {

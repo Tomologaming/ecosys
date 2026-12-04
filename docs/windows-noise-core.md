@@ -1,5 +1,7 @@
 # Windows Rust Noise integration
 
+**Current status (4 December 2026):** Windows RFCOMM and BLE GATT now use the live Rust Noise frame API in both directions. The coordinator validates `ecosys/1`, binds sender IDs to the authenticated remote static key and applies replay protection before forwarding validated hello/text/receipt messages to the UI. Outbound user-content sending remains disabled.
+
 ## Delivered in this branch
 
 - core/src/windows_ffi.rs exposes a Windows-named C ABI that forwards into the same Rust Noise

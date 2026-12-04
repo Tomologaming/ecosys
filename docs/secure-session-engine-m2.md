@@ -1,8 +1,6 @@
 # Secure Session Engine — M2 core slice
 
-**Status:** Implemented in the shared Rust core. JNI, iOS C ABI and Windows C ABI bindings exist.
-Only iOS currently drives a live platform Noise XX pairing handshake. No native platform's live
-application-data path is connected to the authenticated frame API yet.
+**Status (4 December 2026):** Implemented in the shared Rust core and integrated into Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. All three platforms decrypt and validate `ecosys/1` messages, enforce authenticated sender binding/replay protection and route validated hello/text/receipt messages to their UI.
 
 ## Scope delivered
 
@@ -22,13 +20,12 @@ application-data path is connected to the authenticated frame API yet.
 
 - Android: JNI exposes identity generation, Noise XX, SAS, encrypted mutual pairing confirmation,
   pinned-key authorization and encrypted frame operations. Android Keystore protects identity and
-  trust data. The live RFCOMM reader/writer does not yet invoke these methods.
+  trust data. The live RFCOMM reader/writer invokes the Rust frame API and message validator before its synchronous UI callback.
 - iOS/iPadOS: C ABI and Swift ownership wrappers expose the same operations. Device-only Keychain
-  stores the static identity and remote pins. CoreBluetooth drives Noise XX/SAS pairing, but its
-  authenticated frame methods are not connected to the app-data receive/send path.
+  stores the static identity and remote pins. CoreBluetooth drives Noise XX/SAS pairing and authenticated frame read/write; the receive path validates and routes supported messages before returning.
 - Windows: the Windows-named C ABI forwards to the same Rust FFI state machine. A typed .NET
   wrapper owns handshake/pending/session handles, and DPAPI CurrentUser protects identity and pins.
-  The live RFCOMM/GATT transport does not yet call this wrapper.
+  The live RFCOMM/GATT transport calls this wrapper for authenticated frame read/write and message validation.
 
 ## Security boundary
 
@@ -52,11 +49,8 @@ a frame boundary or a successful build is not authentication.
 
 ## Still out of scope
 
-- Live Android RFCOMM Noise orchestration, SAS UI and authenticated framing.
-- Live Windows RFCOMM/GATT Noise orchestration, SAS UI and authenticated framing.
-- Authenticated application message routing, clipboard/file transfer and transfer resume.
+- Outbound user-facing text messaging and delivery-receipt generation.
+- Clipboard/file transfer, consent controls and transfer resume.
 - Physical-device interoperability validation, fuzzing and independent cryptographic review.
 
-**No client send gate is opened by this change.** Application data remains disabled until both
-endpoints complete the same authenticated Noise session and their transport adapters enforce
-this API end to end.
+**This change does not enable user-initiated content sending.** The authenticated frame channel and receive-side validated UI routing are integrated; outbound text, clipboard and file workflows remain disabled until their consent controls and end-to-end tests are complete.

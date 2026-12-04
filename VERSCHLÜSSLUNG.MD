@@ -1,5 +1,7 @@
+> **Aktualisierung 04.12.2026 (maßgeblicher Implementierungsstand):** Die nachfolgende historische Tabelle und der ursprüngliche Meilensteinplan sind an mehreren Stellen überholt. Android RFCOMM, Windows RFCOMM/BLE GATT und iOS BLE verwenden inzwischen live die authentifizierten Rust-Frame-APIs. Alle drei Plattformen validieren empfangene `ecosys/1`-Nachrichten im Rust-Core, binden die Sender-ID an den authentifizierten Noise-Static-Key, wenden Replay-Schutz an und leiten validierte `hello`-, `text`- und `receipt`-Nachrichten an die jeweilige UI weiter. Das ist zunächst **Empfang und Anzeige**; ausgehendes Text-Messaging, Zwischenablage und Dateiübertragung bleiben deaktiviert. Physische Cross-Platform-Tests, Fuzzing und unabhängiges Krypto-Review sind weiterhin offen. Für den aktuellen Stand sind `README.md` und `docs/roadmap.md` maßgeblich.
+
 Ecosys v1 – Implementierungsplan (BLE-Dateitransfer)
-Stand: 03. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll → Plattformen → Meilensteine → Tests → Risiken
+Stand: 04. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll → Plattformen → Meilensteine → Tests → Risiken
 
 > **Wichtig – Ist-Stand hat Vorrang:** Dieses Dokument hält das ursprüngliche Zielbild und den
 > geplanten Meilensteinablauf fest. Die folgende Übersicht beschreibt den tatsächlichen
@@ -12,17 +14,17 @@ Stand: 03. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll 
 | Bereich | Tatsächlicher Stand | Noch offen |
 |---|---|---|
 | Rust-Core | Noise XX, SAS/Pairing/Trust, SecureSession, AEAD-Frames und begrenzter FrameDecoder implementiert; PR #96 gemerged | Fuzzing, unabhängiges Krypto-Review |
-| Android | JNI und Android-Keystore-Speicher implementiert; PR #95 gemerged | Live-Noise-Handshake über RFCOMM, SAS-UI, sichere Frames |
-| iOS/iPadOS | Swift-C-ABI, Keychain und Live-CoreBluetooth-Noise-XX/SAS-Pairing; PRs #97/#98 gemerged | echte Gerätevalidierung, Frames im App-Datenpfad |
-| Windows | Windows-C-ABI, .NET-Handle-Wrapper und DPAPI-CurrentUser-Speicher im aktuellen Integrations-PR | Live-Handshake über RFCOMM/GATT, SAS-UI, Frames im App-Datenpfad |
+| Android | JNI, Keystore, Live-RFCOMM-Noise-XX/SAS und authentifizierte Frames; empfangene Nachrichten werden validiert und an die UI geroutet | physische Interoperabilität, ausgehender Nachrichtenversand |
+| iOS/iPadOS | Swift-C-ABI, Keychain, Live-CoreBluetooth-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | echte Gerätevalidierung, ausgehender Nachrichtenversand |
+| Windows | C-ABI, .NET-Wrapper, DPAPI, Live-RFCOMM/BLE-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | physische Interoperabilität, ausgehender Nachrichtenversand |
 | Web Bluetooth | Discovery und lokale Datei-Vorschau | sicherer Handshake und verschlüsselte Übertragung |
-| Text/Dateien | Nachrichtenschema und lokale Share-Staging-Flows vorhanden | keine Plattform darf App-Nutzdaten aktuell senden oder empfangen |
+| Text/Dateien | Empfangene ecosys/1-Textnachrichten werden nach Authentifizierung und Validierung in der UI angezeigt; lokale Share-Staging-Flows vorhanden | ausgehendes Text-Messaging, Zwischenablage und sichere Dateiübertragung |
 
 **Sicherheitsgrenze:** Eine Bluetooth-Verbindung, gespeicherte lokale Freigabe, erzeugte Identität
 oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Auf iOS läuft der Live-
 Handshake; die authentifizierte Sitzung wird jedoch noch nicht für App-Frames verwendet. Android
 und Windows haben bereits den Rust-Core angebunden, aber noch keinen Live-Handshake in ihren
-Bluetooth-Readern/-Writern. Alle App-Daten bleiben daher fail-closed.
+Bluetooth-Readern/-Writern. Nur empfangene, authentifizierte und validierte `hello`-/`text`-/`receipt`-Nachrichten werden angezeigt. Ausgehende Nutzdaten, Zwischenablage und Dateien bleiben bis zur separaten Freigabe und Ende-zu-Ende-Validierung gesperrt.
 
 
 1. Ziel und Abgrenzung

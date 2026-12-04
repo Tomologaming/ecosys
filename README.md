@@ -3,23 +3,23 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform bindings, authenticated-peer sender binding and UI dispatch remain disabled pending integration. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
+Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform FFI validation, authenticated-peer sender binding and UI dispatch for validated hello/text/receipt messages are integrated. User-initiated text sending, clipboard and file transfer remain disabled pending their separate consent and end-to-end gates. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
-Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and UI routing remain pending. iOS has a
+Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and receive-side UI routing for hello/text/receipts are integrated; outbound user-content features remain disabled. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
 pairing flow with authenticated BLE frame I/O. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
-identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval and authenticated encrypted-frame I/O. All native platforms now authenticate opaque application frames through the shared Rust Noise session; application-message validation and UI routing are the remaining software gate. No plaintext Hello, clipboard, text, image or file payload is enabled. Physical-device
+identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval and authenticated encrypted-frame I/O. All native platforms authenticate and validate received application frames through the shared Rust Noise session; validated hello, text and receipt events are routed to their native UIs. No plaintext Hello, clipboard, text, image or file payload is enabled; outbound user-content sending remains disabled. Physical-device
 pairing, cross-platform interoperability, fuzzing and independent cryptographic review remain
 outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
 Share Extension and Web Bluetooth bridge remain local-only.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing and authenticated encrypted-frame read/write; app-message routing disabled |
-| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and authenticated encrypted frame read/write; app-message routing and user-content sharing remain disabled |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; app-message routing and Share Extension sending disabled |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing integrated; user-content sending disabled |
+| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and authenticated encrypted frame read/write; validated hello/text/receipt receive routing integrated; user-content sending remains disabled |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing integrated; Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
-| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; authenticated frame I/O integrated into Android, Windows and iOS transports; `ecosys/1` app routing pending |
+| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; authenticated frame I/O, bounded `ecosys/1` validation, peer binding and receive-side UI routing integrated on Android, Windows and iOS; outbound user-content features pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
 
 ## Projekt-Checkliste
@@ -34,7 +34,7 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Android-RFCOMM: authentifizierte Rust-Frame-Ein-/Ausgabe mit separatem Frame-Readiness-Gate (PR #102)
 - [x] Windows-RFCOMM/BLE GATT und iOS-BLE: authentifizierte Frame-Ein-/Ausgabe (PR #103)
 - [x] Gemeinsamer Rust-Validator für begrenzte `ecosys/1`-Nachrichten (Hello, Ping/Pong, Text, Zustellbestätigung)
-- [ ] Plattform-FFI, Bindung der Sender-ID an den authentifizierten Peer und Routing der `ecosys/1`-Nachrichten
+- [x] Plattform-FFI, Bindung der Sender-ID an den authentifizierten Peer und Routing validierter Hello-/Text-/Receipt-Nachrichten in die Android-, Windows- und iOS-Oberflächen
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
 - [ ] Fuzzing und unabhängige kryptografische Prüfung

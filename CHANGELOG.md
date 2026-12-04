@@ -8,6 +8,10 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Routed authenticated, Rust-validated `ecosys/1` hello, text and delivery-receipt messages into the Android, Windows and iOS UI surfaces. Each platform performs only presentation decoding after the shared core has authenticated the Noise frame, bound the sender to the remote static key and applied replay protection. This enables receive-side display only; user-initiated text sending, clipboard and file transfer remain disabled.
+
+
+### Added
 - Added shared Rust encoders for bounded `ecosys/1` text and delivery-receipt envelopes. They validate outbound envelopes with the inbound parser and derive sender IDs internally from the local Noise static public key. Message IDs and timestamps remain caller-supplied; platform send paths remain disabled until integration.
 
 ### Added

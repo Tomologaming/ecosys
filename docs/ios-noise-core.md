@@ -2,7 +2,7 @@
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
 **Status:** Rust/Swift bridge, device-only Keychain identity/trust storage and live CoreBluetooth Noise XX/SAS pairing are merged on main (PRs #97 and #98). The corrected PR #98 iOS build passed CI; signed physical-device validation remains pending.
-**Not included:** `ecosys/1` application-message validation/routing or user-content transfer.
+**Current status (4 December 2026):** The live BLE receive path uses Rust authenticated frame decryption, `ecosys/1` validation, sender binding and replay protection, then routes validated hello/text/receipt messages into the SwiftUI surface. Outbound user-content transfer remains disabled.
 
 ## Architecture
 

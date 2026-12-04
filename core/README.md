@@ -20,27 +20,19 @@ open Bluetooth sockets or access platform storage directly.
 
 ## Platform status
 
-Android loads this crate through JNI and persists its static Noise identity wrapped by
-Android Keystore. The JNI surface can invoke handshake, pairing and encrypted-session
-operations. The live RFCOMM handshake driver and the new framed session API are not
-connected to the Android socket reader/writer.
+- Android: JNI + Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated in Rust, sender-bound to the authenticated remote static key, replay-checked and synchronously routed to the Android UI.
+- iOS/iPadOS: C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated and routed to the SwiftUI surface.
+- Windows: C ABI + .NET owner wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated and routed to the Windows UI.
+- Web Bluetooth remains local discovery/staging only; it has no Noise binding or secure application-data path.
 
-Android loads this crate through JNI and Android Keystore. The iOS app now has a C ABI, Swift
-ownership wrappers and device-only Keychain storage for its static Noise identity and remote-key
-pins. Neither platform has connected the core to its live Bluetooth socket/reader yet.
-
-Windows still needs a native binding and protected identity/trust storage.
-All native and Web Bluetooth clients remain fail-closed: a Bluetooth connection is
-only a transport state and does not authorize HELLO, clipboard, file or other
-application data. No client send gate is opened by the core-only M2 work.
+The Rust session owns schema validation, sender binding and bounded per-session replay protection. Platform shells decode only the already-validated JSON fields needed for presentation. Receive-side UI routing does not enable outbound user-content sending.
 
 ## Not implemented yet
 
-- Live RFCOMM/GATT handshake and authenticated read/write loops on Android, Windows and iOS.
-- Windows CNG/DPAPI identity/trust adapters; Android and iOS device-backed
-  storage still needs physical-device and recovery tests.
-- Handshake deadlines, per-peer retry/rate limiting, and platform lifecycle orchestration.
-- Persistent peer metadata, changed-key warning UI and cross-platform pairing UX.
+- Outbound user-facing text message and receipt generation/dispatch.
+- Physical-device and recovery validation for Android, iOS and Windows protected identity/trust storage.
+- Per-peer retry/rate limiting and platform lifecycle orchestration.
+- Persistent peer metadata and cross-platform pairing UX improvements.
 - Transfer state machine, chunk/ACK/resume, file hashing and quarantine handling.
 - Fuzz targets, property tests, MITM/interoperability harness and independent cryptographic review.
 
