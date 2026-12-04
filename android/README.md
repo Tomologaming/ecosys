@@ -23,7 +23,7 @@ closed.
 
 ## Not connected yet
 
-The live RFCOMM reader now decrypts complete frames through the Rust session, validates the bounded `ecosys/1` envelope, binds `sender` to the authenticated Noise static key and applies replay protection before invoking the app callback. The Activity routes validated hello, text and receipt events into its UI. Outbound text sending, clipboard and file transfer remain disabled. A generated identity or connected RFCOMM socket is not an authenticated peer.
+The live RFCOMM reader now decrypts complete frames through the Rust session, validates the bounded `ecosys/1` envelope, binds `sender` to the authenticated Noise static key and applies replay protection before invoking the app callback. The Activity routes validated hello, text and receipt events into its UI. User-initiated text sends use the shared Rust envelope encoder and authorized Noise frame API; received text triggers a Rust-encoded delivery receipt. Clipboard and file transfer remain disabled. A generated identity or connected RFCOMM socket is not an authenticated peer.
 
 ## Build and tests
 
