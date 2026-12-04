@@ -8,6 +8,14 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Expanded Rust core fuzzing to three targets: bounded `ecosys/1` parsing with authenticated-peer sender binding and replay-guard checks, incremental frame decoding, and bounded delivery-receipt ledger behavior.
+- Added checked-in seed corpora for valid and invalid envelopes, an 8 KiB framed payload and the receipt-ledger eviction boundary.
+- Added per-target 45-second pull-request/push smoke campaigns and weekly/manual 10-minute campaigns, with crash reproducers uploaded as CI artifacts for 30 days.
+
+### Security
+- Fuzzing now exercises the successful peer-binding/replay path and receipt-ledger capacity boundary as well as malformed parser/frame inputs. These campaigns are regression testing only; independent cryptographic review, physical-device interoperability and longer continuous campaigns remain outstanding.
+
+### Added
 - Integrated user-initiated encrypted `ecosys/1` text messaging on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. Outbound envelopes are created by the shared Rust encoder and sent only through the authorized Rust Noise session; each platform tracks outgoing IDs after successful transport writes.
 - Added automatic delivery receipts on all three native clients. A receipt is generated only after authenticated decryption, peer binding, schema validation and replay checks; the shared per-session ledger marks only known outgoing IDs as delivered. Receipts confirm transport delivery, not that a person read the message.
 - Added pre-encryption transport-size checks for BLE. Oversized messages are rejected without consuming a Noise send nonce; BLE fragmentation remains a separate future task.
