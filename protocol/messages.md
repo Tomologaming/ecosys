@@ -31,7 +31,7 @@ guessing the field layout from the envelope.
 
 ## Validation implementation boundary
 
-The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback; UI routing and outbound message construction remain disabled pending the next integration slice.
+The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now provide a user-initiated text send path; each outbound envelope is encoded by the shared Rust encoder and encrypted by the authorized Rust session.
 
 ## Core messages
 
@@ -61,7 +61,7 @@ Payload contains a non-empty UTF-8 `text` string up to 16 KiB. Text MUST be sent
 
 The shared Rust core provides `encode_delivery_receipt` with the same envelope validation and sender-ID derivation from the local Noise static public key. Receipt generation and sending must occur only after a received text envelope has passed authenticated decryption, peer binding, schema validation and replay protection.
 
-Payload contains `receivedMessageId` and `status: "delivered"`. A receipt is meaningful only after the containing envelope has passed Noise authentication, sender binding, schema validation and replay protection. The Rust `DeliveryReceiptLedger` tracks at most 4,096 outgoing IDs in memory: a first matching receipt transitions a known pending ID to delivered; unknown, expired and duplicate receipts are ignored. The ledger is scoped to the caller's session lifetime. This is a transport-delivery acknowledgement, not a read receipt and not proof that a person viewed the message. Platform integration remains pending.
+Payload contains `receivedMessageId` and `status: "delivered"`. A receipt is meaningful only after the containing envelope has passed Noise authentication, sender binding, schema validation and replay protection. The Rust `DeliveryReceiptLedger` tracks at most 4,096 outgoing IDs in memory: a first matching receipt transitions a known pending ID to delivered; unknown, expired and duplicate receipts are ignored. The ledger is scoped to the caller's session lifetime and is owned by `SecureSession`. Successfully sent text IDs are registered only after the encrypted frame has been written; a validated receipt transitions a known pending ID to delivered. This is a transport-delivery acknowledgement, not a read receipt and not proof that a person viewed the message. All three native clients generate a receipt only after an incoming text envelope passes Noise authentication, sender binding, schema validation and replay protection.
 
 ### Pairing control
 
@@ -108,7 +108,7 @@ Rules:
 - A receiver MUST ignore a `clipboard.set` whose content it already placed on its own clipboard,
   and MUST NOT echo it back. This is what stops two devices from ping-ponging one value.
 - Clipboard content is user data and MUST be carried only in authenticated encrypted Noise frames.
-  Authenticated encrypted-frame transport is available, but the clipboard message validator, consent controls and UI routing are not implemented; the feature remains disabled.
+  Authenticated encrypted-frame transport is available, but the clipboard message validator, explicit per-peer consent controls and UI routing are not implemented; the feature remains disabled.
 
 ## File transfer
 
