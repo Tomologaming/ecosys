@@ -3,25 +3,21 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (3 December 2026): all native clients discover/connect over Bluetooth. User-facing
-application messages remain disabled; Android RFCOMM now has an authenticated opaque-frame channel,
-but the `ecosys/1` validator/router is not connected. The shared Rust Noise XX core provides the handshake,
+Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). User-facing application messages remain disabled until the `ecosys/1` validator/router and UI dispatch are connected. The shared Rust Noise XX core provides the handshake,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
 Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Application message validation and UI routing remain pending. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
-pairing flow. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
-identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval. Authenticated application frames are not yet connected. The iOS authenticated session
-is retained after pairing, but authenticated application frames are not connected to its receive/
-send loops. No plaintext Hello, clipboard, text, image or file payload is enabled. Physical-device
+pairing flow with authenticated BLE frame I/O. Windows now has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
+identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval and authenticated encrypted-frame I/O. All native platforms now authenticate opaque application frames through the shared Rust Noise session; application-message validation and UI routing are the remaining software gate. No plaintext Hello, clipboard, text, image or file payload is enabled. Physical-device
 pairing, cross-platform interoperability, fuzzing and independent cryptographic review remain
 outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
 Share Extension and Web Bluetooth bridge remain local-only.
 
 | Part | Path | State |
 |------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing; app-frame integration still disabled |
+| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing and authenticated encrypted-frame read/write; app-message routing disabled |
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and authenticated encrypted frame read/write; app-message routing and user-content sharing remain disabled |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing; authenticated app framing and Share Extension sending disabled |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; app-message routing and Share Extension sending disabled |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; iOS, Android and Windows Noise pairing integrated; authenticated app-frame paths pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
@@ -36,7 +32,7 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [x] Android-RFCOMM-Handshake, SAS-Freigabe und verschlüsselte gegenseitige Bestätigung ([PR #100](https://github.com/Tomologaming/ecosys/pull/100))
 - [x] Windows-Noise-Handshake über RFCOMM und BLE GATT mit SAS-Bestätigung ([PR #101](https://github.com/Tomologaming/ecosys/pull/101))
 - [x] Android-RFCOMM: authentifizierte Rust-Frame-Ein-/Ausgabe mit separatem Frame-Readiness-Gate (PR #102)
-- [ ] Windows-RFCOMM/BLE GATT und iOS-BLE: authentifizierte Frame-Ein-/Ausgabe
+- [x] Windows-RFCOMM/BLE GATT und iOS-BLE: authentifizierte Frame-Ein-/Ausgabe (PR #103)
 - [ ] Validierung und Routing der `ecosys/1`-Anwendungsnachrichten
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [ ] Sichere Text-, Zwischenablage- und Dateiübertragung
