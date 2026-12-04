@@ -41,11 +41,11 @@ protocol.
 | Platform | Rust binding and protected identity | Live Noise pairing | Authenticated application frames |
 |---|---|---|---|
 | Android | Implemented (JNI + Keystore) | Implemented over RFCOMM | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
-| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented; physical validation pending |
+| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, encrypted text send and delivery receipts; physical validation pending |
 | Windows | Implemented (C ABI + .NET + DPAPI) | Implemented over RFCOMM and BLE GATT | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
 | Web | None | Not implemented | Disabled |
 
-A transport connection never authenticates a peer. All three native transports now authenticate/decrypt frames through the shared Rust session, validate `ecosys/1`, bind sender IDs to the remote Noise static key and reject replayed message IDs before dispatch. Validated hello, text and receipt messages are routed to the native UI. Outbound user-content sending, clipboard and file transfer remain disabled.
+A transport connection never authenticates a peer. All three native transports now authenticate/decrypt frames through the shared Rust session, validate `ecosys/1`, bind sender IDs to the remote Noise static key and reject replayed message IDs before dispatch. Validated hello, text and receipt messages are routed to the native UI. User-initiated text is encoded by Rust and sent only through the authenticated Noise session; validated receipts update the session-scoped delivery ledger. Clipboard and file transfer remain disabled.
 
 ## Security state and release gate
 
@@ -54,5 +54,5 @@ The intended progression is:
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
 Only the final state may permit application data, and only through the Rust encrypted-frame API.
-No platform may fall back to plaintext. Before enabling outbound text or files, complete consent controls and send-path integration, then validate disconnect/reconnect behavior and pass cross-platform negative/interoperability tests. Physical device validation,
+No platform may fall back to plaintext. Before enabling clipboard or files, implement explicit per-peer consent and their dedicated send paths, then validate disconnect/reconnect behavior and pass cross-platform negative/interoperability tests. Physical device validation,
 fuzzing and independent cryptographic review remain release gates.
