@@ -36,9 +36,8 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
-    /// Application data remains disabled until authenticated app framing and
-    /// every platform receive path are integrated, even after Noise authorization.
     /// User-facing sends stay disabled until ecosys/1 validation and routing are connected.
+    /// The lower-level authenticated frame channel is available independently.
     var canSend: Bool { false }
 
     var canExchangeAuthenticatedFrames: Bool {
@@ -334,8 +333,8 @@ final class BluetoothManager: NSObject, ObservableObject {
         areApplicationFramesReady = false
     }
 
-    /// All pre-authentication BLE bytes are exclusively Noise handshake/control
-    /// messages. App payloads are not parsed or accepted by this transport yet.
+    /// Before authorization, BLE bytes are exclusively Noise handshake/control messages.
+    /// Afterwards, only Rust-authenticated encrypted frames reach the payload callback.
     // MARK: - Known devices
 
     /// Legacy local approval only; never use this as a cryptographic identity check.
