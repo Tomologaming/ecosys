@@ -155,10 +155,7 @@ legacy plaintext transport.
 
 ECS1 describes legacy transport framing and is **not encryption or peer authentication**. The
 current secure core uses a bounded two-byte big-endian length prefix around a Noise ciphertext
-frame. The live iOS Noise handshake currently exchanges complete Noise messages directly over
-CoreBluetooth and fails closed if a message exceeds the negotiated ATT payload limit; fragmentation
-of Noise handshake messages is not implemented. Android/Windows live Noise transports and all
-authenticated application-frame readers/writers remain outstanding.
+frame. The live iOS Noise handshake exchanges complete Noise messages directly over CoreBluetooth and fails closed if a message exceeds the negotiated ATT payload limit; fragmentation of Noise handshake messages is not implemented. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now use authenticated application-frame readers/writers. BLE application messages are rejected before encryption when they exceed the negotiated ATT limit; application-layer fragmentation remains outstanding.
 
 Do not feed ECS1/JSON bytes into the Noise parser or treat an ECS1 frame boundary as authenticated.
 
