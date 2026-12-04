@@ -24,9 +24,9 @@ werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunde
 
 | Plattform | Noise-Core / Schlüsselablage | Live-Handshake | App-Daten |
 |---|---|---|---|
-| Android | Rust JNI + Android Keystore | Noch nicht mit RFCOMM verbunden | Gesperrt |
-| Windows | Rust C ABI + .NET + DPAPI CurrentUser (Integrationszweig) | Noch nicht mit RFCOMM/GATT verbunden | Gesperrt |
-| iOS/iPadOS | Swift C ABI + device-only Keychain | Noise XX/SAS über CoreBluetooth implementiert; Hardwaretests offen | Gesperrt |
+| Android | Rust JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| Windows | Rust C ABI + .NET + DPAPI CurrentUser | Live RFCOMM und BLE GATT Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
 | Web | Keine Noise-Bindung | Nicht implementiert | Gesperrt |
 
 ## Was aktuell bewusst gesperrt ist
