@@ -36,6 +36,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -607,7 +608,8 @@ class MainActivity : ComponentActivity() {
                 noiseCore = nativeNoise,
                 noiseIdentity = noiseIdentity,
                 identityStore = noiseIdentityStore,
-                requestPairingApproval = ::requestNoisePairingApproval
+                requestPairingApproval = ::requestNoisePairingApproval,
+                onMessageReceived = ::handleSecureMessage
             ).also { it.startServer() }
         } else {
             setStatus("Bereit für Geräte in der Nähe")
@@ -670,6 +672,41 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
             putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
         })
+    }
+
+    /** Called synchronously after Rust authenticated, schema-validated and peer-bound the payload. */
+    private fun handleSecureMessage(bytes: ByteArray) {
+        val envelope = try {
+            JSONObject(String(bytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            return
+        }
+        val kind = envelope.optString("type")
+        val payload = envelope.optJSONObject("payload") ?: return
+        val sender = envelope.optString("sender", "Unbekanntes Gerät")
+        val action: () -> Unit = when (kind) {
+            "hello" -> {
+                val deviceName = payload.optString("deviceName", "Ecosys-Gerät")
+                val platform = payload.optString("platform", "unbekannte Plattform")
+                {
+                    connectionDetail.text = "$deviceName ($platform) · Noise-authentifizierter Peer"
+                    setStatus("$deviceName ist sicher verbunden")
+                    addLog("Sicheres Hello von $deviceName ($platform)")
+                }
+            }
+            "text" -> {
+                val message = payload.optString("text")
+                { addLog("Sichere Nachricht: $message") }
+            }
+            "receipt" -> {
+                val receivedId = payload.optString("receivedMessageId")
+                { addLog("Zustellung bestätigt: $receivedId") }
+            }
+            "ping" -> { { addLog("Authentifizierter Ping empfangen") } }
+            "pong" -> { { addLog("Authentifizierter Pong empfangen") } }
+            else -> return
+        }
+        runOnUiThread { action() }
     }
 
     private fun sendHello() {
