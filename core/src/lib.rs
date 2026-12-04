@@ -9,6 +9,7 @@ pub mod hello;
 pub mod message;
 pub mod noise;
 pub mod pairing;
+pub mod receipts;
 pub mod session;
 pub mod trust;
 pub mod android_jni;
@@ -19,6 +20,7 @@ pub use hello::HelloPayload;
 pub use message::{MessageKind, ValidatedMessage};
 pub use noise::{generate_static_keypair, GeneratedIdentity, HandshakeRole, NoiseHandshake, PendingSession, ECOSYS_SERVICE_UUID_BYTES};
 pub use pairing::PairingCode;
+pub use receipts::{DeliveryReceiptLedger, DeliveryStatus, MAX_PENDING_DELIVERIES};
 pub use session::SecureSession;
 pub use trust::{InMemoryTrustStore, TrustStore};
 
