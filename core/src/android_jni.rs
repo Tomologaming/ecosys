@@ -260,6 +260,28 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeDecrypt(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionEncryptFrame(
+    mut env: JNIEnv, _this: JObject, handle: jlong, plaintext: JByteArray,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let plaintext = Zeroizing::new(bytes(&mut env, plaintext).ok()?);
+        let frame = with_session(handle, |session| session.encrypt_frame(&plaintext).ok())??;
+        Some(byte_array(&mut env, &frame))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionDecryptFrame(
+    mut env: JNIEnv, _this: JObject, handle: jlong, frame: JByteArray,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let frame = bytes(&mut env, frame).ok()?;
+        let plaintext = Zeroizing::new(with_session(handle, |session| session.decrypt_frame(&frame).ok())??);
+        Some(byte_array(&mut env, &plaintext))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFreeHandshake(
     _env: JNIEnv, _this: JObject, handle: jlong,
 ) {

@@ -19,7 +19,9 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Fail-closed transport and application-data gate
 - [x] Drive Noise XX from the live RFCOMM reader/writer (PR #100)
 - [x] Add Android SAS confirmation/rejection UI, encrypted mutual confirmation and pinned-key reconnect checks (PR #100)
-- [ ] Connect authenticated frame decoder and encrypted application messages
+- [x] Connect authenticated Rust frame reader/writer to Android RFCOMM with a separate readiness gate (PR #102)
+- [ ] Validate and route `ecosys/1` application messages
+- [ ] Connect authenticated frame reader/writer to Windows RFCOMM/GATT and iOS BLE
 - [ ] Validate Android ↔ iOS and Android ↔ Windows pairing on physical devices
 
 ## Windows
@@ -58,7 +60,7 @@ slice; it does not imply physical-device validation or production security certi
 
 ## Current hard gate
 
-Clipboard, text, images and files remain disabled on all native platforms. A successful build, a
+Clipboard, text UI, images and files remain disabled on all native platforms. Android RFCOMM now has an authenticated opaque-payload frame path; Windows and iOS remain fail-closed. A successful build, a
 Bluetooth connection, local history approval, a generated identity or completion of a Noise
 handshake by itself does not authorize application data. The Rust session must be authorized and
 the encrypted frame API must be used on both live endpoints before any send gate is opened.

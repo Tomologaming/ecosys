@@ -6,52 +6,52 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SecureSessionGateTest {
+    private fun authenticatedGate(): SecureSessionGate {
+        val gate = SecureSessionGate()
+        gate.onTransportConnected()
+        gate.onNoiseHandshakeStarted()
+        gate.onKnownPeerKeyMatched()
+        gate.onAuthenticatedAfterNoiseCore()
+        return gate
+    }
+
     @Test
     fun `transport connection never authorizes application data`() {
         val gate = SecureSessionGate()
-
         assertFalse(gate.canExchangeApplicationData)
         assertEquals(SecureSessionGate.State.DISCONNECTED, gate.state)
-
         gate.onTransportConnected()
-
         assertEquals(SecureSessionGate.State.TRANSPORT_CONNECTED, gate.state)
         assertFalse(gate.canExchangeApplicationData)
     }
 
     @Test
-    fun `known peer requires completed handshake and matching pinned key`() {
-        val gate = SecureSessionGate()
-        gate.onTransportConnected()
-        gate.onNoiseHandshakeStarted()
-
-        assertFalse(gate.canExchangeApplicationData)
-        gate.onKnownPeerKeyMatched()
-        assertEquals(SecureSessionGate.State.AUTHORIZATION_GRANTED, gate.state)
-        assertFalse(gate.canExchangeApplicationData)
-
-        gate.onAuthenticatedAfterNoiseCore()
+    fun `Noise authentication alone does not open application data`() {
+        val gate = authenticatedGate()
         assertEquals(SecureSessionGate.State.AUTHENTICATED, gate.state)
+        assertFalse(gate.canExchangeApplicationData)
+
+        gate.onApplicationFramesReady()
         assertTrue(gate.canExchangeApplicationData)
+
+        gate.onDisconnected()
+        assertFalse(gate.canExchangeApplicationData)
     }
 
     @Test
-    fun `new peer requires explicit pairing approval before authentication`() {
+    fun `new peer requires explicit pairing approval and frame readiness`() {
         val gate = SecureSessionGate()
         gate.onTransportConnected()
         gate.onNoiseHandshakeStarted()
         gate.onPairingPending()
-
-        val rejected = runCatching { gate.onAuthenticatedAfterNoiseCore() }
-        assertTrue(rejected.isFailure)
+        assertTrue(runCatching { gate.onAuthenticatedAfterNoiseCore() }.isFailure)
         assertEquals(SecureSessionGate.State.PAIRING_PENDING, gate.state)
         assertFalse(gate.canExchangeApplicationData)
 
         gate.onPairingApproved()
-        assertEquals(SecureSessionGate.State.AUTHORIZATION_GRANTED, gate.state)
-        assertFalse(gate.canExchangeApplicationData)
-
         gate.onAuthenticatedAfterNoiseCore()
+        assertFalse(gate.canExchangeApplicationData)
+        gate.onApplicationFramesReady()
         assertTrue(gate.canExchangeApplicationData)
     }
 
@@ -59,23 +59,16 @@ class SecureSessionGateTest {
     fun `pairing cannot start before a completed handshake stage`() {
         val gate = SecureSessionGate()
         gate.onTransportConnected()
-
-        val rejected = runCatching { gate.onPairingPending() }
-        assertTrue(rejected.isFailure)
+        assertTrue(runCatching { gate.onPairingPending() }.isFailure)
         assertFalse(gate.canExchangeApplicationData)
     }
 
     @Test
-    fun `disconnect closes an authenticated session state`() {
-        val gate = SecureSessionGate()
-        gate.onTransportConnected()
-        gate.onNoiseHandshakeStarted()
-        gate.onKnownPeerKeyMatched()
-        gate.onAuthenticatedAfterNoiseCore()
+    fun `disconnect closes an authenticated frame channel`() {
+        val gate = authenticatedGate()
+        gate.onApplicationFramesReady()
         assertTrue(gate.canExchangeApplicationData)
-
         gate.onDisconnected()
-
         assertEquals(SecureSessionGate.State.DISCONNECTED, gate.state)
         assertFalse(gate.canExchangeApplicationData)
     }

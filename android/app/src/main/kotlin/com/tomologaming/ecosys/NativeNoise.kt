@@ -32,6 +32,8 @@ class NativeNoise {
     private external fun nativeSessionRemoteStaticKey(handle: Long): ByteArray?
     private external fun nativeEncrypt(handle: Long, plaintext: ByteArray): ByteArray?
     private external fun nativeDecrypt(handle: Long, ciphertext: ByteArray): ByteArray?
+    private external fun nativeSessionEncryptFrame(handle: Long, plaintext: ByteArray): ByteArray?
+    private external fun nativeSessionDecryptFrame(handle: Long, frame: ByteArray): ByteArray?
     private external fun nativeFreeHandshake(handle: Long)
     private external fun nativeFreePending(handle: Long)
     private external fun nativeFreeSession(handle: Long)
@@ -180,6 +182,22 @@ class NativeNoise {
                 ?: error("Noise authentication or decryption failed.")
         } catch (error: Throwable) {
             // Authentication failure is fatal: never reuse this cipher state.
+            close()
+            throw error
+        }
+
+        /** Encrypts one plaintext message and applies the shared Rust frame envelope. */
+        @Synchronized
+        fun encryptFrame(plaintext: ByteArray): ByteArray =
+            owner.nativeSessionEncryptFrame(requireHandle(), plaintext)
+                ?: error("Noise frame encryption failed.")
+
+        /** Validates the frame envelope and authenticates/decrypts one Rust frame. */
+        @Synchronized
+        fun decryptFrame(frame: ByteArray): ByteArray = try {
+            owner.nativeSessionDecryptFrame(requireHandle(), frame)
+                ?: error("Noise frame authentication or decryption failed.")
+        } catch (error: Throwable) {
             close()
             throw error
         }
