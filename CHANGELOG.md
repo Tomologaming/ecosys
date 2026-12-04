@@ -8,6 +8,11 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Connected Windows RFCOMM and BLE GATT central/peripheral receive and send paths to the shared Rust authenticated frame API. Plaintext is exposed only through a synchronous callback and wiped after dispatch; the gate opens only after mutual Noise authorization and both directions are active.
+- Connected iOS CoreBluetooth central/peripheral receive and send paths to `IOSNoiseSecureSession.encryptFrame`/`decryptFrame`, with an independent frame-readiness state and temporary plaintext-buffer clearing.
+- Kept legacy string/message senders, clipboard, text UI, image and file transfer disabled until `ecosys/1` validation, UI routing and consent are implemented. BLE frames above 512 bytes fail closed pending application-layer chunking.
+
+### Added
 - Connected Android RFCOMM to the Rust `encrypt_frame`/`decrypt_frame` API. Bounded outer stream envelopes carry encrypted Rust frames; inbound plaintext reaches the callback only after Noise authentication. A second gate requires both frame directions to be ready. Legacy message sends and clipboard/file UI remain disabled; iOS and Windows transport integration and application-message validation remain pending.
 
 ### Added
