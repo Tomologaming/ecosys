@@ -196,8 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_control_characters_and_bad_receipts() {
-        assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"bad\ntext"}"#)).is_err());
+    fn permits_multiline_text_but_rejects_other_control_characters_and_bad_receipts() {
+        assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"line one\nline two\tindented"}"#)).is_ok());
+        assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"bad\rtext"}"#)).is_err());
         assert!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m","status":"read"}"#)).is_err());
     }
 }
