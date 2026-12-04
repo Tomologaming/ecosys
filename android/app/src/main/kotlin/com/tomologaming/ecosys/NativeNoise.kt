@@ -39,6 +39,14 @@ class NativeNoise {
     private external fun nativeFreePending(handle: Long)
     private external fun nativeFreeSession(handle: Long)
 
+    fun encodeTextMessage(localPublicKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray =
+        nativeEncodeTextMessage(localPublicKey, messageId, timestampMs, text)
+            ?: error("Rust text message encoding failed.")
+
+    fun encodeDeliveryReceipt(localPublicKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray =
+        nativeEncodeDeliveryReceipt(localPublicKey, messageId, timestampMs, receivedId)
+            ?: error("Rust delivery receipt encoding failed.")
+
     fun generateIdentity(): ByteArray =
         nativeGenerateIdentity() ?: error("Rust Noise identity generation failed.")
 
@@ -207,6 +215,13 @@ class NativeNoise {
         @Synchronized
         fun validateMessage(message: ByteArray): Boolean =
             owner.nativeSessionValidateMessage(requireHandle(), message)
+
+        @Synchronized
+        fun recordOutgoingText(messageId: String) {
+            check(owner.nativeSessionTrackOutgoingText(requireHandle(), messageId)) {
+                "Rust delivery tracking rejected the outgoing message ID."
+            }
+        }
 
         private fun requireHandle(): Long =
             handle.takeIf { it != 0L } ?: error("Secure Noise session has been closed.")
