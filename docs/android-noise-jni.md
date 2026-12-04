@@ -27,7 +27,7 @@ both peers then exchange encrypted mutual `CONFIRM_PAIR`. Reconnects require the
 to match a stored pin and complete encrypted mutual confirmation. Handshake timeout, rejection,
 malformed lengths and disconnects close the in-memory handshake/session state.
 
-The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected; application-protocol validation and UI message routing are follow-up work.
+The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected. The reader now validates the `ecosys/1` envelope in Rust, binds the sender to the authenticated remote Noise key, applies replay protection and routes validated hello/text/receipt events into the Android UI. Outbound user-content sending remains disabled.
 
 The Android RFCOMM encrypted-frame channel is now available for opaque protocol payloads. Clipboard, text UI, image and file payloads remain disabled until application-message validation and the corresponding iOS BLE / Windows RFCOMM and GATT paths are complete.
 
@@ -35,9 +35,9 @@ The Android RFCOMM encrypted-frame channel is now available for opaque protocol 
 
 - iOS has moved beyond the earlier transport-only stage: the Swift C-ABI/Keychain integration and
   live CoreBluetooth Noise XX/SAS pairing flow are merged. Physical iPhone/iPad validation and
-  authenticated application-frame integration remain pending.
+  authenticated frame integration and receive-side UI routing are implemented; physical iPhone/iPad validation and outbound user-content sending remain pending.
 - Windows now has a Rust C ABI, a .NET owner wrapper and DPAPI CurrentUser identity/trust storage.
-  Its live RFCOMM/GATT handshake is not yet connected.
+  Its live RFCOMM/GATT handshake and authenticated frame/message receive path are connected; validated events are routed to the Windows UI.
 - Web Bluetooth remains local discovery/staging only.
 
 ## Required Android integration order
