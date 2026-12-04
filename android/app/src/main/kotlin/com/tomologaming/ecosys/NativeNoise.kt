@@ -35,6 +35,9 @@ class NativeNoise {
     private external fun nativeSessionEncryptFrame(handle: Long, plaintext: ByteArray): ByteArray?
     private external fun nativeSessionDecryptFrame(handle: Long, frame: ByteArray): ByteArray?
     private external fun nativeSessionValidateMessage(handle: Long, message: ByteArray): Boolean
+    private external fun nativeEncodeTextMessage(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray?
+    private external fun nativeEncodeDeliveryReceipt(localKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray?
+    private external fun nativeSessionTrackOutgoingText(handle: Long, messageId: String): Boolean
     private external fun nativeFreeHandshake(handle: Long)
     private external fun nativeFreePending(handle: Long)
     private external fun nativeFreeSession(handle: Long)
