@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::CoreError;
 
 pub const PROTOCOL_V1: &str = "ecosys/1";
-pub const MAX_ENVELOPE_BYTES: usize = 65_535;
+pub const MAX_ENVELOPE_BYTES: usize = 60 * 1024;
 pub const MAX_IDENTIFIER_BYTES: usize = 128;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_DEVICE_NAME_BYTES: usize = 64;
@@ -109,6 +109,16 @@ fn required_string<'a>(payload: &'a Value, key: &str, max_bytes: usize) -> Resul
     Ok(value)
 }
 
+fn required_text(payload: &Value) -> Result<(), CoreError> {
+    let value = payload.get("text").and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
+    if value.is_empty() || value.len() > MAX_TEXT_BYTES
+        || value.chars().any(|character| character.is_control() && character != '\\n' && character != '\\t')
+    {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(())
+}
+
 fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
     let values = payload.get("capabilities").and_then(Value::as_array)
         .ok_or(CoreError::InvalidMessage)?;
@@ -159,7 +169,7 @@ mod tests {
     #[test]
     fn accepts_hello_text_and_delivery_receipt() {
         assert_eq!(ValidatedMessage::parse(&envelope("hello", r#"{"deviceName":"Laptop","platform":"windows","capabilities":["hello","text"]}"#)).unwrap().kind, MessageKind::Hello);
-        assert_eq!(ValidatedMessage::parse(&envelope("text", r#"{"text":"Hallo 👋"}"#)).unwrap().kind, MessageKind::Text);
+        assert_eq!(ValidatedMessage::parse(&envelope("text", r#"{"text":"Hallo\\nWelt 👋"}"#)).unwrap().kind, MessageKind::Text);
         assert_eq!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m-1","status":"delivered"}"#)).unwrap().kind, MessageKind::Receipt);
     }
 
