@@ -36,6 +36,7 @@ public sealed class BluetoothTransport : ITransport
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
+    public int MaximumSecurePayloadBytes => (gattTx is not null || gattServerRx is not null) ? 470 : 60 * 1024;
     public SecureSessionGate.SessionState SecurityState => sessionGate.State;
 
     public event EventHandler<string>? StatusChanged;
