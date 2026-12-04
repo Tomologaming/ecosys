@@ -1,6 +1,6 @@
 # M2 security migration: fail-closed transports and platform bindings
 
-**Status snapshot (4 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt messages to its UI. Outbound user-content features remain disabled.
+**Status snapshot (4 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt messages to its UI. User-initiated text messaging and automatic delivery receipts are now integrated; clipboard and file transfer remain disabled.
 
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
@@ -12,7 +12,7 @@ peer and does not permit application messages. There is no plaintext fallback.
 
 | Platform | Discovery / connection | Noise binding and key storage | Live Noise handshake | App data |
 |---|---|---|---|---|
-| Android | RFCOMM | JNI + Android Keystore | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
+| Android | RFCOMM | JNI + Android Keystore | Implemented | Validated receive routing plus encrypted text send and automatic delivery receipts; clipboard/files disabled |
 | Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
 | iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
 | Web | Web Bluetooth GATT | None | Not implemented | Blocked |
@@ -42,7 +42,7 @@ encrypted mutual CONFIRM_PAIR.
 - iOS: Swift owns the C-ABI handles; Keychain stores the static keypair and device-only remote
   pins. The implementation does not claim Secure Enclave non-exportability.
 - Windows: the Windows C ABI forwards to the same Rust FFI implementation; .NET owns each opaque
-  handle, and DPAPI CurrentUser protects the identity and trust-pin records. The Windows Bluetooth transport now drives the Rust binding through RFCOMM and BLE GATT. The app-frame reader/writer remains intentionally disconnected.
+  handle, and DPAPI CurrentUser protects the identity and trust-pin records. The Windows Bluetooth transport now drives the Rust binding through RFCOMM and BLE GATT. The app-frame reader/writer validates and routes supported messages; outbound text and receipt frames use the same Rust Noise session.
 
 ## Removed insecure assumptions
 
@@ -57,9 +57,8 @@ encrypted mutual CONFIRM_PAIR.
 
 1. Validate Android's RFCOMM Noise XX/SAS flow on physical devices and against the other native platforms.
 2. Validate Windows RFCOMM and BLE GATT Noise pairing on physical devices and against Android/iOS.
-3. Complete outbound message encoding and user-facing send flows while preserving the Rust-authenticated frame path.
-4. Add cross-platform test vectors, negative tests, reconnect tests and physical-device pairing validation for iOS, Android and Windows.
-5. Add explicit per-peer consent and end-to-end verification before enabling clipboard/file or Web/Share Extension sending.
+3. Add cross-platform text/receipt interoperability tests, negative tests, reconnect tests and physical-device pairing validation for iOS, Android and Windows.
+4. Add explicit per-peer consent and end-to-end verification before enabling clipboard/file or Web/Share Extension sending.
 
 ## Validation status
 
