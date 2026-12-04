@@ -13,7 +13,7 @@ peer and does not permit application messages. There is no plaintext fallback.
 | Platform | Discovery / connection | Noise binding and key storage | Live Noise handshake | App data |
 |---|---|---|---|---|
 | Android | RFCOMM | JNI + Android Keystore | Implemented | Validated receive routing plus encrypted text send and automatic delivery receipts; clipboard/files disabled |
-| Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
+| Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented | Validated receive routing plus encrypted text send and automatic delivery receipts; clipboard/files disabled |
 | iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
 | Web | Web Bluetooth GATT | None | Not implemented | Blocked |
 
