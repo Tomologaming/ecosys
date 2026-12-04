@@ -760,9 +760,9 @@ class MainActivity : ComponentActivity() {
         try {
             val receiptId = UUID.randomUUID().toString().replace("-", "")
             envelope = core.encodeDeliveryReceipt(identity.publicKey, receiptId, System.currentTimeMillis(), receivedId)
-            if (transport?.sendSecurePayload(envelope) != true) addLog("Zustellbestätigung konnte nicht gesendet werden")
+            if (transport?.sendSecurePayload(envelope) != true) runOnUiThread { addLog("Zustellbestätigung konnte nicht gesendet werden") }
         } catch (error: Throwable) {
-            addLog("Zustellbestätigung fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName))
+            runOnUiThread { addLog("Zustellbestätigung fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName)) }
         } finally {
             envelope?.fill(0)
         }
