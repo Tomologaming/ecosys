@@ -591,7 +591,7 @@ class MainActivity : ComponentActivity() {
                         addLog(state)
                         updateSecureSendButton()
                         if (state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")) {
-                            connectionDetail.text = "Geräte authentifiziert. App-Nutzdaten bleiben bis zur Frame-Integration gesperrt."
+                            connectionDetail.text = "Geräte authentifiziert · verschlüsselte Textnachrichten bereit."
                         }
                     }
                 },
