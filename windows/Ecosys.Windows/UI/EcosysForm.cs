@@ -816,6 +816,8 @@ internal sealed class EcosysForm : Form
         {
             envelope = NativeNoise.EncodeTextMessage(
                 noiseIdentity.PublicKey, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), body);
+            if (envelope.Length + 18 > transport.MaximumSecurePayloadBytes)
+                throw new InvalidDataException("Die Nachricht überschreitet das sichere Nutzdatenlimit des aktuellen Bluetooth-Transports.");
             await transport.SendSecureTextAsync(envelope, messageId);
             AddLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung");
             SetStatus("Textnachricht verschlüsselt gesendet");
