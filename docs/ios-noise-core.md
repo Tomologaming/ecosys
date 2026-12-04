@@ -2,7 +2,7 @@
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
 **Status:** Rust/Swift bridge, device-only Keychain identity/trust storage and live CoreBluetooth Noise XX/SAS pairing are merged on main (PRs #97 and #98). The corrected PR #98 iOS build passed CI; signed physical-device validation remains pending.
-**Current status (4 December 2026):** The live BLE receive path uses Rust authenticated frame decryption, `ecosys/1` validation, sender binding and replay protection, then routes validated hello/text/receipt messages into the SwiftUI surface. Outbound user-content transfer remains disabled.
+**Current status (4 December 2026):** The live BLE receive path uses Rust authenticated frame decryption, `ecosys/1` validation, sender binding and replay protection, then routes validated hello/text/receipt messages into the SwiftUI surface. User-initiated text sending and automatic delivery receipts are integrated; clipboard and file transfer remain disabled.
 
 ## Architecture
 
@@ -57,8 +57,8 @@ The Rust pending-session API derives the same SAS on both sides. A first-time pe
 
 The BLE adapter checks CoreBluetooth's current write/notification payload limit before sending each Noise message. It does not fragment Noise messages yet: if the negotiated ATT payload is too small, the handshake fails closed and the user must reconnect using a compatible transport configuration. Peripheral notifications are scoped to the active subscribed central; only one peripheral-side peer can be paired at a time.
 
-The iOS BLE central and peripheral receive paths now pass complete encrypted frames to `IOSNoiseSecureSession.decryptFrame`; plaintext reaches only the synchronous `onSecurePayloadReceived` callback and its temporary buffer is cleared on return. `sendSecurePayload` uses `encryptFrame` and sends the resulting frame through the active CoreBluetooth role, respecting the negotiated ATT value limit. The separate `areApplicationFramesReady` state becomes true only after Noise mutual authorization and both BLE directions are present. User-facing `canSend` remains hard-coded false until `ecosys/1` validation/routing and consent controls are integrated.
+The iOS BLE central and peripheral receive paths now pass complete encrypted frames to `IOSNoiseSecureSession.decryptFrame`; plaintext reaches only the synchronous `onSecurePayloadReceived` callback and its temporary buffer is cleared on return. `sendSecurePayload` uses `encryptFrame` and sends the resulting frame through the active CoreBluetooth role, respecting the negotiated ATT value limit. The separate `areApplicationFramesReady` state becomes true only after Noise mutual authorization and both BLE directions are present. User-facing `canSend` is enabled only while the authorized encrypted frame path is ready. Text envelopes are encoded by the Rust core, size-checked against the negotiated ATT write limit before encryption, and tracked for receipts only after successful writes.
 - The Share Extension does not use this facade and must continue to keep its send action disabled.
-- Authenticated frame I/O is integrated on iOS; clipboard, text, image and file transfer remain disabled until the application protocol and consent lifecycle are implemented.
+- Authenticated frame I/O, user-initiated encrypted text and automatic delivery receipts are integrated; clipboard, images and file transfer remain disabled pending consent and their dedicated end-to-end gates.
 
-This is an integration foundation, not a production security certification. Physical iPhone/iPad Keychain persistence and iOS ↔ iOS BLE pairing tests, cross-platform Android/Windows interoperability, authenticated application-frame integration, fuzzing and independent cryptographic review remain required.
+This is an integration foundation, not a production security certification. Physical iPhone/iPad Keychain persistence and iOS ↔ iOS BLE pairing tests, cross-platform Android/Windows interoperability, physical cross-platform text/receipt interoperability, fuzzing and independent cryptographic review remain required.

@@ -1,30 +1,27 @@
-> **Aktualisierung 04.12.2026 (maßgeblicher Implementierungsstand):** Die nachfolgende historische Tabelle und der ursprüngliche Meilensteinplan sind an mehreren Stellen überholt. Android RFCOMM, Windows RFCOMM/BLE GATT und iOS BLE verwenden inzwischen live die authentifizierten Rust-Frame-APIs. Alle drei Plattformen validieren empfangene `ecosys/1`-Nachrichten im Rust-Core, binden die Sender-ID an den authentifizierten Noise-Static-Key, wenden Replay-Schutz an und leiten validierte `hello`-, `text`- und `receipt`-Nachrichten an die jeweilige UI weiter. Das ist zunächst **Empfang und Anzeige**; ausgehendes Text-Messaging, Zwischenablage und Dateiübertragung bleiben deaktiviert. Physische Cross-Platform-Tests, Fuzzing und unabhängiges Krypto-Review sind weiterhin offen. Für den aktuellen Stand sind `README.md` und `docs/roadmap.md` maßgeblich.
+> **Aktualisierung 04.12.2026 (maßgeblicher Implementierungsstand):** Die nachfolgende historische Tabelle und der ursprüngliche Meilensteinplan sind an mehreren Stellen überholt. Android RFCOMM, Windows RFCOMM/BLE GATT und iOS BLE verwenden inzwischen live die authentifizierten Rust-Frame-APIs. Alle drei Plattformen validieren empfangene `ecosys/1`-Nachrichten im Rust-Core, binden die Sender-ID an den authentifizierten Noise-Static-Key, wenden Replay-Schutz an und leiten validierte `hello`-, `text`- und `receipt`-Nachrichten an die jeweilige UI weiter. Ausgehende Textnachrichten werden mit dem Rust-Encoder erstellt und ausschließlich über die autorisierte Noise-Sitzung verschlüsselt übertragen. Empfangene Textnachrichten lösen nach erfolgreicher Validierung eine verschlüsselte Zustellbestätigung aus. Zwischenablage und Dateiübertragung bleiben deaktiviert. Physische Cross-Platform-Tests, Fuzzing und unabhängiges Krypto-Review sind weiterhin offen. Für den aktuellen Stand sind `README.md` und `docs/roadmap.md` maßgeblich.
 
 Ecosys v1 – Implementierungsplan (BLE-Dateitransfer)
 Stand: 04. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll → Plattformen → Meilensteine → Tests → Risiken
 
 > **Wichtig – Ist-Stand hat Vorrang:** Dieses Dokument hält das ursprüngliche Zielbild und den
 > geplanten Meilensteinablauf fest. Die folgende Übersicht beschreibt den tatsächlichen
-> Repository-Stand am 03.12.2026 und ersetzt abweichende Aussagen im älteren Plan. Die Architektur
+> Repository-Stand am 04.12.2026 und ersetzt abweichende Aussagen im älteren Plan. Die Architektur
 > wurde inzwischen konkretisiert: gemeinsamer Rust-Sicherheitskern, native Plattform-Shells,
 > JNI auf Android sowie C-ABI/Swift und C-ABI/.NET auf Apple bzw. Windows.
 
-## Aktueller Implementierungsstand (03.12.2026)
+## Aktueller Implementierungsstand (04.12.2026)
 
 | Bereich | Tatsächlicher Stand | Noch offen |
 |---|---|---|
 | Rust-Core | Noise XX, SAS/Pairing/Trust, SecureSession, AEAD-Frames und begrenzter FrameDecoder implementiert; PR #96 gemerged | Fuzzing, unabhängiges Krypto-Review |
-| Android | JNI, Keystore, Live-RFCOMM-Noise-XX/SAS und authentifizierte Frames; empfangene Nachrichten werden validiert und an die UI geroutet | physische Interoperabilität, ausgehender Nachrichtenversand |
-| iOS/iPadOS | Swift-C-ABI, Keychain, Live-CoreBluetooth-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | echte Gerätevalidierung, ausgehender Nachrichtenversand |
-| Windows | C-ABI, .NET-Wrapper, DPAPI, Live-RFCOMM/BLE-Noise-XX/SAS, authentifizierte Frames und UI-Routing validierter Nachrichten | physische Interoperabilität, ausgehender Nachrichtenversand |
+| Android | JNI, Keystore, Live-RFCOMM-Noise-XX/SAS, validierter Empfang, verschlüsselter Textversand und automatische Zustellbestätigungen | physische Interoperabilität, BLE, ausgehende Nutzdaten größerer Länge |
+| iOS/iPadOS | Swift-C-ABI, Keychain, Live-CoreBluetooth-Noise-XX/SAS, validierter Empfang, verschlüsselter Textversand und automatische Zustellbestätigungen | echte Gerätevalidierung, BLE-Fragmentierung |
+| Windows | C-ABI, .NET-Wrapper, DPAPI, Live-RFCOMM/BLE-Noise-XX/SAS, validierter Empfang, verschlüsselter Textversand und automatische Zustellbestätigungen | physische Interoperabilität, BLE-Fragmentierung |
 | Web Bluetooth | Discovery und lokale Datei-Vorschau | sicherer Handshake und verschlüsselte Übertragung |
-| Text/Dateien | Empfangene ecosys/1-Textnachrichten werden nach Authentifizierung und Validierung in der UI angezeigt; lokale Share-Staging-Flows vorhanden | ausgehendes Text-Messaging, Zwischenablage und sichere Dateiübertragung |
+| Text/Dateien | Sicherer Textversand und automatische Zustellbestätigungen; lokale Share-Staging-Flows vorhanden | Zwischenablage und sichere Dateiübertragung |
 
 **Sicherheitsgrenze:** Eine Bluetooth-Verbindung, gespeicherte lokale Freigabe, erzeugte Identität
-oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Auf iOS läuft der Live-
-Handshake; die authentifizierte Sitzung wird jedoch noch nicht für App-Frames verwendet. Android
-und Windows haben bereits den Rust-Core angebunden, aber noch keinen Live-Handshake in ihren
-Bluetooth-Readern/-Writern. Nur empfangene, authentifizierte und validierte `hello`-/`text`-/`receipt`-Nachrichten werden angezeigt. Ausgehende Nutzdaten, Zwischenablage und Dateien bleiben bis zur separaten Freigabe und Ende-zu-Ende-Validierung gesperrt.
+oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Android RFCOMM, Windows RFCOMM/BLE GATT und iOS BLE verwenden nach beidseitiger Noise-Autorisierung die authentifizierte Rust-Frame-API. Empfangene `hello`-/`text`-/`receipt`-Nachrichten werden im Rust-Core validiert, an den Noise-Peer gebunden und gegen Replay geschützt. Textversand erfolgt nur nach expliziter Benutzeraktion und über den Noise-Kanal. BLE-Nachrichten oberhalb des ausgehandelten ATT-Limits werden vor der Verschlüsselung abgewiesen; Fragmentierung ist noch nicht implementiert. Zwischenablage und Dateien bleiben bis zu separaten Consent- und Ende-zu-Ende-Prüfungen gesperrt.
 
 
 1. Ziel und Abgrenzung

@@ -309,7 +309,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
     /// </summary>
     public async Task SendApplicationPayloadAsync(
         ReadOnlyMemory<byte> payload,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? outgoingTextId = null)
     {
         if (payload.IsEmpty)
             throw new InvalidDataException("Application payload must not be empty.");
@@ -321,6 +322,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
             var active = session ?? throw new InvalidOperationException("Noise session is not authenticated.");
             var frame = active.EncryptFrame(payload.Span);
             await SendAndZeroAsync(frame, cancellationToken).ConfigureAwait(false);
+            if (outgoingTextId is not null) active.RecordOutgoingText(outgoingTextId);
         }
         catch (Exception ex)
         {

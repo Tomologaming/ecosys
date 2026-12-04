@@ -175,6 +175,30 @@ pub unsafe extern "C" fn ecosys_windows_session_free(handle: *mut EcosysWindowsS
     unsafe { ios_ffi::ecosys_ios_session_free(handle) }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_text_message(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, text: *const u8, text_len: usize, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_encode_text_message(local_static_key, message_id, message_id_len, timestamp_ms, text, text_len, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_delivery_receipt(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, received_message_id: *const u8, received_message_id_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_encode_delivery_receipt(local_static_key, message_id, message_id_len, timestamp_ms, received_message_id, received_message_id_len, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_session_track_outgoing_text(
+    handle: *mut EcosysWindowsSession, message_id: *const u8, message_id_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_session_track_outgoing_text(handle, message_id, message_id_len) }
+}
+
 /// Zeroizes and releases a buffer returned from this ABI.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_buffer_free(buffer: EcosysWindowsBuffer) {

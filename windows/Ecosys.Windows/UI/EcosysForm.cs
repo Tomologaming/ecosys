@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -609,7 +610,7 @@ internal sealed class EcosysForm : Form
         connectionDetail.Location = new Point(16, 38);
         connectionDetail.BackColor = Color.Transparent;
 
-        sendButton.Text = "Sicherer Kanal fehlt";
+        sendButton.Text = "Text senden";
         sendButton.Size = new Size(132, 36);
         sendButton.Location = new Point(16, 62);
         sendButton.FillColor = Theme.Green;
@@ -773,11 +774,85 @@ internal sealed class EcosysForm : Form
         }
     }
 
-    private Task SendHelloAsync()
+    private async Task SendHelloAsync()
     {
-        SetStatus(SecureSessionGate.BlockedReason);
-        AddLog("Hello blockiert: Live-Noise-Handshake und App-Frames sind noch nicht mit Bluetooth verbunden");
-        return Task.CompletedTask;
+        if (!transport.CanSendSecurePayload || noiseIdentity is null)
+        {
+            SetStatus(SecureSessionGate.BlockedReason);
+            return;
+        }
+
+        using var prompt = new Form
+        {
+            Text = "Sichere Textnachricht",
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ClientSize = new Size(420, 190)
+        };
+        var editor = new TextBox
+        {
+            Multiline = true,
+            AcceptsReturn = true,
+            ScrollBars = ScrollBars.Vertical,
+            MaxLength = 16 * 1024,
+            Location = new Point(14, 14),
+            Size = new Size(392, 112),
+            PlaceholderText = "Nachricht eingeben …"
+        };
+        var send = new Button { Text = "Verschlüsselt senden", DialogResult = DialogResult.OK, Location = new Point(250, 145), Size = new Size(156, 32) };
+        var cancel = new Button { Text = "Abbrechen", DialogResult = DialogResult.Cancel, Location = new Point(150, 145), Size = new Size(90, 32) };
+        prompt.Controls.AddRange([editor, cancel, send]);
+        prompt.AcceptButton = send;
+        prompt.CancelButton = cancel;
+        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+
+        var body = editor.Text.Trim();
+        if (string.IsNullOrEmpty(body)) return;
+        var messageId = Guid.NewGuid().ToString("N");
+        byte[]? envelope = null;
+        try
+        {
+            envelope = NativeNoise.EncodeTextMessage(
+                noiseIdentity.PublicKey, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), body);
+            if (envelope.Length + 18 > transport.MaximumSecurePayloadBytes)
+                throw new InvalidDataException("Die Nachricht überschreitet das sichere Nutzdatenlimit des aktuellen Bluetooth-Transports.");
+            await transport.SendSecureTextAsync(envelope, messageId);
+            AddLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung");
+            SetStatus("Textnachricht verschlüsselt gesendet");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"Sicherer Versand fehlgeschlagen: {ex.Message}");
+            SetStatus("Sicherer Versand fehlgeschlagen");
+        }
+        finally
+        {
+            if (envelope is not null) CryptographicOperations.ZeroMemory(envelope);
+        }
+    }
+
+    private async Task SendDeliveryReceiptAsync(string receivedId)
+    {
+        if (string.IsNullOrWhiteSpace(receivedId) || !transport.CanSendSecurePayload || noiseIdentity is null)
+            return;
+        byte[]? envelope = null;
+        try
+        {
+            var receiptId = Guid.NewGuid().ToString("N");
+            envelope = NativeNoise.EncodeDeliveryReceipt(
+                noiseIdentity.PublicKey, receiptId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), receivedId);
+            await transport.SendSecurePayloadAsync(envelope);
+        }
+        catch (Exception ex)
+        {
+            AddLog($"Zustellbestätigung konnte nicht gesendet werden: {ex.Message}");
+        }
+        finally
+        {
+            if (envelope is not null) CryptographicOperations.ZeroMemory(envelope);
+        }
     }
 
     private async Task DisconnectAsync()
@@ -823,8 +898,12 @@ internal sealed class EcosysForm : Form
                     break;
                 }
                 case "text":
+                {
                     AddLog($"Sichere Nachricht: {payload.GetProperty("text").GetString()}");
+                    var receivedId = root.GetProperty("messageId").GetString();
+                    if (!string.IsNullOrWhiteSpace(receivedId)) _ = SendDeliveryReceiptAsync(receivedId);
                     break;
+                }
                 case "receipt":
                     AddLog($"Zustellung bestätigt: {payload.GetProperty("receivedMessageId").GetString()}");
                     break;
@@ -854,7 +933,7 @@ internal sealed class EcosysForm : Form
         statusLabel.Text = message;
         var connected = transport.IsConnected;
         statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
-        sendButton.Enabled = false;
+        sendButton.Enabled = transport.CanSendSecurePayload;
         disconnectButton.Enabled = connected;
         UpdateClipboardUi();
     }
@@ -870,7 +949,7 @@ internal sealed class EcosysForm : Form
         var connected = transport.IsConnected;
         connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
         connectionDetail.Text = detail;
-        sendButton.Enabled = false;
+        sendButton.Enabled = transport.CanSendSecurePayload;
         disconnectButton.Enabled = connected;
         statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
 

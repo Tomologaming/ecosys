@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothManager()
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
+    @State private var draftMessage = ""
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -316,17 +317,24 @@ struct ContentView: View {
 
     private var testSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("VERBINDUNG TESTEN")
+            sectionLabel("SICHERE TEXTNACHRICHT")
+
+            TextField("Nachricht eingeben …", text: $draftMessage, axis: .vertical)
+                .lineLimit(2...5)
+                .padding(14)
+                .liquidGlass(cornerRadius: 16)
+                .accessibilityLabel("Sichere Textnachricht")
 
             Button {
                 tapHaptic()
-                bluetooth.sendHello()
+                bluetooth.sendText(draftMessage)
+                draftMessage = ""
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "paperplane.fill")
-                    Text("Sicherer Kanal fehlt")
+                    Text("Verschlüsselt senden")
                     Spacer()
-                    Image(systemName: "arrow.up.right")
+                    Image(systemName: "lock.fill")
                         .font(.system(size: 12, weight: .bold))
                 }
                 .font(.system(size: 15, weight: .semibold))
@@ -345,13 +353,13 @@ struct ContentView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!bluetooth.canSend)
+            .disabled(!bluetooth.canSend || draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .opacity(bluetooth.canSend ? 1 : 0.55)
-            .accessibilityHint("Nutzdaten werden erst nach erfolgreicher Noise-XX-Authentifizierung freigegeben.")
+            .accessibilityHint("Wird ausschließlich über den authentifizierten, verschlüsselten Noise-Kanal gesendet.")
 
-            Text(bluetooth.isTransportConnected
-                 ? "Bluetooth ist verbunden. Hello und andere Nutzdaten bleiben blockiert, bis beide Geräte eine authentifizierte Noise-XX-Sitzung verwenden."
-                 : "Noch kein Gerät verbunden – oben suchen und verbinden.")
+            Text(bluetooth.canSend
+                 ? "Nachrichten werden verschlüsselt übertragen. Die Zustellung wird vom Gegenüber bestätigt."
+                 : "Erst nach erfolgreicher Noise-XX-Authentifizierung und Freigabe des verschlüsselten Datenkanals möglich.")
                 .font(.system(size: 12))
                 .foregroundStyle(ink.opacity(0.58))
                 .padding(.leading, 3)

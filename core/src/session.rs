@@ -7,7 +7,8 @@
 use snow::TransportState;
 use zeroize::Zeroizing;
 
-use crate::message::{MessageReplayGuard, ValidatedMessage};
+use crate::message::{MessageKind, MessageReplayGuard, ValidatedMessage};
+use crate::receipts::DeliveryReceiptLedger;
 
 use crate::{frame, CoreError, MAX_MESSAGE_SIZE};
 
@@ -15,6 +16,7 @@ pub struct SecureSession {
     transport: Option<TransportState>,
     remote_static_key: [u8; 32],
     replay_guard: MessageReplayGuard,
+    delivery_ledger: DeliveryReceiptLedger,
 }
 
 impl SecureSession {
@@ -26,6 +28,7 @@ impl SecureSession {
             transport: Some(transport),
             remote_static_key,
             replay_guard: MessageReplayGuard::default(),
+            delivery_ledger: DeliveryReceiptLedger::default(),
         }
     }
 
@@ -42,6 +45,7 @@ impl SecureSession {
     pub fn close(&mut self) {
         self.transport = None;
         self.replay_guard.clear();
+        self.delivery_ledger.clear();
     }
 
     /// Validate an authenticated envelope, bind sender to this Noise peer and
@@ -52,8 +56,23 @@ impl SecureSession {
         }
         let message = ValidatedMessage::parse_for_peer(input, &self.remote_static_key)?;
         self.replay_guard.accept(&message)?;
+        if message.kind == MessageKind::Receipt {
+            if let Some(received_id) = message.payload.get("receivedMessageId").and_then(serde_json::Value::as_str) {
+                self.delivery_ledger.mark_delivered(received_id);
+            }
+        }
         Ok(message)
     }
+
+    /// Track a text message only after its encrypted frame has been written successfully.
+    pub fn record_outgoing_text(&mut self, message_id: &str) -> Result<(), CoreError> {
+        if self.transport.is_none() { return Err(CoreError::SessionClosed); }
+        if !self.delivery_ledger.track(message_id) { return Err(CoreError::InvalidMessage); }
+        Ok(())
+    }
+
+    /// Number of outgoing text messages still awaiting an authenticated receipt.
+    pub fn pending_delivery_count(&self) -> usize { self.delivery_ledger.pending_count() }
 
     /// Encrypt one application message using Noise's send cipher state.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CoreError> {

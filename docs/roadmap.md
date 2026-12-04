@@ -24,7 +24,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Android Keystore AES-256-GCM protection for identity and trust pins
 - [x] Live RFCOMM Noise XX pairing and authenticated Rust frame read/write (PRs #100, #102)
 - [x] Validate inbound RFCOMM envelopes and bind sender to the authenticated Noise peer
-- [ ] Route validated hello/text/receipts into UI
+- [x] Route validated hello/text/receipts into UI
 - [ ] Validate Android ↔ iOS and Android ↔ Windows pairing on physical devices
 
 ## Windows
@@ -33,7 +33,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Windows C ABI and DPAPI CurrentUser-protected identity/trust pins
 - [x] Live RFCOMM/BLE GATT Noise XX pairing and authenticated frame read/write (PRs #99, #101, #103)
 - [x] Validate inbound RFCOMM/BLE envelopes and bind sender to the authenticated Noise peer
-- [ ] Route validated hello/text/receipts into UI
+- [x] Route validated hello/text/receipts into UI
 
 ## iOS / iPadOS
 
@@ -47,7 +47,7 @@ slice; it does not imply physical-device validation or production security certi
 ## App features and other transports
 
 - [x] File-transfer message schema and local Share Extension staging
-- [ ] Secure text messaging and delivery receipts
+- [x] Secure text messaging and automatic delivery receipts over authenticated Noise frames
 - [ ] Clipboard sharing with explicit per-peer consent and loop prevention
 - [ ] Secure file offer/accept/chunk/ack/done flow, integrity checks and resume
 - [ ] Web Bluetooth secure-session integration
@@ -57,4 +57,4 @@ slice; it does not imply physical-device validation or production security certi
 
 ## Current hard gate
 
-The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates the first ecosys/1 message types; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI now receives validated hello/text/receipt events. User-initiated text sending, clipboard, images and files remain disabled until outbound encoders, consent controls and end-to-end tests are complete. Physical-device interoperability, real BLE MTU validation, fuzzing and independent cryptographic review remain outstanding.
+The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates the first ecosys/1 message types; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI now receives validated hello/text/receipt events. User-initiated text sending and automatic delivery receipts are implemented over authenticated Noise frames on all three native platforms. BLE payloads are bounded to the negotiated ATT value; oversized messages are rejected before encryption rather than fragmented. Clipboard, images and files remain disabled pending explicit consent controls and their own end-to-end tests. Physical-device interoperability, real BLE MTU validation, fuzzing and independent cryptographic review remain outstanding.

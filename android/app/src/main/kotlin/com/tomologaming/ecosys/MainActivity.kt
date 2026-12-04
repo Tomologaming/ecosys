@@ -24,6 +24,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -34,6 +35,7 @@ import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -394,11 +396,11 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        sendButton = actionButton("Sicherer Kanal fehlt", primary = true).apply {
+        sendButton = actionButton("Text senden", primary = true).apply {
             isEnabled = false
             alpha = 0.45f
         }
-        sendButton.setOnClickListener { sendHello() }
+        sendButton.setOnClickListener { promptTextMessage() }
         buttons.addView(sendButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         disconnectButton = actionButton("Trennen", primary = false)
@@ -587,8 +589,9 @@ class MainActivity : ComponentActivity() {
                     runOnUiThread {
                         setStatus(state)
                         addLog(state)
+                        updateSecureSendButton()
                         if (state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")) {
-                            connectionDetail.text = "Geräte authentifiziert. App-Nutzdaten bleiben bis zur Frame-Integration gesperrt."
+                            connectionDetail.text = "Geräte authentifiziert · verschlüsselte Textnachrichten bereit."
                         }
                     }
                 },
@@ -695,6 +698,8 @@ class MainActivity : ComponentActivity() {
             }
             "text" -> {
                 val message = payload.optString("text")
+                val receivedId = envelope.optString("messageId")
+                sendDeliveryReceipt(receivedId)
                 ({ addLog("Sichere Nachricht: $message") })
             }
             "receipt" -> {
@@ -708,9 +713,59 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { action() }
     }
 
-    private fun sendHello() {
-        setStatus(SecureSessionGate.BLOCKED_REASON)
-        addLog("Hello blockiert: sicherer Noise-XX-Kanal fehlt")
+    private fun promptTextMessage() {
+        if (transport?.canSendSecurePayload != true) {
+            setStatus(SecureSessionGate.BLOCKED_REASON)
+            return
+        }
+        val editor = EditText(this).apply {
+            hint = "Nachricht eingeben"
+            minLines = 2
+            maxLines = 6
+            setPadding(16.dp, 12.dp, 16.dp, 12.dp)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Sichere Textnachricht")
+            .setView(editor)
+            .setNegativeButton("Abbrechen", null)
+            .setPositiveButton("Verschlüsselt senden") { _, _ -> sendTextMessage(editor.text.toString()) }
+            .show()
+    }
+
+    private fun sendTextMessage(text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) return
+        val core = nativeNoise ?: return
+        val identity = noiseIdentity ?: return
+        val messageId = UUID.randomUUID().toString().replace("-", "")
+        var envelope: ByteArray? = null
+        try {
+            envelope = core.encodeTextMessage(identity.publicKey, messageId, System.currentTimeMillis(), body)
+            if (transport?.sendSecurePayload(envelope, messageId) == true) {
+                addLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung")
+                setStatus("Textnachricht verschlüsselt gesendet")
+            }
+        } catch (error: Throwable) {
+            setStatus("Sicherer Versand fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName))
+        } finally {
+            envelope?.fill(0)
+        }
+    }
+
+    private fun sendDeliveryReceipt(receivedId: String) {
+        val core = nativeNoise ?: return
+        val identity = noiseIdentity ?: return
+        if (receivedId.isBlank() || transport?.canSendSecurePayload != true) return
+        var envelope: ByteArray? = null
+        try {
+            val receiptId = UUID.randomUUID().toString().replace("-", "")
+            envelope = core.encodeDeliveryReceipt(identity.publicKey, receiptId, System.currentTimeMillis(), receivedId)
+            if (transport?.sendSecurePayload(envelope) != true) runOnUiThread { addLog("Zustellbestätigung konnte nicht gesendet werden") }
+        } catch (error: Throwable) {
+            runOnUiThread { addLog("Zustellbestätigung fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName)) }
+        } finally {
+            envelope?.fill(0)
+        }
     }
 
     private fun disconnect() {
@@ -759,8 +814,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateConnectionButtons(connected: Boolean) {
-        sendButton.isEnabled = false
-        sendButton.alpha = 0.45f
+        updateSecureSendButton()
         disconnectButton.isEnabled = connected
         disconnectButton.alpha = if (connected) 1f else 0.45f
         updateClipboardUi()
@@ -772,6 +826,13 @@ class MainActivity : ComponentActivity() {
 
     private fun setStatus(text: String) {
         if (::statusText.isInitialized) statusText.text = text
+        if (::sendButton.isInitialized) updateSecureSendButton()
+    }
+
+    private fun updateSecureSendButton() {
+        val ready = transport?.canSendSecurePayload == true
+        sendButton.isEnabled = ready
+        sendButton.alpha = if (ready) 1f else 0.45f
     }
 
     private fun addLog(message: String) {

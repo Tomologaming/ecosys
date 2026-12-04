@@ -45,6 +45,9 @@ class BluetoothTransport internal constructor(
     val securityState: SecureSessionGate.State
         get() = sessionGate.state
 
+    val canSendSecurePayload: Boolean
+        get() = sessionGate.canExchangeApplicationData && secureSession != null && isConnected
+
     @SuppressLint("MissingPermission")
     fun startServer() {
         if (running) return
@@ -178,7 +181,7 @@ class BluetoothTransport internal constructor(
     }
 
     /** Sends one opaque protocol payload through the authorized Rust Noise frame API. */
-    fun sendSecurePayload(payload: ByteArray): Boolean {
+    fun sendSecurePayload(payload: ByteArray, outgoingTextId: String? = null): Boolean {
         if (!sessionGate.canExchangeApplicationData) {
             onState(SecureSessionGate.BLOCKED_REASON)
             return false
@@ -194,6 +197,8 @@ class BluetoothTransport internal constructor(
         return try {
             val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
             synchronized(writeLock) {
+                // Register before the peer can reply; a failed write closes the session and clears the ledger.
+                if (outgoingTextId != null) session.recordOutgoingText(outgoingTextId)
                 NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
             }
             true

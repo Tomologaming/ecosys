@@ -13,6 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     generate_static_keypair,
+    message::{encode_delivery_receipt, encode_text_message},
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
     CoreError, InMemoryTrustStore,
@@ -358,6 +359,67 @@ pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
         let frame = input(frame, frame_len)?;
         let plaintext = core_status((*handle).inner.decrypt_frame(frame))?;
         *output = into_buffer(plaintext);
+        Ok(())
+    })
+}
+
+/// Encode a bounded ecosys/1 text envelope using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_text_message(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    text: *const u8,
+    text_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let body = std::str::from_utf8(input(text, text_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_text_message(id, key, timestamp_ms, body))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode a bounded delivery receipt using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_delivery_receipt(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    received_message_id: *const u8,
+    received_message_id_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let received = std::str::from_utf8(input(received_message_id, received_message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_delivery_receipt(id, key, timestamp_ms, received))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Record a successfully sent text ID in this session's bounded receipt ledger.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_session_track_outgoing_text(
+    handle: *mut EcosysIOSSession,
+    message_id: *const u8,
+    message_id_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() { return Err(INVALID_ARGUMENT); }
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        core_status((*handle).inner.record_outgoing_text(id))?;
         Ok(())
     })
 }

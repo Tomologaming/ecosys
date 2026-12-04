@@ -51,6 +51,15 @@ int32_t ecosys_windows_session_encrypt_frame(
 int32_t ecosys_windows_session_decrypt_frame(
     EcosysWindowsSession *handle, const uint8_t *frame, size_t frame_len,
     EcosysWindowsBuffer *output);
+int32_t ecosys_windows_encode_text_message(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *text, size_t text_len, EcosysWindowsBuffer *output);
+int32_t ecosys_windows_encode_delivery_receipt(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
+    EcosysWindowsBuffer *output);
+int32_t ecosys_windows_session_track_outgoing_text(
+    EcosysWindowsSession *handle, const uint8_t *message_id, size_t message_id_len);
 int32_t ecosys_windows_session_validate_message(
     EcosysWindowsSession *handle, const uint8_t *message, size_t message_len);
 void ecosys_windows_session_close(EcosysWindowsSession *handle);
