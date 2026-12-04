@@ -36,19 +36,16 @@ protocol.
 - Windows: RFCOMM plus BLE GATT client/server.
 - Web: Web Bluetooth local discovery/staging only.
 
-## Current integration boundary (3 December 2026)
+## Current integration boundary (4 December 2026)
 
 | Platform | Rust binding and protected identity | Live Noise pairing | Authenticated application frames |
 |---|---|---|---|
-| Android | Implemented (JNI + Keystore) | Not connected to RFCOMM | Disabled |
-| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth; physical-device validation pending | Disabled |
-| Windows | Implemented (C ABI + .NET + DPAPI) | Not connected to RFCOMM/GATT | Disabled |
+| Android | Implemented (JNI + Keystore) | Implemented over RFCOMM | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
+| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented; physical validation pending |
+| Windows | Implemented (C ABI + .NET + DPAPI) | Implemented over RFCOMM and BLE GATT | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
 | Web | None | Not implemented | Disabled |
 
-A transport connection never authenticates a peer. On Android and Windows the transport code
-continues to discard inbound application bytes and reject plaintext sends. iOS accepts only Noise
-handshake/control messages on its live pairing path; after authentication it still discards
-application bytes because the secure frame decoder and app protocol are not wired into that path.
+A transport connection never authenticates a peer. All three native transports now authenticate/decrypt frames through the shared Rust session, validate `ecosys/1`, bind sender IDs to the remote Noise static key and reject replayed message IDs before dispatch. Validated hello, text and receipt messages are routed to the native UI. Outbound user-content sending, clipboard and file transfer remain disabled.
 
 ## Security state and release gate
 
@@ -57,7 +54,5 @@ The intended progression is:
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
 Only the final state may permit application data, and only through the Rust encrypted-frame API.
-No platform may fall back to plaintext. Before enabling text or files, connect each platform's
-bounded read loop to Noise, persist pins before opening the gate, validate disconnect/reconnect
-behavior, and pass cross-platform negative/interoperability tests. Physical device validation,
+No platform may fall back to plaintext. Before enabling outbound text or files, complete consent controls and send-path integration, then validate disconnect/reconnect behavior and pass cross-platform negative/interoperability tests. Physical device validation,
 fuzzing and independent cryptographic review remain release gates.
