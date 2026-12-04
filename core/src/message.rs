@@ -273,7 +273,7 @@ mod tests {
 
         for index in 0..MAX_RECENT_MESSAGE_IDS {
             let raw = format!(
-                r#"{{"protocol":"ecosys/1","type":"ping","messageId":"m-{index}","sender":"device_1","timestamp":1,"payload":{{}}}}"#
+                r#"{{"protocol":"ecosys/1","type":"ping","messageId":"window-{index}","sender":"device_1","timestamp":1,"payload":{{}}}}"#
             );
             let parsed = ValidatedMessage::parse(raw.as_bytes()).unwrap();
             assert!(guard.accept(&parsed).is_ok());
