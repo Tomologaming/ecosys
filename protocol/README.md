@@ -14,20 +14,15 @@ can be added later without changing application messages.
 
 ## Current implementation scope
 
-The shared Rust core implements Noise XX, SAS derivation, mutual encrypted pairing confirmation,
-pinned-key authorization, an authenticated session API and bounded encrypted framing. Its platform
-bindings currently are:
+The shared Rust core implements Noise XX, SAS derivation, mutual encrypted pairing confirmation, pinned-key authorization, authenticated sessions, bounded encrypted framing, bounded `ecosys/1` validation, sender binding to the authenticated remote static key, replay protection, bounded text/receipt encoders and a bounded delivery-receipt ledger.
 
-| Platform | Binding / key storage | Live Noise handshake | App-data frames |
+| Platform | Binding / key storage | Live Noise handshake | App-data receive path |
 |---|---|---|---|
-| Android | JNI + Android Keystore | Not yet wired to RFCOMM | Disabled |
-| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS pairing | Disabled |
-| Windows | C ABI + .NET + DPAPI CurrentUser (integration branch) | Not yet wired to RFCOMM/GATT | Disabled |
+| Android | JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Authenticated frames; Rust validation, peer binding and replay checks; validated hello/text/receipt routed to UI |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Authenticated frames; Rust validation, peer binding and replay checks; validated hello/text/receipt routed to UI |
+| Windows | C ABI + .NET + DPAPI CurrentUser | Live RFCOMM and BLE GATT Noise XX/SAS | Authenticated frames; Rust validation, peer binding and replay checks; validated hello/text/receipt routed to UI |
 | Web | None | Not implemented | Disabled |
 
-The envelope, message schemas, file-transfer message schema and ECS1 BLE transport framing remain
-specified for the eventual application layer. The older plaintext HELLO/clipboard/file-transfer
-paths are deliberately disabled. No client currently sends or accepts application data over the
-live transport through the authenticated encrypted-frame API.
+Receive-side display is implemented for hello, text and delivery receipts. User-initiated text sending, clipboard and file transfer remain disabled until outbound integration, explicit consent and end-to-end testing are complete. Physical-device interoperability, fuzzing and independent cryptographic review remain open.
 
 See `messages.md`, `security.md` and `versioning.md`.
