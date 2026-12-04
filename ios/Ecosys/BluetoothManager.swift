@@ -234,6 +234,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
             throw IOSNoiseError.missingHandle
         }
+        guard payload.count + 18 <= maximumApplicationWriteLength() else {
+            throw NSError(domain: "EcosysBLE", code: 6, userInfo: [NSLocalizedDescriptionKey: "Application payload exceeds the negotiated ATT value limit."])
+        }
         var frame = try session.encryptFrame(payload)
         defer { frame.resetBytes(in: 0..<frame.count) }
         try sendNoiseControl(frame)
