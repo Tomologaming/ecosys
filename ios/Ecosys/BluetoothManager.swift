@@ -185,12 +185,13 @@ final class BluetoothManager: NSObject, ObservableObject {
         do {
             let identity = try noiseIdentityStore.loadOrCreateIdentity()
             let messageID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-            let envelope = try IOSNoiseMessageEncoder.text(
+            var envelope = try IOSNoiseMessageEncoder.text(
                 localPublicKey: identity.publicKey,
                 messageID: messageID,
                 timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
                 text: body
             )
+            defer { envelope.resetBytes(in: 0..<envelope.count) }
             guard envelope.count + 18 <= maximumApplicationWriteLength() else {
                 status = "Nachricht ist für das ausgehandelte BLE-Schreiblimit zu groß."
                 return
@@ -208,12 +209,13 @@ final class BluetoothManager: NSObject, ObservableObject {
         do {
             let identity = try noiseIdentityStore.loadOrCreateIdentity()
             let receiptID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-            let envelope = try IOSNoiseMessageEncoder.receipt(
+            var envelope = try IOSNoiseMessageEncoder.receipt(
                 localPublicKey: identity.publicKey,
                 messageID: receiptID,
                 timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
                 receivedID: receivedID
             )
+            defer { envelope.resetBytes(in: 0..<envelope.count) }
             try sendSecurePayload(envelope)
         } catch {
             status = "Zustellbestätigung konnte nicht sicher gesendet werden."
@@ -232,7 +234,8 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
             throw IOSNoiseError.missingHandle
         }
-        let frame = try session.encryptFrame(payload)
+        var frame = try session.encryptFrame(payload)
+        defer { frame.resetBytes(in: 0..<frame.count) }
         try sendNoiseControl(frame)
         if let outgoingTextID {
             try session.recordOutgoingText(outgoingTextID)
