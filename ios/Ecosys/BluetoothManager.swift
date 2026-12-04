@@ -199,7 +199,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             lastMessage = "Sichere Nachricht gesendet · warte auf Zustellbestätigung"
             status = "Textnachricht verschlüsselt gesendet."
         } catch {
-            failNoiseHandshake("Sicherer Versand fehlgeschlagen: \\(error.localizedDescription)")
+            failNoiseHandshake("Sicherer Versand fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
