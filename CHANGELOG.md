@@ -8,6 +8,12 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Integrated user-initiated encrypted `ecosys/1` text messaging on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. Outbound envelopes are created by the shared Rust encoder and sent only through the authorized Rust Noise session; each platform tracks outgoing IDs after successful transport writes.
+- Added automatic delivery receipts on all three native clients. A receipt is generated only after authenticated decryption, peer binding, schema validation and replay checks; the shared per-session ledger marks only known outgoing IDs as delivered. Receipts confirm transport delivery, not that a person read the message.
+- Added pre-encryption transport-size checks for BLE. Oversized messages are rejected without consuming a Noise send nonce; BLE fragmentation remains a separate future task.
+
+
+### Added
 - Routed authenticated, Rust-validated `ecosys/1` hello, text and delivery-receipt messages into the Android, Windows and iOS UI surfaces. Each platform performs only presentation decoding after the shared core has authenticated the Noise frame, bound the sender to the remote static key and applied replay protection. This enables receive-side display only; user-initiated text sending, clipboard and file transfer remain disabled.
 
 
