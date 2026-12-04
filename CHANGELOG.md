@@ -8,6 +8,9 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Added shared Rust encoders for bounded `ecosys/1` text and delivery-receipt envelopes. Outbound envelopes are validated by the same parser as inbound messages; sender IDs must be derived from the local Noise static public key, while message IDs and timestamps remain caller-supplied. Platform send paths remain disabled until integration.
+
+### Added
 - Added a bounded Rust delivery-receipt ledger for authenticated sessions. It tracks up to 4,096 outgoing message IDs, transitions known pending messages to delivered once, rejects malformed/duplicate IDs, ignores unknown/expired/duplicate receipts, and exposes explicit session-state clearing. This is protocol groundwork; platform messaging UI and transport integration remain disabled.
 
 ### Security

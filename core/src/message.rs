@@ -283,6 +283,29 @@ mod tests {
     }
 
     #[test]
+    fn outbound_text_and_receipt_envelopes_round_trip_through_inbound_validator() {
+        let text = encode_text_message("out-1", "noise-device", 1770000000000, "Hallo\nWelt 👋").unwrap();
+        let parsed_text = ValidatedMessage::parse(&text).unwrap();
+        assert_eq!(parsed_text.kind, MessageKind::Text);
+        assert_eq!(parsed_text.message_id, "out-1");
+        assert_eq!(parsed_text.payload["text"], "Hallo\nWelt 👋");
+
+        let receipt = encode_delivery_receipt("out-2", "noise-device", 1770000000001, "in-9").unwrap();
+        let parsed_receipt = ValidatedMessage::parse(&receipt).unwrap();
+        assert_eq!(parsed_receipt.kind, MessageKind::Receipt);
+        assert_eq!(parsed_receipt.payload["receivedMessageId"], "in-9");
+        assert_eq!(parsed_receipt.payload["status"], "delivered");
+    }
+
+    #[test]
+    fn outbound_encoders_reject_invalid_metadata_and_oversized_text() {
+        assert!(encode_text_message("bad id", "noise-device", 1, "hi").is_err());
+        assert!(encode_text_message("out-1", "noise-device", -1, "hi").is_err());
+        assert!(encode_text_message("out-1", "noise-device", 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
+        assert!(encode_delivery_receipt("out-2", "noise-device", 1, "bad id").is_err());
+    }
+
+    #[test]
     fn permits_multiline_text_but_rejects_other_control_characters_and_bad_receipts() {
         assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"line one\nline two\tindented"}"#)).is_ok());
         assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"bad\rtext"}"#)).is_err());
