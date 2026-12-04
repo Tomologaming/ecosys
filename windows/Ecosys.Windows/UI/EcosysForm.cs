@@ -898,10 +898,12 @@ internal sealed class EcosysForm : Form
                     break;
                 }
                 case "text":
+                {
                     AddLog($"Sichere Nachricht: {payload.GetProperty("text").GetString()}");
                     var receivedId = root.GetProperty("messageId").GetString();
                     if (!string.IsNullOrWhiteSpace(receivedId)) _ = SendDeliveryReceiptAsync(receivedId);
                     break;
+                }
                 case "receipt":
                     AddLog($"Zustellung bestätigt: {payload.GetProperty("receivedMessageId").GetString()}");
                     break;
