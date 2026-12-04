@@ -445,6 +445,52 @@ final class IOSNoisePendingSession {
     }
 }
 
+enum IOSNoiseMessageEncoder {
+    static func text(localPublicKey: Data, messageID: String, timestampMs: Int64, text: String) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let body = Data(text.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                body.withUnsafeBytes { textBytes in
+                    ecosys_ios_encode_text_message(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        textBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), textBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func receipt(localPublicKey: Data, messageID: String, timestampMs: Int64, receivedID: String) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let received = Data(receivedID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                received.withUnsafeBytes { receivedBytes in
+                    ecosys_ios_encode_delivery_receipt(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        receivedBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), receivedBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+}
+
 final class IOSNoiseSecureSession {
     private var handle: OpaquePointer?
 
@@ -480,6 +526,19 @@ final class IOSNoiseSecureSession {
         }
         try checkCore(result)
         return try takeBuffer(&output)
+    }
+
+    func recordOutgoingText(_ messageID: String) throws {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        let id = Data(messageID.utf8)
+        let result = id.withUnsafeBytes { bytes in
+            ecosys_ios_session_track_outgoing_text(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count
+            )
+        }
+        try checkCore(result)
     }
 
     /// Validates ecosys/1 and binds sender to the authenticated remote Noise peer.
