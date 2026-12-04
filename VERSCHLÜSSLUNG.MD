@@ -21,10 +21,7 @@ Stand: 04. Dezember 2026 · Aufbau top-down: Ziel → Architektur → Protokoll 
 | Text/Dateien | Sicherer Textversand und automatische Zustellbestätigungen; lokale Share-Staging-Flows vorhanden | Zwischenablage und sichere Dateiübertragung |
 
 **Sicherheitsgrenze:** Eine Bluetooth-Verbindung, gespeicherte lokale Freigabe, erzeugte Identität
-oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Auf iOS läuft der Live-
-Handshake; die authentifizierte Sitzung wird jedoch noch nicht für App-Frames verwendet. Android
-und Windows haben bereits den Rust-Core angebunden, aber noch keinen Live-Handshake in ihren
-Bluetooth-Readern/-Writern. Nur authentifizierte und validierte `hello`-/`text`-/`receipt`-Nachrichten werden angezeigt. Textversand erfolgt nur nach expliziter Benutzeraktion und über den Noise-Kanal. BLE-Nachrichten oberhalb des ausgehandelten ATT-Limits werden vor der Verschlüsselung abgewiesen; Fragmentierung ist noch nicht implementiert. Zwischenablage und Dateien bleiben bis zu separaten Consent- und Ende-zu-Ende-Prüfungen gesperrt.
+oder ein erfolgreicher Noise-Handshake allein öffnet keinen Datenkanal. Android RFCOMM, Windows RFCOMM/BLE GATT und iOS BLE verwenden nach beidseitiger Noise-Autorisierung die authentifizierte Rust-Frame-API. Empfangene `hello`-/`text`-/`receipt`-Nachrichten werden im Rust-Core validiert, an den Noise-Peer gebunden und gegen Replay geschützt. Textversand erfolgt nur nach expliziter Benutzeraktion und über den Noise-Kanal. BLE-Nachrichten oberhalb des ausgehandelten ATT-Limits werden vor der Verschlüsselung abgewiesen; Fragmentierung ist noch nicht implementiert. Zwischenablage und Dateien bleiben bis zu separaten Consent- und Ende-zu-Ende-Prüfungen gesperrt.
 
 
 1. Ziel und Abgrenzung
