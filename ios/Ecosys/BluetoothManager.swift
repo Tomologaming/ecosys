@@ -36,9 +36,8 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
-    /// User-facing sends stay disabled until ecosys/1 validation and routing are connected.
-    /// The lower-level authenticated frame channel is available independently.
-    var canSend: Bool { false }
+    /// User-facing text sends are enabled only while the authorized encrypted frame path is live.
+    var canSend: Bool { canExchangeAuthenticatedFrames && secureNoiseSession != nil }
 
     var canExchangeAuthenticatedFrames: Bool {
         isNoiseAuthenticated && areApplicationFramesReady
@@ -158,9 +157,11 @@ final class BluetoothManager: NSObject, ObservableObject {
             status = "\(name) (\(platform)) ist Noise-authentifiziert."
             lastMessage = "Sicheres Hello von \(name) (\(platform))"
         case "text":
-            guard let text = payload["text"] as? String else { return }
+            guard let text = payload["text"] as? String,
+                  let messageID = envelope["messageId"] as? String else { return }
             lastMessage = text
             status = "Sichere Nachricht empfangen."
+            sendDeliveryReceipt(for: messageID)
         case "receipt":
             let messageID = payload["receivedMessageId"] as? String ?? "unbekannt"
             lastMessage = "Zustellung bestätigt: \(messageID)"
@@ -174,24 +175,67 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    func sendHello() {
-        lastMessage = "Textnachrichten bleiben gesperrt, bis das ecosys/1-Nachrichtenprotokoll angebunden ist."
-        status = "Die verschlüsselte Frame-Verbindung ist vorbereitet; Benutzer-Nachrichten bleiben deaktiviert."
-    }
-
-    /// Sends one opaque payload inside a Rust-authenticated Noise frame.
-    /// The caller must supply a validated ecosys/1 application envelope.
-    func sendSecurePayload(_ payload: Data) {
-        guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
-            status = "Authentifizierte Frame-Verbindung ist noch nicht bereit."
+    func sendText(_ text: String) {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        guard canSend, secureNoiseSession != nil else {
+            status = "Sicherer Kanal nicht verfügbar; Nachricht wurde nicht gesendet."
             return
         }
         do {
-            let frame = try session.encryptFrame(payload)
-            try sendNoiseControl(frame)
-            status = "Verschlüsselte Anwendungsdaten gesendet."
+            let identity = try noiseIdentityStore.loadOrCreateIdentity()
+            let messageID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let envelope = try IOSNoiseMessageEncoder.text(
+                localPublicKey: identity.publicKey,
+                messageID: messageID,
+                timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+                text: body
+            )
+            guard envelope.count + 18 <= maximumApplicationWriteLength() else {
+                status = "Nachricht ist für das ausgehandelte BLE-Schreiblimit zu groß."
+                return
+            }
+            try sendSecurePayload(envelope, outgoingTextID: messageID)
+            lastMessage = "Sichere Nachricht gesendet · warte auf Zustellbestätigung"
+            status = "Textnachricht verschlüsselt gesendet."
         } catch {
             failNoiseHandshake("Sicherer Versand fehlgeschlagen: \\(error.localizedDescription)")
+        }
+    }
+
+    private func sendDeliveryReceipt(for receivedID: String) {
+        guard canSend, secureNoiseSession != nil else { return }
+        do {
+            let identity = try noiseIdentityStore.loadOrCreateIdentity()
+            let receiptID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let envelope = try IOSNoiseMessageEncoder.receipt(
+                localPublicKey: identity.publicKey,
+                messageID: receiptID,
+                timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+                receivedID: receivedID
+            )
+            try sendSecurePayload(envelope)
+        } catch {
+            status = "Zustellbestätigung konnte nicht sicher gesendet werden."
+        }
+    }
+
+    private func maximumApplicationWriteLength() -> Int {
+        if noiseRole == .initiator, let peripheral = connected {
+            return peripheral.maximumWriteValueLength(for: .withResponse)
+        }
+        return activePeripheralCentral?.maximumUpdateValueLength ?? 0
+    }
+
+    /// Sends an already validated envelope inside an authenticated Noise frame.
+    private func sendSecurePayload(_ payload: Data, outgoingTextID: String? = nil) throws {
+        guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
+            throw IOSNoiseError.missingHandle
+        }
+        let frame = try session.encryptFrame(payload)
+        try sendNoiseControl(frame)
+        if let outgoingTextID {
+            try session.recordOutgoingText(outgoingTextID)
         }
     }
 
