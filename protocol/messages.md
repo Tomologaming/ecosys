@@ -53,9 +53,13 @@ inside authenticated frames.
 
 ### text
 
+The shared Rust core provides `encode_text_message`, which serializes the v1 envelope and applies the same schema and size validation used by inbound messages. The caller supplies its local Noise static public key plus a unique message ID and Unix-millisecond timestamp; the encoder derives `sender` internally, preventing accidental use of Bluetooth names or local display IDs. The encoded bytes must then be passed to the authenticated session frame API.
+
 Payload contains a non-empty UTF-8 `text` string up to 16 KiB. Text MUST be sent only inside an authenticated encrypted Noise frame.
 
 ### receipt
+
+The shared Rust core provides `encode_delivery_receipt` with the same envelope validation and sender-ID derivation from the local Noise static public key. Receipt generation and sending must occur only after a received text envelope has passed authenticated decryption, peer binding, schema validation and replay protection.
 
 Payload contains `receivedMessageId` and `status: "delivered"`. A receipt is meaningful only after the containing envelope has passed Noise authentication, sender binding, schema validation and replay protection. The Rust `DeliveryReceiptLedger` tracks at most 4,096 outgoing IDs in memory: a first matching receipt transitions a known pending ID to delivered; unknown, expired and duplicate receipts are ignored. The ledger is scoped to the caller's session lifetime. This is a transport-delivery acknowledgement, not a read receipt and not proof that a person viewed the message. Platform integration remains pending.
 
