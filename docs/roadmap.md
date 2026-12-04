@@ -11,6 +11,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Rust regression tests for tampering, malformed frames and decoder bounds
 - [x] Bounded ecosys/1 envelope and payload validator for hello, ping/pong, text and receipts
 - [x] Expose bounded message validation through Android JNI and iOS/Windows C ABIs; bind sender IDs to the authenticated Noise static key
+- [x] Add bounded per-session replay protection for authenticated message IDs
 - [ ] Route validated hello/text/receipts into each platform UI
 - [ ] Fuzzing and independent cryptographic review
 

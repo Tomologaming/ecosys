@@ -291,7 +291,7 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionVal
     catch_unwind(AssertUnwindSafe(|| {
         let message = bytes(&mut env, message).ok()?;
         with_session(handle, |session| {
-            crate::ValidatedMessage::parse_for_peer(&message, session.remote_static_key()).is_ok()
+            session.validate_message(&message).is_ok()
         }).map(|valid| if valid { 1 } else { 0 }).or(Some(0))
     })).ok().flatten().unwrap_or(0)
 }

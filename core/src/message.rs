@@ -7,6 +7,7 @@
 use blake2::{digest::consts::U32, Blake2b, Digest};
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
 
 use crate::CoreError;
 
@@ -16,6 +17,7 @@ pub const MAX_IDENTIFIER_BYTES: usize = 128;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_DEVICE_NAME_BYTES: usize = 64;
 pub const MAX_CAPABILITIES: usize = 32;
+pub const MAX_RECENT_MESSAGE_IDS: usize = 4096;
 
 type Blake2b256 = Blake2b<U32>;
 
@@ -78,6 +80,33 @@ pub struct ValidatedMessage {
     pub sender: String,
     pub timestamp: i64,
     pub payload: Value,
+}
+
+/// Bounded per-session replay protection for application message IDs.
+#[derive(Default)]
+pub struct MessageReplayGuard {
+    seen: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl MessageReplayGuard {
+    pub fn accept(&mut self, message: &ValidatedMessage) -> Result<(), CoreError> {
+        if !self.seen.insert(message.message_id.clone()) {
+            return Err(CoreError::InvalidMessage);
+        }
+        self.order.push_back(message.message_id.clone());
+        if self.order.len() > MAX_RECENT_MESSAGE_IDS {
+            if let Some(expired) = self.order.pop_front() {
+                self.seen.remove(&expired);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.seen.clear();
+        self.order.clear();
+    }
 }
 
 impl ValidatedMessage {
@@ -233,6 +262,24 @@ mod tests {
         let forged = envelope("ping", "{}");
         assert!(ValidatedMessage::parse_for_peer(&forged, &key).is_err());
         assert_ne!(device_id_from_static_key(&key), device_id_from_static_key(&[8u8; 32]));
+    }
+
+    #[test]
+    fn rejects_duplicate_message_ids_and_evicts_oldest_with_a_bounded_window() {
+        let mut guard = MessageReplayGuard::default();
+        let first = ValidatedMessage::parse(&envelope("ping", "{}")).unwrap();
+        assert!(guard.accept(&first).is_ok());
+        assert!(guard.accept(&first).is_err());
+
+        for index in 0..MAX_RECENT_MESSAGE_IDS {
+            let raw = format!(
+                r#"{{"protocol":"ecosys/1","type":"ping","messageId":"m-{index}","sender":"device_1","timestamp":1,"payload":{{}}}}"#
+            );
+            let parsed = ValidatedMessage::parse(raw.as_bytes()).unwrap();
+            assert!(guard.accept(&parsed).is_ok());
+        }
+        assert!(guard.accept(&first).is_ok());
+        assert!(guard.seen.len() <= MAX_RECENT_MESSAGE_IDS);
     }
 
     #[test]

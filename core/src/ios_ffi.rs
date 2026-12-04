@@ -15,7 +15,7 @@ use crate::{
     generate_static_keypair,
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
-    message::ValidatedMessage, CoreError, InMemoryTrustStore,
+    CoreError, InMemoryTrustStore,
 };
 
 const OK: i32 = 0;
@@ -366,7 +366,7 @@ pub unsafe extern "C" fn ecosys_ios_session_decrypt_frame(
 /// session's authenticated remote Noise static key.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_session_validate_message(
-    handle: *const EcosysIOSSession,
+    handle: *mut EcosysIOSSession,
     message: *const u8,
     message_len: usize,
 ) -> i32 {
@@ -375,10 +375,7 @@ pub unsafe extern "C" fn ecosys_ios_session_validate_message(
             return Err(INVALID_ARGUMENT);
         }
         let message = input(message, message_len)?;
-        core_status(ValidatedMessage::parse_for_peer(
-            message,
-            (*handle).inner.remote_static_key(),
-        ))?;
+        core_status((*handle).inner.validate_message(message))?;
         Ok(())
     })
 }

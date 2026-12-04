@@ -158,7 +158,7 @@ pub unsafe extern "C" fn ecosys_windows_session_decrypt_frame(
 
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_session_validate_message(
-    handle: *const EcosysWindowsSession,
+    handle: *mut EcosysWindowsSession,
     message: *const u8,
     message_len: usize,
 ) -> i32 {
