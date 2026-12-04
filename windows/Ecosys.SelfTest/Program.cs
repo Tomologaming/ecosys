@@ -133,6 +133,14 @@ try
     Check("Windows Rust sessions encrypt and authenticate a complete frame",
         nativePlaintext.SequenceEqual(decryptedFrame));
 
+    var tamperedFrame = encryptedFrame.ToArray();
+    tamperedFrame[^1] ^= 0x01;
+    Check("tampered Windows frame is rejected and closes the receive session",
+        Throws<InvalidOperationException>(() => bobSession.DecryptFrame(tamperedFrame)));
+    Check("closed Windows receive session cannot be reused",
+        Throws<ObjectDisposedException>(() => bobSession.DecryptFrame(encryptedFrame)));
+    CryptographicOperations.ZeroMemory(tamperedFrame);
+
     var alicePins = aliceStore.LoadTrustedKeysFlat();
     var bobPins = bobStore.LoadTrustedKeysFlat();
     Check("authorization persists the authenticated remote key in DPAPI",

@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
 /**
  * Classic Bluetooth RFCOMM transport. A connected socket is not trusted until
  * the shared Rust Noise XX handshake and encrypted mutual pairing confirmation
- * complete. Application frames remain disabled in this milestone.
+ * complete. Application payloads are exposed only after Rust frame authentication.
  */
 class BluetoothTransport internal constructor(
     private val adapter: BluetoothAdapter,

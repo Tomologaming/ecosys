@@ -20,13 +20,13 @@ public sealed class SecureSessionGate
     public const string BlockedReason =
         "Sicherer Kanal nicht verfügbar: Noise-XX-Authentifizierung fehlt. Nutzdaten bleiben blockiert.";
     public const string FramesNotReadyReason =
-        "Gerät authentifiziert; verschlüsselte App-Frame-Ein-/Ausgabe ist noch nicht integriert. Nutzdaten bleiben blockiert.";
+        "Gerät authentifiziert; verschlüsselte App-Frame-Ein-/Ausgabe ist noch nicht bereit. Nutzdaten bleiben blockiert.";
 
     private bool applicationFramesReady;
     public SessionState State { get; private set; } = SessionState.Disconnected;
 
     // Noise authentication alone never opens the app-data path. The live encrypted
-    // frame reader and writer must explicitly mark themselves ready in a later milestone.
+    // frame reader and writer must explicitly mark themselves ready after transport setup.
     public bool CanExchangeApplicationData => State == SessionState.Authenticated && applicationFramesReady;
 
     public void OnTransportConnected() => State = SessionState.TransportConnected;

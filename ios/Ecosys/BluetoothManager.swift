@@ -28,13 +28,21 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var hasPeerSubscriber = false
     @Published private(set) var pendingPairingCode: String?
     @Published private(set) var isNoiseAuthenticated = false
+    @Published private(set) var areApplicationFramesReady = false
+
+    /// Authenticated payloads are valid only during this synchronous callback.
+    var onSecurePayloadReceived: ((Data) -> Void)?
 
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
-    /// Application data remains disabled until authenticated app framing and
-    /// every platform receive path are integrated, even after Noise authorization.
+    /// User-facing sends stay disabled until ecosys/1 validation and routing are connected.
+    /// The lower-level authenticated frame channel is available independently.
     var canSend: Bool { false }
+
+    var canExchangeAuthenticatedFrames: Bool {
+        isNoiseAuthenticated && areApplicationFramesReady
+    }
 
     /// The BLE transport is connected, but this alone never authorizes messages.
     var isTransportConnected: Bool { connectedName != nil || hasPeerSubscriber }
@@ -133,8 +141,24 @@ final class BluetoothManager: NSObject, ObservableObject {
     // MARK: - Sending
 
     func sendHello() {
-        lastMessage = "Nutzdaten bleiben gesperrt: Die BLE-Noise-XX-Sitzung ist noch nicht für App-Daten freigegeben."
-        status = "Der sichere Handshake wird separat aufgebaut; App-Daten bleiben deaktiviert."
+        lastMessage = "Textnachrichten bleiben gesperrt, bis das ecosys/1-Nachrichtenprotokoll angebunden ist."
+        status = "Die verschlüsselte Frame-Verbindung ist vorbereitet; Benutzer-Nachrichten bleiben deaktiviert."
+    }
+
+    /// Sends one opaque payload inside a Rust-authenticated Noise frame.
+    /// The caller must supply a validated ecosys/1 application envelope.
+    func sendSecurePayload(_ payload: Data) {
+        guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
+            status = "Authentifizierte Frame-Verbindung ist noch nicht bereit."
+            return
+        }
+        do {
+            let frame = try session.encryptFrame(payload)
+            try sendNoiseControl(frame)
+            status = "Verschlüsselte Anwendungsdaten gesendet."
+        } catch {
+            failNoiseHandshake("Sicherer Versand fehlgeschlagen: \\(error.localizedDescription)")
+        }
     }
 
     func confirmPairing() {
@@ -281,7 +305,8 @@ final class BluetoothManager: NSObject, ObservableObject {
             isNoiseAuthenticated = true
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
-            status = "Noise-XX-Sitzung authentifiziert. App-Daten bleiben bis zur plattformübergreifenden Framing-Integration gesperrt."
+            areApplicationFramesReady = true
+            status = "Noise XX authentifiziert · verschlüsselte BLE-Frames bereit. Benutzer-Nachrichten bleiben bis zur Protokollvalidierung gesperrt."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
@@ -305,10 +330,11 @@ final class BluetoothManager: NSObject, ObservableObject {
         remotePairingConfirmed = false
         pendingPairingCode = nil
         isNoiseAuthenticated = false
+        areApplicationFramesReady = false
     }
 
-    /// All pre-authentication BLE bytes are exclusively Noise handshake/control
-    /// messages. App payloads are not parsed or accepted by this transport yet.
+    /// Before authorization, BLE bytes are exclusively Noise handshake/control messages.
+    /// Afterwards, only Rust-authenticated encrypted frames reach the payload callback.
     // MARK: - Known devices
 
     /// Legacy local approval only; never use this as a cryptographic identity check.
@@ -349,10 +375,19 @@ final class BluetoothManager: NSObject, ObservableObject {
             status = "BLE-Daten eines nicht aktiven Verbindungswegs verworfen."
             return
         }
-        if secureNoiseSession != nil {
-            // Authenticated application framing is deliberately a separate phase.
-            // Never feed arbitrary bytes into legacy JSON/clipboard/file parsers.
-            status = "Authentifizierte Sitzung vorhanden; nicht implementierte App-Frames werden verworfen."
+        if let session = secureNoiseSession {
+            // The Rust core authenticates the complete length-prefixed frame before any
+            // plaintext reaches the application callback. Never parse legacy JSON here.
+            do {
+                var plaintext = try session.decryptFrame(data)
+                defer {
+                    if !plaintext.isEmpty { plaintext.resetBytes(in: 0..<plaintext.count) }
+                }
+                onSecurePayloadReceived?(plaintext)
+                status = "Authentifizierter BLE-Frame empfangen."
+            } catch {
+                failNoiseHandshake("Authentifizierter Frame ungültig: \\(error.localizedDescription)")
+            }
             return
         }
         guard noiseHandshake != nil || pendingNoiseSession != nil else {
@@ -578,9 +613,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             peripheral.respond(to: request, withResult: .insufficientAuthentication)
             return
         }
-        let hadActiveHandshake = noiseRole == .responder && (noiseHandshake != nil || pendingNoiseSession != nil)
         receive(value, from: .responder)
-        let accepted = hadActiveHandshake && (noiseHandshake != nil || pendingNoiseSession != nil || secureNoiseSession != nil)
+        // ATT success acknowledges a syntactically accepted handshake control or
+        // authenticated frame; it is not an application-level delivery receipt.
+        let accepted = secureNoiseSession != nil || noiseHandshake != nil || pendingNoiseSession != nil
         // This is only an ATT transport acknowledgement, never an app-data ack.
         peripheral.respond(to: request, withResult: accepted ? .success : .insufficientAuthentication)
     }
