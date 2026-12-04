@@ -197,8 +197,9 @@ class BluetoothTransport internal constructor(
         return try {
             val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
             synchronized(writeLock) {
-                NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
+                // Register before the peer can reply; a failed write closes the session and clears the ledger.
                 if (outgoingTextId != null) session.recordOutgoingText(outgoingTextId)
+                NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
             }
             true
         } catch (error: Throwable) {
