@@ -1,0 +1,39 @@
+---
+title: "Verschlüsselung einfach erklärt"
+description: "Noise XX, X25519, ChaChaPoly und BLAKE2s verständlich erklärt – vom Handshake bis zur verschlüsselten Nachricht."
+---
+Ecosys verwendet das Noise-Muster **Noise_XX_25519_ChaChaPoly_BLAKE2s**. Der gemeinsame Rust-Core führt die Kryptografie für alle nativen Plattformen aus.
+
+| Baustein | Aufgabe | Einfach erklärt |
+|---|---|---|
+| Noise XX | Handshake | Zwei Geräte bauen in drei Nachrichten eine Sitzung auf und tauschen statische Schlüssel geschützt aus. |
+| X25519 | Schlüsselaustausch | Beide Seiten berechnen mit privatem und öffentlichem Schlüssel dasselbe gemeinsame Geheimnis. |
+| ChaChaPoly | AEAD-Verschlüsselung | Verschlüsselt Daten und erkennt Manipulationen. |
+| BLAKE2s | Hash/KDF | Liefert Hash- und Schlüsselableitungsoperationen für Noise. |
+
+## 1. Der Handshake
+Ein Handshake ist der sichere Start. Der Initiator sendet einen temporären öffentlichen Schlüssel. Der Responder antwortet mit seinem temporären Schlüssel und übermittelt seinen statischen Schlüssel geschützt. Danach übermittelt auch der Initiator seinen statischen Schlüssel geschützt.
+
+Temporäre Schlüssel liefern frisches Sitzungsmaterial. Statische Schlüssel helfen, Geräte über spätere Verbindungen wiederzuerkennen.
+
+## 2. Gemeinsames Geheimnis mit X25519
+Jedes Gerät besitzt einen privaten Schlüssel, der das Gerät nie verlässt, und einen öffentlichen Schlüssel. Jede Seite kombiniert den eigenen privaten Schlüssel mit dem öffentlichen Schlüssel des anderen. Beide berechnen dasselbe Geheimnis, ohne es zu übertragen. Noise leitet daraus Sitzungsschlüssel ab.
+
+## 3. AEAD: Vertraulichkeit plus Manipulationsschutz
+AEAD bedeutet Authenticated Encryption with Associated Data. ChaCha20 verschlüsselt den Inhalt; Poly1305 erzeugt einen Authentifizierungstag. Veränderte Daten oder ein ungültiger Tag werden abgewiesen.
+
+## 4. Vom Text zum Ciphertext
+Eine Textnachricht wird als begrenzter ecosys/1-JSON-Envelope serialisiert. Er enthält Protokollversion, Typ, eindeutige ID, Absender, Zeitstempel und Payload. Die Absender-ID wird aus dem authentifizierten statischen Noise-Schlüssel über BLAKE2b-256 abgeleitet und mit noise- markiert. Danach verschlüsselt die SecureSession den Envelope in einen Noise-Frame. Bluetooth transportiert den Ciphertext.
+
+## 5. Replay- und Absenderprüfung
+Der Empfänger bindet die Sender-ID an den authentifizierten Noise-Schlüssel. Pro Sitzung werden bis zu 4.096 zuletzt verwendete Nachrichten-IDs gespeichert. Wiederholungen werden verworfen. Ein Authentifizierungsfehler oder ungültiger eingehender Frame schließt die Sitzung endgültig.
+
+## 6. Was bedeutet Ende-zu-Ende?
+Der Absender verschlüsselt in seiner Noise-Sitzung; nur die passende Sitzung des Empfängers kann entschlüsseln. Für den lokalen Bluetooth-Austausch ist kein Ecosys-Relay vorgesehen. Funkaktivität und manche Transport-Metadaten bleiben dennoch beobachtbar.
+
+## 7. Schutz gespeicherter Schlüssel
+Android nutzt AES-256-GCM und Android Keystore, iOS die Device-only Keychain und Windows DPAPI CurrentUser. Das schützt langfristige Schlüssel auf dem Gerät; es ist von der Verschlüsselung der übertragenen Nachrichten zu unterscheiden.
+
+<Warning>Das Projekt hat noch kein unabhängiges kryptografisches Review und keine vollständigen physischen Interoperabilitätstests abgeschlossen. Die Implementierung ist keine Zertifizierung.</Warning>
+
+Weiterlesen: [Noise Protocol](https://noiseprotocol.org/noise.html), [Rust snow](https://github.com/mcginty/snow), [ADR-001](https://github.com/Tomologaming/ecosys/blob/main/docs/adr/ADR-001-secure-core-noise-xx.md).
