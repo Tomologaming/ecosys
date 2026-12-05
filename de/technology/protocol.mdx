@@ -1,0 +1,32 @@
+---
+title: "Nachrichtenprotokoll"
+description: "Ecosys-v1-Envelope, unterstützte Nachrichtentypen, Größenlimits, Senderbindung und Zustellbestätigungen."
+---
+Ecosys überträgt JSON-Envelopes innerhalb authentifizierter, verschlüsselter Noise-Frames. JSON beschreibt die Struktur nach der Entschlüsselung, nicht das Transportformat.
+
+## Felder
+| Feld | Bedeutung |
+|---|---|
+| protocol | Version ecosys/1 |
+| type | Nachrichtentyp |
+| messageId | Eindeutige Nachrichten-ID |
+| sender | Aus dem authentifizierten Noise-Schlüssel abgeleitete Geräte-ID |
+| timestamp | Unix-Zeitstempel in Millisekunden |
+| payload | Typabhängiges JSON-Objekt |
+
+## Validatorgrenzen
+Envelope maximal 60 KiB, Text maximal 16 KiB, Identifier maximal 128 ASCII-Zeichen, Gerätename maximal 64 UTF-8-Bytes und maximal 32 Capability-Einträge.
+
+## Unterstützte Typen
+hello und hello.ack tauschen Fähigkeiten aus; ping und pong dienen als Keep-alive; text enthält eine Textnachricht; receipt bestätigt eine bekannte Nachrichten-ID mit Status delivered.
+
+## Replay-Schutz
+Bis zu 4.096 Nachrichten-IDs werden pro Sitzung gespeichert. Eine doppelte ID wird verworfen. Das Fenster wird beim Schließen der Sitzung zurückgesetzt.
+
+## Zustellbestätigung
+Ein Receipt bedeutet, dass das Gegenüber die Nachricht technisch empfangen und validiert hat. Es ist keine Lesebestätigung.
+
+## BLE
+Der Stream-Frame-Decoder unterstützt ein zweibyte-langes Big-Endian-Längenpräfix. BLE-Payloads oberhalb des ausgehandelten ATT-Value-Limits werden derzeit vor der Verschlüsselung abgewiesen; Fragmentierung ist noch nicht implementiert.
+
+[Protokollspezifikation](https://github.com/Tomologaming/ecosys/blob/main/protocol/messages.md)
