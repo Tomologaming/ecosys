@@ -1,0 +1,16 @@
+---
+title: "How does Ecosys work?"
+description: "From Bluetooth discovery through the Noise handshake to a validated encrypted message."
+---
+Ecosys separates finding a Bluetooth device from cryptographically authenticating it. App messages are enabled only after the handshake, SAS comparison and mutual confirmation succeed.
+
+<Steps>
+  <Step title="Discover devices">Native Bluetooth APIs find reachable Ecosys devices. Discovery alone does not prove identity.</Step>
+  <Step title="Connect transport">Android uses RFCOMM, Windows uses RFCOMM or BLE GATT, and iOS uses CoreBluetooth BLE.</Step>
+  <Step title="Run Noise XX">The shared Rust core performs the three-message handshake and combines fresh ephemeral keys with static device keys.</Step>
+  <Step title="Verify the peer">Users compare the SAS code and approve the connection locally.</Step>
+  <Step title="Encrypt the message">A bounded ecosys/1 envelope is passed to the authorized Noise session and encrypted as an authenticated frame.</Step>
+  <Step title="Validate before display">The receiver decrypts, checks sender binding, validates the schema and replay window, and only then dispatches to the UI.</Step>
+</Steps>
+
+A Bluetooth socket alone is not proof of trust. On errors, the session closes; there is no plaintext fallback.
