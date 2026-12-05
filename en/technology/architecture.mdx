@@ -1,0 +1,24 @@
+---
+title: "Architecture and platforms"
+description: "The shared Rust core and native adapters for Bluetooth, UI and protected key storage."
+---
+Ecosys places security-critical protocol logic in a shared Rust core. Native applications integrate each operating system's Bluetooth APIs, UI and protected key storage.
+
+## Layers
+1. UI: devices, pairing, messages and errors.
+2. Platform adapter: connects native Bluetooth events to core operations.
+3. Bluetooth transport: moves bytes but does not authenticate Ecosys identity by itself.
+4. Rust core: Noise XX, session state, frame authentication, envelope validation, sender binding and replay protection.
+5. Key storage: protects local identity and pinned peers.
+
+## Platforms
+| Platform | Binding | Transport | Storage |
+|---|---|---|---|
+| Android | JNI/Kotlin | RFCOMM | Android Keystore |
+| iOS | C ABI/Swift | CoreBluetooth BLE | Device-only Keychain |
+| Windows | C ABI/.NET | RFCOMM and BLE GATT | DPAPI CurrentUser |
+| Web | Browser bridge | Local discovery/staging | No Noise core binding |
+
+The shared core prevents three independent cryptographic implementations from drifting apart. macOS, Linux, Wi-Fi/LAN and USB are not implemented yet.
+
+[Source code: Rust core](https://github.com/Tomologaming/ecosys/tree/main/core)

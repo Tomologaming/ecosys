@@ -1,0 +1,29 @@
+---
+title: "Sicherheitsgrenzen und Status"
+description: "Welche Ecosys-Schutzmechanismen implementiert sind und welche Tests noch fehlen."
+---
+## Implementierte Kontrollen
+- Noise XX mit X25519, ChaChaPoly und BLAKE2s.
+- SAS-Bestätigung und verschlüsselte gegenseitige Pairing-Bestätigung.
+- Geschützte lokale Ablage der Noise-Identität und Trust-Pins.
+- Authentifizierte Verschlüsselung der App-Frames.
+- Senderbindung an den authentifizierten statischen Noise-Schlüssel.
+- Begrenzte Schema- und Größenprüfung für ecosys/1.
+- Replay-Fenster mit bis zu 4.096 Nachrichten-IDs pro Sitzung.
+- Fail-closed: Authentifizierungsfehler schließen die Sitzung.
+
+## Noch nicht freigegeben
+| Funktion | Stand |
+|---|---|
+| Textnachrichten | Android, Windows, iOS |
+| Zustellbestätigungen | Automatisch und verschlüsselt |
+| Clipboard | Deaktiviert |
+| Dateiübertragung | Kein vollständiger sicherer Transfer |
+| BLE-Fragmentierung | Nicht implementiert; übergroße Payloads abgewiesen |
+| iOS Share Extension Versand | Lokales Staging, kein sicherer Versand |
+| Web Bluetooth Secure Session | Nicht integriert |
+
+## Offene Prüfungen
+Physische Interoperabilität zwischen Plattformen, echte BLE-MTU-Tests, längere Fuzzing-Kampagnen und unabhängiges kryptografisches Review stehen noch aus.
+
+Ein grüner CI-Build zeigt erfolgreiche automatisierte Build- und Testschritte. Er beweist nicht, dass alle Angriffe ausgeschlossen sind. Es gibt keinen Klartext-Fallback.

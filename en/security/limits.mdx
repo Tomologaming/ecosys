@@ -1,0 +1,29 @@
+---
+title: "Security boundaries and status"
+description: "Which Ecosys security controls are implemented and which tests are still outstanding."
+---
+## Implemented controls
+- Noise XX with X25519, ChaChaPoly and BLAKE2s.
+- SAS verification and encrypted mutual pairing confirmation.
+- Protected local storage for Noise identity and trust pins.
+- Authenticated encryption of app frames.
+- Sender binding to the authenticated static Noise key.
+- Bounded schema and size validation for ecosys/1.
+- Replay window of up to 4,096 message IDs per session.
+- Fail-closed behavior on authentication errors.
+
+## Not yet enabled
+| Feature | Status |
+|---|---|
+| Text messages | Android, Windows, iOS |
+| Delivery receipts | Automatic and encrypted |
+| Clipboard | Disabled |
+| File transfer | No complete secure transfer |
+| BLE fragmentation | Not implemented; oversized payloads rejected |
+| iOS Share Extension sending | Local staging only |
+| Web Bluetooth secure session | Not integrated |
+
+## Outstanding checks
+Physical cross-platform interoperability, real BLE MTU tests, longer fuzzing campaigns and independent cryptographic review are still outstanding.
+
+A green CI build means automated build and test steps passed. It does not prove that every attack has been ruled out. There is no plaintext fallback.

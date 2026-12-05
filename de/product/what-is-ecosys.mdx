@@ -1,0 +1,49 @@
+---
+title: "Was ist Ecosys?"
+description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth und schützt unterstützte Textnachrichten mit einer Noise-Sitzung."
+keywords:
+  - "Ecosys"
+  - "Peer-to-Peer"
+  - "Bluetooth"
+  - "Offline"
+  - "Gerätekommunikation"
+sidebarTitle: "Überblick"
+---
+
+Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth finden, eine kryptografisch abgesicherte Verbindung aufbauen und Textnachrichten austauschen.
+
+## Die Grundidee
+
+Viele Messenger benötigen Konten, Cloud-Infrastruktur und zentrale Relay-Server. Ecosys verfolgt für lokale Kommunikation einen anderen Ansatz: Geräte finden sich über Bluetooth, bauen eine kryptografisch geschützte Sitzung auf und tauschen unterstützte Nachrichten direkt aus.
+
+- **Direkte Verbindung:** Der Nachrichtenaustausch läuft zwischen den beteiligten Geräten über Bluetooth.
+- **Kein Konto für lokalen Austausch:** Pairing basiert auf kryptografischen Geräteschlüsseln und lokaler Zustimmung.
+- **Kein Cloud-Relay:** Für den lokalen Bluetooth-Nachrichtenaustausch ist kein Ecosys-Relay vorgesehen.
+- **Native Integration:** Bluetooth, Oberfläche und geschützte Schlüsselablage verwenden Betriebssystemfunktionen.
+- **Gemeinsame Sicherheitslogik:** Ein Rust-Core implementiert die Protokolllogik für alle nativen Clients.
+
+## Plattformen
+
+| Plattform | Transport | Schlüsselablage |
+| --- | --- | --- |
+| Android | Bluetooth Classic RFCOMM | Android Keystore |
+| Windows | RFCOMM und BLE GATT | DPAPI CurrentUser |
+| iOS / iPadOS | CoreBluetooth BLE | Device-only Apple Keychain |
+| Web | Lokale Erkennung/Staging | Keine integrierte Noise-Sitzung |
+| macOS / Linux | Noch nicht implementiert | Noch nicht implementiert |
+
+## Was funktioniert heute?
+
+Pairing, verschlüsselte Frames, validierte Textnachrichten und automatische Zustellbestätigungen sind implementiert. Senderidentitäten werden an authentifizierte Noise-Schlüssel gebunden und Nachrichten-IDs innerhalb einer Sitzung gegen Wiederholungen geprüft.
+
+Eine Zustellbestätigung belegt technische Zustellung und Validierung, nicht das Lesen durch einen Menschen.
+
+## Was ist noch nicht verfügbar?
+
+Sichere Dateiübertragung, Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, Wi-Fi/LAN und USB sind nicht Teil des aktuell freigegebenen Funktionsumfangs. BLE-Payloads oberhalb des ausgehandelten ATT-Limits werden derzeit abgewiesen, statt fragmentiert übertragen zu werden.
+
+## Projektlinks
+
+- [GitHub-Repository](https://github.com/Tomologaming/ecosys)
+- [README](https://github.com/Tomologaming/ecosys/blob/main/README.md)
+- [Roadmap](https://github.com/Tomologaming/ecosys/blob/main/docs/roadmap.md)

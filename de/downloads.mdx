@@ -1,0 +1,26 @@
+---
+title: "Downloads für iOS, Android und Windows"
+description: "Aktuelle CI-Artefakte für iOS und Windows sowie Anleitung zum manuellen Android-APK-Build."
+---
+Diese Links verweisen auf die am 4. Dezember 2026 geprüften CI-Artefakte. Actions-Artefakte sind temporär und laufen voraussichtlich nach 30 Tagen ab.
+
+## iOS / iPadOS
+<Badge color="success">IPA verfügbar</Badge>
+- [IPA-Artefakt herunterladen (ZIP)](https://api.github.com/repos/Tomologaming/ecosys/actions/artifacts/15895520831/zip)
+- [iOS Build-Lauf](https://github.com/Tomologaming/ecosys/actions/runs/47433577236)
+Das ZIP enthält ein unsigniertes IPA für Sideloadly. Es ist kein App-Store-Release.
+
+## Windows
+<Badge color="success">ZIP verfügbar</Badge>
+- [Windows-Paket herunterladen](https://api.github.com/repos/Tomologaming/ecosys/actions/artifacts/15895430653/zip)
+- [Windows Build-Lauf](https://github.com/Tomologaming/ecosys/actions/runs/47433577170)
+
+## Android
+<Badge color="warning">Manueller Build</Badge>
+Der Android-Workflow baut ein Debug-APK, lädt es aber nur bei manuellem Start als Artefakt hoch:
+1. [Android APK Workflow öffnen](https://github.com/Tomologaming/ecosys/actions/workflows/build-android.yml).
+2. Run workflow wählen.
+3. build_name setzen und Workflow starten.
+4. Nach erfolgreichem Abschluss das Artefakt aus dem Lauf laden.
+
+Alle Artefakte sind Test-Builds. Ein grüner Build ist kein Sicherheitsaudit.

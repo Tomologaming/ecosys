@@ -1,0 +1,71 @@
+---
+title: "Schnellstart"
+description: "Finde den passenden Ecosys-Build für iOS, Android oder Windows, prüfe die Grenzen der aktuellen Artefakte und starte mit dem Quellcode."
+keywords:
+  - "Ecosys installieren"
+  - "IPA"
+  - "Sideloadly"
+  - "Android APK"
+  - "Windows"
+  - "Build"
+sidebarTitle: "Schnellstart"
+---
+
+Dieser Schnellstart führt dich zu einem verfügbaren Ecosys-Build und erklärt, was du für den ersten sicheren Gerätekontakt brauchst. Die Apps und CI-Artefakte befinden sich noch in aktiver Entwicklung.
+
+## 1. Wähle deine Plattform
+
+<Columns cols={3}>
+  <Card title="iOS / iPadOS" icon="smartphone" href="/de/downloads">
+    Ein unsigniertes IPA-Artefakt steht für Sideloadly bereit.
+  </Card>
+
+  <Card title="Android" icon="smartphone" href="/de/downloads">
+    Der APK-Build lässt sich über den manuellen GitHub-Actions-Workflow erzeugen.
+  </Card>
+
+  <Card title="Windows" icon="monitor" href="/de/downloads">
+    Ein aktuelles ZIP mit dem Windows-Client liegt als Actions-Artefakt bereit.
+  </Card>
+</Columns>
+
+## 2. Voraussetzungen
+
+- Zwei unterstützte Geräte mit aktiviertem Bluetooth.
+- Eine lokale Installation eines passenden Ecosys-Builds auf beiden Geräten.
+- Für das erste Pairing: Beide Geräte müssen den angezeigten Sicherheitscode (SAS) vergleichen und die Verbindung lokal bestätigen.
+
+## 3. Erstes Pairing und sichere Nachricht
+
+<Steps>
+  <Step title="Bluetooth aktivieren">
+    Aktiviere Bluetooth auf beiden Geräten. Ecosys verwendet die nativen Bluetooth-Schnittstellen des Betriebssystems, um Geräte zu finden und eine Verbindung aufzubauen.
+  </Step>
+  <Step title="Gerät auswählen">
+    Wähle das gewünschte Gegenüber in der Geräteoberfläche. Eine Bluetooth-Verbindung allein bedeutet noch nicht, dass das Gerät vertraut ist.
+  </Step>
+  <Step title="Sicherheitscode vergleichen">
+    Beim ersten Kontakt zeigen beide Seiten einen aus dem Noise-Handshake abgeleiteten Sicherheitscode. Vergleiche ihn über einen unabhängigen Weg und bestätige nur, wenn beide Anzeigen übereinstimmen.
+  </Step>
+  <Step title="Verbindung bestätigen">
+    Nach der lokalen Zustimmung tauschen die Geräte eine verschlüsselte gegenseitige Pairing-Bestätigung aus. Erst danach wird die sichere Sitzung für App-Nachrichten freigegeben.
+  </Step>
+  <Step title="Textnachricht senden">
+    Sende eine Textnachricht über die Oberfläche. Der gemeinsame Rust-Core erstellt den Nachrichtenumschlag und übergibt ihn an die autorisierte verschlüsselte Sitzung.
+  </Step>
+</Steps>
+
+## 4. Was du erwarten kannst
+
+Eine empfangene Textnachricht wird erst nach erfolgreicher Entschlüsselung, Senderprüfung, Schema-Validierung und Replay-Prüfung an die Oberfläche weitergegeben. Danach kann das Gerät eine verschlüsselte Zustellbestätigung senden. Diese bestätigt die technische Zustellung, nicht das Lesen durch einen Menschen.
+
+<Warning>
+  Dateiübertragung, Zwischenablage und Bilder sind derzeit nicht als sichere Ende-zu-Ende-Funktionen freigegeben. Lokale Dateiauswahl oder ein Share-Sheet ist kein Beleg dafür, dass ein sicherer Datei-Transfer implementiert ist.
+</Warning>
+
+## Weiterführende Informationen
+
+- [Downloads für alle Plattformen](/de/downloads)
+- [Pairing und Geräteidentität](/de/security/pairing-and-identity)
+- [Verschlüsselung Schritt für Schritt](/de/security/encryption)
+- [Quellcode und Build-Anleitung](/de/technology/build-and-test)
