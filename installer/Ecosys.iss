@@ -1,10 +1,13 @@
 #define AppName "Ecosys"
+#ifndef AppVersion
 #define AppVersion "0.1.0"
+#endif
 #define AppPublisher "Ecosys Open Source"
 #define AppExeName "Ecosys.Windows.exe"
 #define AppId "{{B7E2D4A8-8C1B-4D0D-9B3C-ECOSYS000001}"
-#define SafeAssetUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/Ecosys-windows-safe.zip"
-#define SafeChecksumUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/Ecosys-windows-safe.zip.sha256"
+#define SafeArchiveName "Ecosys-Windows-{#AppVersion}.zip"
+#define SafeAssetUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/{#SafeArchiveName}"
+#define SafeChecksumUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/{#SafeArchiveName}.sha256"
 
 [Setup]
 ; Same AppId as earlier releases so existing installations upgrade instead of duplicating.
@@ -30,7 +33,7 @@ UninstallDisplayIcon={app}\{#AppExeName}
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0.17763
-; The online installer unpacks the release ZIP at runtime, which needs the full extraction engine.
+; The online installer unpacks the versioned release ZIP at runtime.
 ArchiveExtraction=full
 
 [Languages]
@@ -67,7 +70,7 @@ end;
 const
   SafeAssetUrl = '{#SafeAssetUrl}';
   ChecksumUrl = '{#SafeChecksumUrl}';
-  ArchiveName = 'Ecosys-windows-safe.zip';
+  ArchiveName = '{#SafeArchiveName}';
 
 var
   DownloadPage: TDownloadWizardPage;
@@ -81,7 +84,7 @@ procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage(
     SetupMessage(msgWizardPreparing),
-    'Die aktuelle sichere Ecosys-Version wird heruntergeladen.',
+    'Die aktuelle Ecosys-Version wird heruntergeladen.',
     @OnDownloadProgress);
 end;
 
@@ -121,7 +124,7 @@ begin
   try
     try
       DownloadPage.Download;
-      ChecksumPath := ExpandConstant('{tmp}\' + ArchiveName + '.sha256');
+      ChecksumPath := ExpandConstant('{tmp}\\' + ArchiveName + '.sha256');
       if not LoadStringFromFile(ChecksumPath, ChecksumContents) then
         RaiseException('Die Prüfsumme konnte nicht gelesen werden.');
       ExpectedHash := Trim(String(ChecksumContents));
@@ -132,14 +135,14 @@ begin
       DownloadPage.Add(SafeAssetUrl, ArchiveName, ExpectedHash);
       DownloadPage.Download;
 
-      ArchivePath := ExpandConstant('{tmp}\' + ArchiveName);
+      ArchivePath := ExpandConstant('{tmp}\\' + ArchiveName);
       ForceDirectories(ExpandConstant('{app}'));
       ExtractArchive(ArchivePath, ExpandConstant('{app}'), '', True, nil);
 
-      if not FileExists(ExpandConstant('{app}\{#AppExeName}')) then
+      if not FileExists(ExpandConstant('{app}\\{#AppExeName}')) then
         RaiseException('Das Archiv enthielt die Ecosys-Anwendung nicht.');
     except
-      MsgBox('Die sichere Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#13 +
+      MsgBox('Die Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#13 +
              'Bitte prüfe deine Internetverbindung und versuche es erneut.', mbCriticalError, MB_OK);
       Result := False;
     end;
