@@ -213,6 +213,10 @@ jobs:
           $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
           Set-Content -Path "$zipPath.sha256" -Value $hash -Encoding ascii -NoNewline
 
+          # Keep the stable asset names expected by already-downloaded Safe online installers.
+          Copy-Item $zipPath "dist/Ecosys-windows-safe.zip" -Force
+          Copy-Item "$zipPath.sha256" "dist/Ecosys-windows-safe.zip.sha256" -Force
+
       - name: Install Inno Setup 7
         shell: pwsh
         run: |
@@ -556,8 +560,8 @@ jobs:
           notes+=$'\n\n---\n'
           notes+="Built from branch `$SOURCE_BRANCH` at commit `$TARGET_SHA`."
           mapfile -t assets < <(find dist -maxdepth 1 -type f -print | sort)
-          if [[ "${#assets[@]}" -ne 6 ]]; then
-            echo "::error::Expected 6 release assets, found ${#assets[@]}."
+          if [[ "${#assets[@]}" -ne 8 ]]; then
+            echo "::error::Expected 8 release assets (6 versioned assets and 2 legacy Windows aliases), found ${#assets[@]}."
             exit 1
           fi
           gh release create "$VERSION" "${assets[@]}" \
@@ -571,5 +575,5 @@ jobs:
             echo "- Title: Ecosys Release $VERSION"
             echo "- Tag: `$VERSION`"
             echo "- Source: `$SOURCE_BRANCH` (`$TARGET_SHA`)"
-            echo "- Assets: 6 (Windows: ZIP + checksum + online/offline installer, Android: APK, iPad/iPhone: IPA)"
+            echo "- Assets: 6 versioned assets plus 2 legacy Windows ZIP aliases for compatibility with older online installers."
           } >> "$GITHUB_STEP_SUMMARY"
