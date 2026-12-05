@@ -34,6 +34,8 @@ public sealed class BluetoothTransport : ITransport
     private Func<string, CancellationToken, Task<bool>>? requestPairingApproval;
     private bool running;
     private bool legacyPayloadWarningReported;
+    // Keep the 16-bit BLE fragment sequence counter safe when sends overlap.
+    private int outgoingFrameId;
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
@@ -572,8 +574,7 @@ public sealed class BluetoothTransport : ITransport
 
     private ushort NextFrameId()
     {
-        outgoingFrameId++;
-        return outgoingFrameId;
+        return unchecked((ushort)System.Threading.Interlocked.Increment(ref outgoingFrameId));
     }
 
     private static IEnumerable<byte[]> FrameMessage(byte[] data, ushort messageId, int payloadLimit)
