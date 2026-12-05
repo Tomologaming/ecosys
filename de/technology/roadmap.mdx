@@ -1,0 +1,101 @@
+---
+title: "Ecosys Roadmap: Stand und nächste Schritte"
+description: "Sieh, welche Funktionen von Ecosys bereits implementiert sind, welche Tests noch fehlen und in welcher Reihenfolge neue Funktionen geplant sind."
+sidebarTitle: "Roadmap"
+keywords:
+  - "Ecosys Roadmap"
+  - "Projektstatus"
+  - "BLE-Fragmentierung"
+  - "Bluetooth"
+  - "Sicherheit"
+---
+
+Diese Roadmap zeigt, was Ecosys heute bereits kann, welche Punkte noch auf echten Geräten geprüft werden müssen und was als Nächstes entwickelt werden soll. Sie beschreibt den technischen Stand des Repositorys, nicht ein verbindliches Veröffentlichungsdatum.
+
+## Aktueller Stand
+
+Ecosys hat eine gemeinsame Sicherheitsbasis und integrierte Textnachrichten auf Android, Windows und iOS. Die Geräte können sich über ihre jeweiligen Bluetooth-Transporte verbinden, eine Noise-XX-Sitzung aufbauen und nach der Sicherheitscode-Prüfung verschlüsselte Textnachrichten senden. Zustellbestätigungen laufen ebenfalls verschlüsselt über diese Sitzung.
+
+Das bedeutet noch nicht, dass alle Gerätekombinationen im Alltag getestet oder für eine breite Veröffentlichung freigegeben sind. Die Prüfung mit echten Geräten ist ein eigener, noch offener Schritt.
+
+| Bereich | Status | Was das bedeutet |
+| --- | --- | --- |
+| Verschlüsselter Text | Implementiert | Text wird über eine authentifizierte Noise-Sitzung gesendet. |
+| Zustellbestätigungen | Implementiert | Sie bestätigen technische Zustellung, nicht das Lesen einer Nachricht. |
+| Geräteidentität und Pairing | Implementiert | Beim ersten Kontakt vergleichen beide Seiten einen Sicherheitscode und stimmen lokal zu. |
+| Schutz vor wiederholten Nachrichten | Implementiert | Doppelte Nachrichten-IDs innerhalb einer Sitzung werden abgewiesen. |
+| Tests zwischen echten Geräten | Offen | Alle Plattformkombinationen müssen praktisch geprüft werden. |
+| BLE-Fragmentierung | Geplant | Zu große BLE-Nachrichten werden zurzeit abgewiesen, nicht aufgeteilt. |
+| Zwischenablage und Dateien | Nicht freigegeben | Die sicheren Übertragungsabläufe und Zustimmungskontrollen fehlen noch. |
+
+## Was die Statusangaben bedeuten
+
+- **Implementiert:** Der entsprechende Codepfad ist im Projekt vorhanden. Das ist keine Aussage darüber, dass alle Geräte bereits erfolgreich miteinander getestet wurden.
+- **Prüfung offen:** Die Funktion ist integriert, aber praktische Geräte-, Verbindungs- oder Sicherheitstests fehlen noch.
+- **Geplant:** Die Funktion ist noch nicht als vollständiger sicherer Ablauf verfügbar. Vorarbeiten wie lokale Dateiauswahl oder ein Nachrichtenschema sind noch keine Übertragungsfunktion.
+
+## Die nächsten Schritte
+
+### 1. Geräte im Alltag miteinander testen
+
+**Priorität: zuerst absichern**
+
+Die drei nativen Plattformen müssen paarweise miteinander getestet werden:
+
+- Android mit Windows
+- Android mit iOS
+- Windows mit iOS
+
+Dabei geht es nicht nur um einen erfolgreichen Verbindungsaufbau. Geprüft werden sollen auch das erste Pairing, erneute Verbindungen mit bekannten Geräten, unterschiedliche oder geänderte Identitätsschlüssel, Nachrichten und Zustellbestätigungen sowie Verbindungsabbrüche und erneute Verbindungen.
+
+Für BLE müssen außerdem die tatsächlich ausgehandelten MTU-Grenzen auf den beteiligten Geräten gemessen werden. Diese Werte bestimmen, wie große Datenstücke ein Transport zuverlässig aufnehmen kann.
+
+### 2. BLE-Fragmentierung entwickeln
+
+**Nächster größerer Entwicklungsschritt**
+
+BLE erlaubt je nach Verbindung und Gerät nur begrenzte Nutzdaten pro Übertragung. Ecosys weist Nachrichten oberhalb des ausgehandelten ATT-Limits aktuell vor der Verschlüsselung ab. Das ist absichtlich sicherer als eine unvollständige Übertragung, begrenzt aber größere Nachrichten.
+
+Der nächste Schritt ist ein begrenztes Fragmentierungs- und Wiederzusammensetzungsverfahren für verschlüsselte Frames. Es muss unter anderem unvollständige, doppelte, verspätete und falsch sortierte Teile sicher behandeln. Größenlimits, Zeitlimits und Speichergrenzen müssen verhindern, dass fehlerhafte Gegenstellen unbegrenzt Ressourcen belegen. Die Verschlüsselung und Authentifizierung bleiben Aufgabe der gemeinsamen Rust-Sitzung.
+
+### 3. Verbindung und Oberfläche verständlicher machen
+
+Die Apps brauchen konsistente und verständliche Zustände für Suche, Verbindung, Sicherheitsprüfung, Vertrauensfreigabe, aktive Sitzung und Fehler. Dazu gehören klare Fehlermeldungen, nachvollziehbare Ladezustände, einheitliche Bedienmuster und Accessibility-Prüfungen.
+
+Ein Nutzer muss jederzeit erkennen können, mit welchem Gerät er verbunden ist und ob die sichere Sitzung tatsächlich freigegeben wurde.
+
+### 4. Zwischenablage nur mit ausdrücklicher Zustimmung
+
+Die Zwischenablage bleibt deaktiviert, bis Nutzer die Freigabe pro Gegenüber bewusst einschalten und wieder ausschalten können. Zusätzlich braucht es Größenlimits und Schutz vor Rückkopplung, bei der zwei Geräte denselben Inhalt endlos hin- und hersenden.
+
+### 5. Sichere Dateiübertragung vollständig umsetzen
+
+Die lokale Dateiauswahl und das Vorbereiten von Inhalten in der iOS Share Extension übertragen noch keine Datei. Vor einer Freigabe braucht Ecosys einen vollständigen Ablauf für Angebot, Annahme, Datenstücke, Bestätigung und Abschluss.
+
+Dazu gehören Integritätsprüfung, Abbruch und Wiederaufnahme, sichere temporäre Speicherung sowie Schutz vor unsicheren Dateinamen und Pfaden. Die Share Extension darf erst senden, wenn dieser Ende-zu-Ende-Ablauf in der App vollständig angebunden und getestet ist.
+
+### 6. Sicherheits- und Release-Prüfung abschließen
+
+Die CI führt bereits kurze Fuzz-Tests bei relevanten Änderungen und längere geplante beziehungsweise manuell gestartete Kampagnen aus. Noch offen sind mehrstündige oder mehrtägige Kampagnen, eine unabhängige kryptografische Prüfung und die vollständige praktische Interoperabilitätsprüfung.
+
+Ein erfolgreicher automatisierter Testlauf ist hilfreich, ersetzt aber weder Tests mit echten Geräten noch ein unabhängiges Security-Review.
+
+### 7. Weitere Plattformen und Übertragungswege
+
+Erst wenn der gemeinsame sichere Ablauf auf den vorhandenen Plattformen zuverlässig validiert ist, sollen weitere Ziele folgen: eine vollständige sichere Web-Bluetooth-Sitzung, ein macOS-Client sowie Wi-Fi/LAN- und USB-Transporte. Diese Punkte sind noch nicht implementiert und haben keine zugesagten Termine.
+
+## Wann gilt ein Schritt als abgeschlossen?
+
+Eine Funktion gilt nicht allein deshalb als fertig, weil der Code kompiliert. Je nach Bereich gehören dazu:
+
+1. automatisierte Tests für gültige und ungültige Eingaben,
+2. Tests auf den betroffenen echten Geräten,
+3. korrekte Fehlerbehandlung bei Abbruch, falschen Schlüsseln und ungültigen Daten,
+4. verständliche Bedienung und ausdrückliche Zustimmung bei sensiblen Daten,
+5. aktualisierte Dokumentation mit klaren Grenzen.
+
+## Bewusst noch deaktiviert
+
+Zwischenablage, Bilder und Dateiübertragung sind keine freigegebenen sicheren Funktionen. Die Web-Bridge bietet derzeit nur lokale Bluetooth-Erkennung und Vorbereitung, keine integrierte Noise-Sitzung. BLE-Nachrichten oberhalb des ausgehandelten Limits werden abgewiesen. Es gibt keinen Klartext-Fallback.
+
+Die technische Aufgabenliste im Repository steht unter [docs/roadmap.md auf GitHub](https://github.com/Tomologaming/ecosys/blob/Safe/docs/roadmap.md). Details zum Sicherheitsstand findest du unter [Sicherheitsgrenzen](/de/security/limits), zur Architektur unter [Architektur](/de/technology/architecture) und zu den Tests unter [Build und Tests](/de/technology/build-and-test).
