@@ -46,8 +46,14 @@ jobs:
         env:
           BRANCH_INPUT: ${{ inputs.branch }}
           VERSION_INPUT: ${{ inputs.version }}
+          DESCRIPTION_INPUT: ${{ inputs.description }}
         run: |
           set -euo pipefail
+
+          if [[ -z "$DESCRIPTION_INPUT" ]]; then
+            echo "::error::Enter a release description."
+            exit 1
+          fi
 
           if [[ -z "$BRANCH_INPUT" ]] || ! git check-ref-format "refs/heads/$BRANCH_INPUT"; then
             echo "::error::Enter a valid branch name."
@@ -98,6 +104,13 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.target_sha }}
           fetch-depth: 1
+
+      - name: Verify selected branch release configuration
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path "installer/Ecosys.iss" -SimpleMatch "#define SafeArchiveName" -Quiet)) {
+            throw "This branch does not yet contain the versioned Windows installer. Run Promote Main to Safe first, or choose a branch with the new release configuration."
+          }
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -322,6 +335,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10"
+
+      - name: Verify Android version configuration
+        shell: bash
+        run: |
+          grep -Fq 'gradleProperty("ecosysVersion")' android/app/build.gradle.kts || {
+            echo "::error::This branch does not yet support release-version injection. Run Promote Main to Safe first, or choose a branch with the new release configuration."
+            exit 1
+          }
 
       - name: Build versioned Android APK
         working-directory: android
