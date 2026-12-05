@@ -166,7 +166,7 @@ jobs:
             "-p:AssemblyVersion=$assemblyVersion" `
             "-p:FileVersion=$fileVersion"
 
-      - name: Verify published application
+      - name: Verify published Rust Noise core and application
         shell: pwsh
         run: |
           if (-not (Test-Path "build/windows-publish/Ecosys.Windows.exe")) {
