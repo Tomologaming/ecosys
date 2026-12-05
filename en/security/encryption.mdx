@@ -1,0 +1,39 @@
+---
+title: "Encryption explained"
+description: "Noise XX, X25519, ChaChaPoly and BLAKE2s explained simply, from the handshake to encrypted messages."
+---
+Ecosys uses **Noise_XX_25519_ChaChaPoly_BLAKE2s**. The shared Rust core performs the cryptography for all native platforms.
+
+| Component | Purpose | Simple explanation |
+|---|---|---|
+| Noise XX | Handshake | Two devices establish a session in three messages and exchange static keys securely. |
+| X25519 | Key exchange | Both sides calculate the same shared secret from private and public keys. |
+| ChaChaPoly | AEAD encryption | Encrypts data and detects tampering. |
+| BLAKE2s | Hash/KDF | Provides hash and key-derivation operations for Noise. |
+
+## 1. The handshake
+A handshake is the secure start of a session. The initiator sends an ephemeral public key. The responder replies with its ephemeral key and sends its static key protected. The initiator then sends its static key protected as well.
+
+Ephemeral keys provide fresh session material. Static keys help recognize devices across later connections.
+
+## 2. Shared secret with X25519
+Each device has a private key that stays local and a public key that can be shared. Each side combines its private key with the other side's public key. Both independently calculate the same secret without transmitting it. Noise derives session keys from the exchange.
+
+## 3. AEAD: confidentiality and tamper detection
+AEAD means Authenticated Encryption with Associated Data. ChaCha20 encrypts the content; Poly1305 creates an authentication tag. Modified data or an invalid tag is rejected.
+
+## 4. From text to ciphertext
+A text message is serialized as a bounded ecosys/1 JSON envelope. It contains the protocol version, type, unique ID, sender, timestamp and payload. The sender ID is derived from the authenticated static Noise key using BLAKE2b-256 and prefixed with noise-. The SecureSession encrypts the envelope into a Noise frame. Bluetooth transports the ciphertext.
+
+## 5. Replay and sender checks
+The receiver binds the sender ID to the authenticated Noise key. Up to 4,096 recent message IDs are stored per session; duplicates are rejected. An authentication failure or invalid incoming frame permanently closes the session.
+
+## 6. What end-to-end means
+The sender encrypts inside its Noise session; only the matching receiver session can decrypt. No Ecosys relay is required for local Bluetooth messaging. Radio activity and some transport metadata may still be observable.
+
+## 7. Stored-key protection
+Android uses AES-256-GCM and Android Keystore, iOS uses the device-only Keychain, and Windows uses DPAPI CurrentUser. This protects long-term keys on the device and is separate from message encryption in transit.
+
+<Warning>The project has not completed an independent cryptographic review or full physical interoperability tests. This implementation is not a certification.</Warning>
+
+Further reading: [Noise Protocol](https://noiseprotocol.org/noise.html), [snow for Rust](https://github.com/mcginty/snow), [ADR-001](https://github.com/Tomologaming/ecosys/blob/main/docs/adr/ADR-001-secure-core-noise-xx.md).
