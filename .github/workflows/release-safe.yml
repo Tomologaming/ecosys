@@ -158,7 +158,7 @@ jobs:
             --configuration Release `
             --runtime win-x64 `
             --self-contained true `
-            --output dist/publish `
+            --output build/windows-publish `
             --no-restore `
             -p:PublishSingleFile=false `
             -p:IncludeNativeLibrariesForSelfExtract=false `
@@ -169,10 +169,10 @@ jobs:
       - name: Verify published application
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist/publish/Ecosys.Windows.exe")) {
+          if (-not (Test-Path "build/windows-publish/Ecosys.Windows.exe")) {
             throw "Published Ecosys.Windows.exe was not found."
           }
-          if (-not (Test-Path "dist/publish/ecosys_core.dll")) {
+          if (-not (Test-Path "build/windows-publish/ecosys_core.dll")) {
             throw "Rust Noise core DLL is missing from the publish output."
           }
           if (-not (Test-Path "installer/Ecosys.iss")) {
@@ -185,7 +185,7 @@ jobs:
       - name: Smoke test Windows application startup
         shell: pwsh
         run: |
-          $exe = (Resolve-Path "dist/publish/Ecosys.Windows.exe").Path
+          $exe = (Resolve-Path "build/windows-publish/Ecosys.Windows.exe").Path
           $process = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 5
           if ($process.HasExited) {
@@ -209,7 +209,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipName = "Ecosys-Windows-$env:VERSION.zip"
           $zipPath = Join-Path "dist" $zipName
-          Compress-Archive -Path dist/publish/* -DestinationPath $zipPath -Force
+          Compress-Archive -Path build/windows-publish/* -DestinationPath $zipPath -Force
           $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
           Set-Content -Path "$zipPath.sha256" -Value $hash -Encoding ascii -NoNewline
 
@@ -287,7 +287,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
-          path: dist/Ecosys-Windows-*
+          path: dist/*
           if-no-files-found: error
           retention-days: 1
 
