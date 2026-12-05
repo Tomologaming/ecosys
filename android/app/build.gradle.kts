@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ecosysVersion = providers.gradleProperty("ecosysVersion").orElse("0.1.0")
+val ecosysVersionCode = providers.gradleProperty("ecosysVersionCode").orElse("1")
+
 android {
     namespace = "com.tomologaming.ecosys"
     compileSdk = 35
@@ -11,8 +14,8 @@ android {
         applicationId = "com.tomologaming.ecosys"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = ecosysVersionCode.get().toInt()
+        versionName = ecosysVersion.get()
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
