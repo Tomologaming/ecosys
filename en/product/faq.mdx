@@ -1,0 +1,26 @@
+---
+title: "Frequently asked questions"
+description: "Answers about internet access, encryption, pairing, downloads and features still in development."
+---
+## Does Ecosys need an account?
+No. Direct Bluetooth messaging does not require an Ecosys account or cloud relay. Internet access may still be needed for downloads and developer tools.
+
+## Are messages end-to-end encrypted?
+The current text-message path uses an authorized Noise session. See [Encryption explained](/en/security/encryption).
+
+## What does a delivery receipt mean?
+The peer technically received, decrypted and validated the message. It is not a read receipt.
+
+## Can I send files or clipboard contents?
+Not yet as secure end-to-end features. These functions remain disabled until consent controls and complete tests are in place.
+
+## Which transports are used?
+Android: Bluetooth Classic RFCOMM. Windows: RFCOMM and BLE GATT. iOS: CoreBluetooth BLE.
+
+## Why are large BLE messages rejected?
+BLE fragmentation is not implemented. Oversized payloads are rejected before encryption.
+
+## Does a green CI build mean a security audit?
+No. Physical device interoperability and independent cryptographic review are separate outstanding tasks.
+
+Report issues in the [GitHub repository](https://github.com/Tomologaming/ecosys).
