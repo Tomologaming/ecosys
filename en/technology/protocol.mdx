@@ -1,0 +1,32 @@
+---
+title: "The message protocol"
+description: "The ecosys/1 envelope, supported message types, size limits, sender binding and delivery receipts."
+---
+Ecosys transports JSON envelopes inside authenticated, encrypted Noise frames. JSON describes the structure after decryption; it is not the transport format.
+
+## Fields
+| Field | Meaning |
+|---|---|
+| protocol | ecosys/1 version |
+| type | Message type |
+| messageId | Unique message identifier |
+| sender | Device ID derived from authenticated Noise key |
+| timestamp | Unix timestamp in milliseconds |
+| payload | Type-specific JSON object |
+
+## Validator limits
+Envelope up to 60 KiB, text up to 16 KiB, identifiers up to 128 ASCII characters, device name up to 64 UTF-8 bytes and up to 32 capability entries.
+
+## Supported types
+hello and hello.ack exchange capabilities; ping and pong are keep-alives; text carries a text message; receipt confirms a known message ID with delivered status.
+
+## Replay protection
+Up to 4,096 message IDs are stored per session. A duplicate is rejected. The window resets when the session closes.
+
+## Delivery receipt
+A receipt means the peer technically received and validated the message. It is not a read receipt.
+
+## BLE
+The stream frame decoder supports a two-byte big-endian length prefix. BLE payloads larger than the negotiated ATT value limit are currently rejected before encryption; fragmentation is not implemented.
+
+[Protocol specification](https://github.com/Tomologaming/ecosys/blob/main/protocol/messages.md)
