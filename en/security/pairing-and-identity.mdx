@@ -1,0 +1,27 @@
+---
+title: "Pairing and device identity"
+description: "How Ecosys verifies new peers with a security code and stores Noise keys locally."
+---
+Bluetooth discovery, cryptographic identity and trust approval are separate steps. A discovered device is only a potential peer.
+
+## Compare the SAS
+SAS means short authentication string. After the Noise XX handshake, the Rust core derives an eight-digit code using HKDF-BLAKE2s. Both devices must display the same code. Compare it independently and cancel if the values differ.
+
+## First pairing
+1. Connect over Bluetooth.
+2. Complete the Noise XX handshake.
+3. Display and compare the SAS on both devices.
+4. Approve locally on both sides.
+5. Exchange encrypted mutual pairing confirmation.
+6. Pin the peer's static public Noise key locally.
+
+## Reconnecting
+For known peers, the static Noise key presented must match the stored pin. A different key must not silently replace the identity.
+
+| Platform | Storage |
+|---|---|
+| Android | Android Keystore |
+| iOS | Device-only Apple Keychain |
+| Windows | DPAPI CurrentUser |
+
+The device ID is derived from the static public Noise key using BLAKE2b-256. It is independent of Bluetooth names and addresses. An unexpected key change requires a deliberate new trust decision.
