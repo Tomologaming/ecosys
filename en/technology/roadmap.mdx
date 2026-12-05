@@ -1,0 +1,101 @@
+---
+title: "Ecosys roadmap: status and next steps"
+description: "See what Ecosys already implements, which tests are still outstanding, and how the next product and security milestones are ordered."
+sidebarTitle: "Roadmap"
+keywords:
+  - "Ecosys roadmap"
+  - "project status"
+  - "BLE fragmentation"
+  - "Bluetooth"
+  - "security"
+---
+
+This roadmap explains what Ecosys can do today, what still needs testing on real devices, and what the project plans to build next. It describes the repository status, not a promised release schedule.
+
+## Current status
+
+Ecosys has a shared security foundation and integrated text messaging on Android, Windows and iOS. The devices connect through their platform Bluetooth transports, establish a Noise XX session and send encrypted text after the security-code check. Delivery receipts also use that encrypted session.
+
+This does not mean every device combination has been tested in everyday conditions or approved for a broad release. Testing with physical devices is a separate task that remains open.
+
+| Area | Status | What it means |
+| --- | --- | --- |
+| Encrypted text | Implemented | Text travels through an authenticated Noise session. |
+| Delivery receipts | Implemented | They confirm technical delivery, not that a person read the message. |
+| Device identity and pairing | Implemented | On first contact, both sides compare a security code and approve locally. |
+| Replay protection | Implemented | Repeated message IDs within a session are rejected. |
+| Physical device testing | Open | All platform combinations still need hands-on validation. |
+| BLE fragmentation | Planned | Oversized BLE messages are currently rejected, not split into fragments. |
+| Clipboard and files | Not enabled | Secure transfer flows and consent controls are not complete. |
+
+## How to read the statuses
+
+- **Implemented:** The code path exists in the project. This does not claim that every device combination has passed physical testing.
+- **Validation open:** The feature is integrated, but practical device, connection or security checks remain.
+- **Planned:** The complete secure feature is not available yet. Preparatory work, such as local file selection or a message schema, is not a working transfer feature.
+
+## Next steps
+
+### 1. Test the platforms with real devices
+
+**Priority: validate the foundation first**
+
+The three native platforms need to be tested in pairs:
+
+- Android with Windows
+- Android with iOS
+- Windows with iOS
+
+Testing should cover more than connecting once. It should include first-time pairing, reconnecting to known peers, changed or unexpected identity keys, messages and delivery receipts, as well as dropped connections and recovery.
+
+For BLE, measure the negotiated MTU on the actual devices. These values determine how much data each transport can reliably carry in one transfer.
+
+### 2. Build BLE fragmentation
+
+**Next major engineering task**
+
+BLE allows only a limited payload per transfer, depending on the connection and device. Ecosys currently rejects messages above the negotiated ATT value before encryption. This is safer than sending incomplete data, but it limits larger messages.
+
+The next step is a bounded fragmentation and reassembly layer for encrypted frames. It must handle incomplete, duplicate, delayed and out-of-order fragments safely. Size limits, timeouts and memory bounds must prevent a faulty peer from consuming unlimited resources. Encryption and authentication remain the responsibility of the shared Rust session.
+
+### 3. Make connection states and the interface clearer
+
+The apps need consistent, understandable states for discovery, connecting, security verification, trust approval, an active session and errors. This includes clear error messages, predictable loading states, consistent interaction patterns and accessibility checks.
+
+Users should always be able to tell which device they are connected to and whether the secure session has actually been authorized.
+
+### 4. Enable clipboard sharing only with explicit consent
+
+Clipboard sharing remains disabled until users can deliberately enable and disable it for each peer. It also needs size limits and loop prevention so two devices do not keep copying the same content back and forth.
+
+### 5. Complete secure file transfer
+
+Local file selection and preparing content in the iOS Share Extension do not transmit a file. Before release, Ecosys needs a complete flow for offering, accepting, transferring chunks, acknowledging and completing a transfer.
+
+That flow must include integrity checks, cancellation and resume, safe temporary storage, and protection against unsafe file names and paths. The Share Extension must not send until this end-to-end path is integrated into the app and tested.
+
+### 6. Complete security and release validation
+
+CI already runs short fuzz tests on relevant changes and longer scheduled or manually triggered campaigns. Multi-hour or multi-day campaigns, an independent cryptographic review and full physical-device interoperability testing remain outstanding.
+
+A successful automated test run is useful, but it does not replace testing on real devices or an independent security review.
+
+### 7. Expand to more platforms and transports
+
+Only after the secure flow is validated on the existing platforms should the project expand to a fully secure Web Bluetooth session, a macOS client, and Wi-Fi/LAN or USB transports. These features are not implemented and have no committed delivery dates.
+
+## When is a task complete?
+
+A feature is not complete just because the code compiles. Depending on the feature, completion includes:
+
+1. automated tests for valid and invalid inputs,
+2. tests on the affected physical devices,
+3. correct failure handling for disconnects, wrong keys and malformed data,
+4. understandable user controls and explicit consent for sensitive data,
+5. documentation that accurately states the feature's limits.
+
+## Intentionally not enabled yet
+
+Clipboard, images and file transfer are not released secure features. The Web bridge currently supports local Bluetooth discovery and staging only, not an integrated Noise session. BLE messages above the negotiated limit are rejected. There is no plaintext fallback.
+
+The engineering checklist is in [docs/roadmap.md on GitHub](https://github.com/Tomologaming/ecosys/blob/Safe/docs/roadmap.md). See [Security boundaries](/en/security/limits), [Architecture](/en/technology/architecture) and [Build and test](/en/technology/build-and-test) for more detail.
