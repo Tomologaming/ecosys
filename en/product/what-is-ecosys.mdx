@@ -1,0 +1,28 @@
+---
+title: "What is Ecosys?"
+description: "Ecosys is an open-source peer-to-peer project for direct Bluetooth communication between Windows, Android and iOS."
+---
+Ecosys is designed to let nearby devices on different operating systems communicate directly. The current secure feature set supports pairing and encrypted text messaging between Windows, Android and iOS.
+
+## The core idea
+Many messaging systems depend on accounts, cloud infrastructure and central relay servers. Ecosys takes a different route for local communication: devices discover one another over Bluetooth, establish a cryptographically protected session and exchange supported application messages directly.
+
+- **Direct transport:** messages travel between participating devices over Bluetooth.
+- **No account for local exchange:** pairing uses cryptographic device keys and local approval.
+- **No cloud relay:** the local Bluetooth message path does not depend on an Ecosys relay server.
+- **Native integration:** Bluetooth APIs, UI and protected key storage use operating-system facilities.
+- **Shared security:** a common Rust core handles protocol logic for native clients.
+
+## Platforms
+| Platform | Current transport | Key protection |
+|---|---|---|
+| Android | Bluetooth Classic RFCOMM | Android Keystore |
+| Windows | RFCOMM and BLE GATT | DPAPI CurrentUser |
+| iOS / iPadOS | CoreBluetooth BLE | Device-only Apple Keychain |
+| Web | Local discovery/staging only | No integrated Noise session |
+| macOS / Linux | Not implemented | Not implemented |
+
+## Current scope
+Pairing, encrypted frames, validated text messages and automatic delivery receipts are implemented. Secure file transfer, clipboard sync, Web Bluetooth secure sessions, Wi-Fi/LAN and USB are not part of the current secure feature set.
+
+[GitHub repository](https://github.com/Tomologaming/ecosys) · [Roadmap](https://github.com/Tomologaming/ecosys/blob/main/docs/roadmap.md)

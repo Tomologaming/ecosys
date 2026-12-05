@@ -1,0 +1,26 @@
+---
+title: "Quickstart"
+description: "Install an available Ecosys build, pair two nearby devices and send your first encrypted text message."
+---
+This guide takes you from a test build to your first authenticated Ecosys message. The project is still under active development; use test builds only on devices where you are comfortable running development software.
+
+## Choose a platform
+- **iOS / iPadOS:** download the unsigned IPA from [Downloads](/en/downloads). The CI artifact is packaged as a ZIP and can be installed with a sideloading tool such as Sideloadly.
+- **Windows:** download the current client ZIP from [Downloads](/en/downloads).
+- **Android:** create a debug APK through the manual [Android Actions workflow](https://github.com/Tomologaming/ecosys/actions/workflows/build-android.yml).
+
+## Requirements
+Two supported devices with Bluetooth enabled, an Ecosys build on each device and a way to compare the security code independently during first-time pairing.
+
+## Pair and send
+<Steps>
+  <Step title="Enable Bluetooth">Turn on Bluetooth on both devices.</Step>
+  <Step title="Select the peer">Choose the intended device in the app. A Bluetooth connection alone does not establish trust.</Step>
+  <Step title="Compare the security code">Both devices display a short authentication string (SAS) derived from the Noise handshake. Compare both values independently; cancel if they differ.</Step>
+  <Step title="Approve pairing">Confirm locally. The devices exchange an encrypted mutual pairing confirmation before app messages are enabled.</Step>
+  <Step title="Send a text message">The shared Rust core validates the message envelope and passes it to the authorized encrypted session.</Step>
+</Steps>
+
+Text messages and automatic encrypted delivery receipts are implemented on Android, Windows and iOS. A receipt means technical delivery and validation, not that a person read the message.
+
+<Warning>File transfer, clipboard sync and image sharing are not enabled as secure end-to-end features yet. Oversized BLE messages are rejected before encryption because BLE fragmentation is not implemented.</Warning>

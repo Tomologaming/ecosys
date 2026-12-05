@@ -1,0 +1,29 @@
+---
+title: "Pairing und Geräteidentität"
+description: "Wie Ecosys neue Gegenstellen mit einem Sicherheitscode bestätigt und Noise-Schlüssel lokal speichert."
+---
+Bluetooth-Erkennung, kryptografische Identität und Vertrauensentscheidung sind getrennte Schritte. Ein gefundenes Gerät ist zunächst nur ein möglicher Peer.
+
+## SAS vergleichen
+SAS bedeutet Short Authentication String. Nach dem Noise-XX-Handshake leitet der Rust-Core mit HKDF-BLAKE2s einen achtstelligen Code ab. Beide Geräte müssen denselben Code anzeigen. Vergleiche ihn unabhängig und brich ab, wenn die Werte nicht übereinstimmen.
+
+## Erstes Pairing
+1. Bluetooth verbinden.
+2. Noise-XX-Handshake abschließen.
+3. SAS auf beiden Geräten anzeigen und vergleichen.
+4. Lokal auf beiden Seiten zustimmen.
+5. Verschlüsselte gegenseitige Pairing-Bestätigung austauschen.
+6. Den statischen öffentlichen Noise-Schlüssel des Gegenübers lokal pinnen.
+
+## Wiederverbindung
+Bei bekannten Geräten muss der präsentierte statische Noise-Schlüssel dem gespeicherten Pin entsprechen. Ein anderer Schlüssel darf die Identität nicht still ersetzen.
+
+| Plattform | Speicher |
+|---|---|
+| Android | Android Keystore |
+| iOS | Device-only Apple Keychain |
+| Windows | DPAPI CurrentUser |
+
+Die Geräte-ID wird aus dem statischen öffentlichen Noise-Schlüssel per BLAKE2b-256 abgeleitet. Sie ist unabhängig von Bluetooth-Namen und Adressen.
+
+Bei einem unerwarteten Schlüsselwechsel muss eine bewusste neue Vertrauensentscheidung erfolgen.

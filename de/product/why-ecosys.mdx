@@ -1,0 +1,24 @@
+---
+title: "Warum Ecosys?"
+description: "Die Designziele hinter direkter Gerätekommunikation, lokaler Kontrolle und einem gemeinsamen Rust-Sicherheitskern."
+---
+Ecosys wurde entwickelt, um Geräte direkt miteinander kommunizieren zu lassen, ohne für den lokalen Austausch ein Benutzerkonto, eine Cloud oder einen zentralen Relay-Dienst vorauszusetzen.
+
+## Die wichtigsten Gründe
+
+### Direkte Kommunikation
+Bluetooth ist auf den Zielplattformen vorhanden. Ecosys nutzt es als direkten Transport, damit der lokale Nachrichtenaustausch keinen externen Relay-Server benötigt.
+
+### Kryptografische Geräteidentität
+Bluetooth-Namen und Adressen sind keine verlässlichen Identitäten. Ecosys verwendet statische Noise-Schlüssel und einen Sicherheitscode (SAS), den beide Seiten beim ersten Pairing vergleichen.
+
+### Ein gemeinsamer Sicherheitskern
+Ein gemeinsamer Rust-Core implementiert Handshake, Sitzungszustand, verschlüsselte Frames, Nachrichtenvalidierung und Replay-Schutz. Native Apps übernehmen Bluetooth, UI und geschützte Schlüsselablage.
+
+### Standardisierte Kryptografie
+Ecosys verwendet Noise XX mit X25519, ChaChaPoly und BLAKE2s über die Rust-Bibliothek snow. Es wird keine eigene Verschlüsselung erfunden.
+
+### Offener Entwicklungsstand
+[Quellcode](https://github.com/Tomologaming/ecosys), [Roadmap](https://github.com/Tomologaming/ecosys/blob/main/docs/roadmap.md) und CI-Workflows sind öffentlich einsehbar.
+
+<Warning>Physische Cross-Platform-Tests und ein unabhängiges kryptografisches Review stehen noch aus.</Warning>

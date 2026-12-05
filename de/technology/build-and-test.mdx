@@ -1,0 +1,48 @@
+---
+title: "Aus dem Quellcode bauen und testen"
+description: "Befehle für Rust-Core, Android, Windows, iOS und Fuzzing."
+---
+## Repository klonen
+~~~bash
+git clone https://github.com/Tomologaming/ecosys.git
+cd ecosys
+~~~
+
+## Rust-Core testen
+~~~bash
+cargo test --manifest-path core/Cargo.toml
+~~~
+
+## Android
+CI nutzt JDK 17, Android SDK 35, NDK 27.2.12479018 und Rust stable. Der native Build erfolgt mit cargo-ndk; danach kannst du die App mit Gradle bauen:
+~~~bash
+cd android
+gradle assembleDebug
+gradle testDebugUnitTest
+~~~
+
+## Windows
+Mit .NET 8 und Rust MSVC-Target:
+~~~powershell
+cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
+dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj -c Release
+~~~
+
+## iOS
+Benötigt macOS, Xcode 15 oder neuer und die Rust iOS Targets:
+~~~bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests -destination 'platform=iOS Simulator,name=iPhone 16'
+~~~
+
+## Fuzzing
+~~~bash
+cargo install cargo-fuzz --locked
+cd core/fuzz
+cargo fuzz run message_parse
+cargo fuzz run frame_decode
+cargo fuzz run receipt_ledger
+~~~
+
+CI-Smoke-Tests sind Regressionstests, kein unabhängiges Sicherheitsaudit.
