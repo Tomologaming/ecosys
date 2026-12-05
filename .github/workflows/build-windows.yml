@@ -2,7 +2,7 @@ name: Build Windows Client
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, Safe]
     paths:
       - "windows/**"
       - "core/**"
@@ -10,7 +10,7 @@ on:
       - "global.json"
       - ".github/workflows/build-windows.yml"
   push:
-    branches: [main]
+    branches: [main, Safe]
     paths:
       - "windows/**"
       - "core/**"
