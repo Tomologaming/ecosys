@@ -1,0 +1,24 @@
+---
+title: "Architektur und Plattformen"
+description: "Gemeinsamer Rust-Core und native Adapter für Bluetooth, UI und geschützte Schlüsselablage."
+---
+Ecosys legt sicherheitskritische Protokolllogik in einen gemeinsamen Rust-Core. Native Anwendungen integrieren die Bluetooth-APIs, Oberfläche und geschützte Schlüsselablage des jeweiligen Betriebssystems.
+
+## Schichten
+1. UI: Geräte, Pairing, Nachrichten und Fehler.
+2. Plattformadapter: verbindet native Bluetooth-Ereignisse mit Core-Operationen.
+3. Bluetooth-Transport: bewegt Bytes, authentifiziert aber nicht selbst die Ecosys-Identität.
+4. Rust-Core: Noise XX, Sitzungszustand, Frame-Authentifizierung, Envelope-Validierung, Senderbindung und Replay-Schutz.
+5. Schlüsselspeicher: schützt lokale Identität und gepinnte Peers.
+
+## Plattformen
+| Plattform | Bindung | Transport | Speicher |
+|---|---|---|---|
+| Android | JNI/Kotlin | RFCOMM | Android Keystore |
+| iOS | C ABI/Swift | CoreBluetooth BLE | Device-only Keychain |
+| Windows | C ABI/.NET | RFCOMM und BLE GATT | DPAPI CurrentUser |
+| Web | Browser Bridge | lokale Erkennung/Staging | kein Noise-Core-Binding |
+
+Der gemeinsame Core verhindert, dass drei getrennte Kryptografie-Implementierungen auseinanderlaufen. macOS, Linux, Wi-Fi/LAN und USB sind noch nicht implementiert.
+
+[Quellcode: Rust-Core](https://github.com/Tomologaming/ecosys/tree/main/core)
