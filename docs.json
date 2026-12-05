@@ -157,5 +157,8 @@
         ]
       }
     ]
+  },
+  "background": {
+    "decoration": "gradient"
   }
 }
