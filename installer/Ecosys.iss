@@ -124,7 +124,7 @@ begin
   try
     try
       DownloadPage.Download;
-      ChecksumPath := ExpandConstant('{tmp}\\' + ArchiveName + '.sha256');
+      ChecksumPath := ExpandConstant('{tmp}\' + ArchiveName + '.sha256');
       if not LoadStringFromFile(ChecksumPath, ChecksumContents) then
         RaiseException('Die Prüfsumme konnte nicht gelesen werden.');
       ExpectedHash := Trim(String(ChecksumContents));
@@ -135,11 +135,11 @@ begin
       DownloadPage.Add(SafeAssetUrl, ArchiveName, ExpectedHash);
       DownloadPage.Download;
 
-      ArchivePath := ExpandConstant('{tmp}\\' + ArchiveName);
+      ArchivePath := ExpandConstant('{tmp}\' + ArchiveName);
       ForceDirectories(ExpandConstant('{app}'));
       ExtractArchive(ArchivePath, ExpandConstant('{app}'), '', True, nil);
 
-      if not FileExists(ExpandConstant('{app}\\{#AppExeName}')) then
+      if not FileExists(ExpandConstant('{app}\{#AppExeName}')) then
         RaiseException('Das Archiv enthielt die Ecosys-Anwendung nicht.');
     except
       MsgBox('Die Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#13 +
