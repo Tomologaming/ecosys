@@ -1,30 +1,81 @@
-# Windows Installer
+# Windows Installer and Safe Release
 
-Ecosys has two Windows installer modes:
+Ecosys has a development branch (`main`) and a release branch (`Safe`). The Safe release remains
+a deliberate promotion rather than an automatic release from every development commit.
 
-- **Ecosys-Setup.exe** — small online installer. It always downloads the newest published build from the GitHub Safe release channel.
-- **Ecosys-Offline-Setup.exe** — self-contained installer containing the exact Safe build that was used to create that release.
+## Promotion and release flow
 
-## Channels
+1. Run **Promote Main to Safe** and enter `PROMOTE`.
+2. The workflow merges `main` into `Safe`, keeps the Safe-specific Inno Setup script and release
+   workflow when those files conflict, and refreshes this installation documentation from `main`.
+3. The promotion workflow runs `.github/scripts/ensure-safe-release-noise.py` against the retained
+   Safe release workflow. This makes the Safe release build/test the shared Rust core, ship
+   `ecosys_core.dll`, and run the native Noise/.NET/DPAPI smoke test before packaging.
+4. Pushing the promoted branch to `Safe` triggers the Safe-specific Windows release workflow.
+   It publishes the ZIP payload, SHA-256 checksum, online installer and offline installer.
 
-- `main` is the development/testing branch.
-- `Safe` is the release branch.
-- Every push to `Safe` creates a versioned GitHub Release containing the Windows application archive, checksum, online installer and offline installer.
+The main branch also contains a manually dispatchable **Safe Windows Release** workflow. It uses
+the same Rust build, native-DLL verification and .NET/DPAPI smoke-test gates as a manual fallback
+or rerun.
 
-The online installer uses the stable GitHub Releases download endpoint, so users do not need to know a release tag.
+## Release contents and integrity
 
-## Why there is no ZIP-in-ZIP installer
+- **Ecosys-Setup.exe** — small online installer. It downloads the newest published build from the
+  GitHub Safe release channel.
+- **Ecosys-Offline-Setup.exe** — self-contained installer containing the exact Safe build used to
+  create that release.
+- **Ecosys-windows-safe.zip** — published application payload.
+- **Ecosys-windows-safe.zip.sha256** — checksum for the application archive.
 
-The user-facing artifacts are EXE installers. The application ZIP is only a release payload consumed by the installer; it is not the installer users need to launch.
+The online installer downloads the checksum first, validates its format and verifies the payload
+before extraction. The offline installer contains the exact payload from that release.
 
-## Security
+Both installers are built with Inno Setup 7. The release workflow locates `ISCC.exe` and refuses
+to continue unless it reports version 7. Inno Setup installs per user by default; the compiler is
+usually under `%LOCALAPPDATA%\\Programs\\Inno Setup 7\\` or `Program Files`.
 
-The Safe release pipeline is intentionally separated from `main`. Release artifacts are produced only from `Safe`.
+The online installer extracts the ZIP with `ExtractArchive` at runtime, which needs
+`ArchiveExtraction=full` in `[Setup]`. Because Inno Setup cannot track files written by Pascal code,
+`[UninstallDelete]` removes the whole `{app}` directory, so uninstalling leaves nothing behind.
 
-The release also publishes a SHA-256 checksum for the application archive. Future production hardening should add public code signing and signature verification to the release pipeline.
+The installer installs per user into `%LOCALAPPDATA%\\Programs\\Ecosys` and does not require
+administrator rights. SmartScreen cannot be disabled by the application; public distribution
+should use a trusted code-signing identity.
 
-SmartScreen cannot be disabled by an application. For public distribution, Ecosys should use a stable signing identity and either Microsoft Store signing or a publicly trusted code-signing service. Microsoft documents that new non-Store binaries can still show SmartScreen warnings until publisher/file reputation is established.
+## Local build
 
-## Future auto-update
+Build the Windows Rust shared library before the .NET app. MSBuild copies `ecosys_core.dll` into
+the application and publish output; the self-test project copies it beside its test executable.
 
-Running Ecosys-Setup.exe again will always install the newest Safe build. A later phase can add an in-app update agent that checks the same Safe channel and launches the installer silently.
+~~~powershell
+cargo test --manifest-path core/Cargo.toml
+cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
+dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj -c Release
+dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x64 --self-contained true -o dist/publish
+if (-not (Test-Path "dist/publish/ecosys_core.dll")) { throw "ecosys_core.dll is missing from publish output." }
+~~~
+
+Then build the installers with Inno Setup 7:
+
+~~~powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" /DOfflineMode /FEcosys-Offline-Setup installer/Ecosys.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" installer/Ecosys.iss
+~~~
+
+Output lands in `installer/Output`.
+
+## Verified install cycle
+
+The offline installer was installed, started and uninstalled on Windows 11:
+
+1. `Ecosys-Offline-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` installs to
+   `%LOCALAPPDATA%\\Programs\\Ecosys` and creates the start-menu entry.
+2. `Ecosys.Windows.exe` starts, initializes or loads the DPAPI-protected Noise identity and
+   advertises the BLE service. On an RFCOMM or BLE GATT connection, the Windows client now runs Noise XX, shows the SAS approval dialog for first-time peers and requires encrypted mutual confirmation. This does not enable app-data transfer.
+3. `unins000.exe /VERYSILENT` removes the shortcuts, the uninstall registry key and — through
+   `[UninstallDelete]` — the complete application directory.
+
+The Windows native Noise binding, identity storage and ABI smoke test passed the PR #99 Windows
+CI workflow on 3 December 2026. Authenticated app-frame routing, physical-device interoperability, fuzzing and independent cryptographic review remain release gates. The live Windows RFCOMM/GATT Noise handshake and SAS UI are implemented in PR #101 but still require physical-device validation. Text, clipboard and file transfer remain disabled until both endpoints use the authenticated
+Rust session/frame API end to end.

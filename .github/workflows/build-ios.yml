@@ -2,12 +2,9 @@ name: Build iOS for AltStore Classic
 
 on:
   push:
-    branches:
-      - Safe
-    paths:
-      - 'ios/**'
-      - 'altstore/**'
-      - '.github/workflows/build-ios.yml'
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -22,14 +19,82 @@ jobs:
         with:
           ref: Safe
 
+      - name: Set up Rust toolchain for iOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+
+      - name: Test Rust core and build iOS static libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the artifact paths deterministic from the repository root.
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo test --manifest-path core/Cargo.toml
+          cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-ios
+          cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-ios-sim
+          cargo build --manifest-path core/Cargo.toml --release --target x86_64-apple-ios
+
+          mkdir -p ios/NativeCore/lib/iphoneos ios/NativeCore/lib/iphonesimulator
+          cp target/aarch64-apple-ios/release/libecosys_core.a \
+            ios/NativeCore/lib/iphoneos/libecosys_core.a
+          lipo -create \
+            target/aarch64-apple-ios-sim/release/libecosys_core.a \
+            target/x86_64-apple-ios/release/libecosys_core.a \
+            -output ios/NativeCore/lib/iphonesimulator/libecosys_core.a
+          xcrun lipo -info ios/NativeCore/lib/iphoneos/libecosys_core.a
+          xcrun lipo -info ios/NativeCore/lib/iphonesimulator/libecosys_core.a
+
       - name: Prepare app icon
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ios/Ecosys/Assets.xcassets/AppIcon.appiconset
-          curl -L --fail --retry 3 \
-            -o ios/Ecosys/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png \
-            https://raw.githubusercontent.com/Tomologaming/ecosys/Safe/icon/ecosys.png
+          ICON="icon/ecosys.png"
+          TARGET="ios/Ecosys/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          test -s "$ICON"
+          # The repository icon is the master artwork; Xcode requires the app-icon
+          # slot to contain an exact 1024x1024 PNG.
+          sips --resampleHeightWidth 1024 1024 "$ICON" --out "$TARGET" >/dev/null
+          test -s "$TARGET"
+          WIDTH="$(sips -g pixelWidth "$TARGET" | awk '/pixelWidth/ {print $2}')"
+          HEIGHT="$(sips -g pixelHeight "$TARGET" | awk '/pixelHeight/ {print $2}')"
+          test "$WIDTH" = "1024"
+          test "$HEIGHT" = "1024"
+          file "$TARGET"
+
+      - name: Verify project and scheme
+        run: |
+          set -euo pipefail
+          xcodebuild -list -project ios/Ecosys.xcodeproj
+          plutil -lint ios/Ecosys/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' ios/Ecosys/Info.plist)" = "APPL"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' ios/Ecosys/Info.plist | wc -c)" -gt 10
+
+      - name: Run iOS unit and Noise-core integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use whichever iPhone simulator this runner image ships instead of
+          # hard-coding a device name that another macOS image may not have.
+          DEVICE_ID="$(xcrun simctl list devices available \
+            | sed -nE 's/^ *iPhone[^(]*\(([0-9A-Fa-f-]{36})\).*/\1/p' \
+            | head -n 1)"
+          test -n "$DEVICE_ID"
+          echo "Running on simulator $DEVICE_ID"
+          # set -euo pipefail above already fails the step when xcodebuild does;
+          # the log copy keeps the run count assertable below.
+          LOG="$RUNNER_TEMP/xcodebuild-tests.log"
+          xcodebuild test \
+            -project ios/Ecosys.xcodeproj \
+            -scheme EcosysTests \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath build/DerivedDataTests \
+            -parallel-testing-enabled NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO | tee "$LOG"
+          # A scheme that silently runs nothing must not look green.
+          grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$LOG"
 
       - name: Build unsigned iOS app
         run: |
@@ -51,19 +116,19 @@ jobs:
           set -euo pipefail
           APP="build/DerivedData/Build/Products/Release-iphoneos/Ecosys.app"
           test -d "$APP"
-          # The Share Extension is nested executable code. Sideloadly must sign it
-          # with the same device/team identity as the containing app, so never ship
-          # stale signatures from the unsigned Xcode build.
           test -d "$APP/PlugIns/EcosysShare.appex"
-          test -f "$APP/PlugIns/EcosysShare.appex/EcosysShare"
+          plutil -lint ios/ShareExtension/Info.plist
+          plutil -lint ios/ShareExtension/ShareExtension.entitlements
+          plutil -lint ios/Ecosys/Ecosys.entitlements
+          # Sideloadly must apply the device-specific Apple signature itself.
+          # Remove any stale signatures from nested code objects as well.
           find "$APP" -type d -name "_CodeSignature" -prune -exec rm -rf {} +
-          find "$APP" -type f -perm -111 -exec codesign --remove-signature {} \; 2>/dev/null || true
-          mkdir -p build/Payload
-          cp -R "$APP" build/Payload/Ecosys.app
-          cd build
-          zip -qry Ecosys.ipa Payload
-          test -s Ecosys.ipa
-          echo "IPA_SIZE=$(stat -f%z Ecosys.ipa)" >> "$GITHUB_ENV"
+          find "$APP" -type f -name "*.dylib" -exec codesign --remove-signature {} + 2>/dev/null || true
+          find "$APP" -depth -type d -name "*.framework" -exec codesign --remove-signature {} + 2>/dev/null || true
+          # The finished bundle must carry the app icon and the Bluetooth usage text,
+          # otherwise iOS refuses to install or crashes on the first BLE call.
+          test -f "$APP/AppIcon60x60@2x.png" || test -f "$APP/Assets.car"
+          /usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' "$APP/Info.plist" >/dev/null
 
       - name: Update source size
         if: github.ref == 'refs/heads/Safe'

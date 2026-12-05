@@ -1,0 +1,608 @@
+import Combine
+import Foundation
+import Security
+
+enum IOSNoiseError: Error, LocalizedError {
+    case keychain(OSStatus)
+    case invalidIdentity
+    case incompatibleCore
+    case coreFailure(Int32)
+    case missingHandle
+    case invalidBuffer
+    case tooManyTrustedPeers
+
+    var errorDescription: String? {
+        switch self {
+        case .keychain(let status):
+            return "Keychain-Fehler (\(status))."
+        case .invalidIdentity:
+            return "Die gespeicherte Noise-Identität ist ungültig."
+        case .incompatibleCore:
+            return "Die Rust-Sicherheitsbibliothek hat eine inkompatible ABI-Version."
+        case .coreFailure(let status):
+            return "Der Rust-Sicherheitskern hat den Vorgang abgelehnt (\(status))."
+        case .missingHandle:
+            return "Der Sicherheitsvorgang ist nicht mehr aktiv."
+        case .invalidBuffer:
+            return "Der Sicherheitskern hat einen ungültigen Datenpuffer geliefert."
+        case .tooManyTrustedPeers:
+            return "Es sind mehr als 128 kryptografisch bestätigte Geräte gespeichert."
+        }
+    }
+}
+
+enum IOSNoiseRole: UInt32 {
+    case initiator = 0
+    case responder = 1
+}
+
+struct IOSNoiseIdentity {
+    let publicKey: Data
+}
+
+/// Small persistence contract so protocol tests can run without pretending an
+/// unsigned CI simulator has the Keychain entitlement. The app always uses
+/// IOSKeychainBackend; tests inject an isolated in-memory implementation.
+protocol IOSNoiseKeychainBackend {
+    func read(service: String, account: String) throws -> Data?
+    /// Returns false only when the item already exists.
+    func add(service: String, account: String, data: Data) throws -> Bool
+    func readAll(service: String) throws -> [Data]
+}
+
+private final class IOSKeychainBackend: IOSNoiseKeychainBackend {
+    func read(service: String, account: String) throws -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw IOSNoiseError.keychain(status)
+        }
+        return data
+    }
+
+    func add(service: String, account: String, data: Data) throws -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data
+        ]
+
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            return false
+        }
+        guard status == errSecSuccess else {
+            throw IOSNoiseError.keychain(status)
+        }
+        return true
+    }
+
+    func readAll(service: String) throws -> [Data] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            return []
+        }
+        guard status == errSecSuccess else {
+            throw IOSNoiseError.keychain(status)
+        }
+        if let many = result as? [Data] {
+            return many
+        }
+        if let one = result as? Data {
+            return [one]
+        }
+        throw IOSNoiseError.invalidIdentity
+    }
+}
+
+/// Stores the long-term Noise identity and remote static-key pins in the
+/// device-only Apple Keychain. Private-key bytes are exposed only inside a
+/// synchronous callback and are wiped from the temporary Swift buffer.
+final class IOSNoiseIdentityStore {
+    private let identityService = "com.tomologaming.ecosys.noise.identity.v1"
+    private let identityAccount = "static-keypair"
+    private let trustService = "com.tomologaming.ecosys.noise.trust.v1"
+    private let backend: IOSNoiseKeychainBackend
+
+    init() {
+        self.backend = IOSKeychainBackend()
+    }
+
+    init(backend: IOSNoiseKeychainBackend) {
+        self.backend = backend
+    }
+
+    func loadOrCreateIdentity() throws -> IOSNoiseIdentity {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+
+        if var record = try backend.read(service: identityService, account: identityAccount) {
+            defer { wipe(&record) }
+            return try identity(from: record)
+        }
+
+        var publicKey = [UInt8](repeating: 0, count: 32)
+        var privateKey = [UInt8](repeating: 0, count: 32)
+        defer { wipe(&privateKey) }
+
+        let result = publicKey.withUnsafeMutableBufferPointer { publicBuffer in
+            privateKey.withUnsafeMutableBufferPointer { privateBuffer in
+                ecosys_ios_identity_generate(publicBuffer.baseAddress, privateBuffer.baseAddress)
+            }
+        }
+        try checkCore(result)
+
+        var record = Data([1])
+        record.append(contentsOf: publicKey)
+        record.append(contentsOf: privateKey)
+        defer { wipe(&record) }
+
+        let inserted = try backend.add(service: identityService, account: identityAccount, data: record)
+        if !inserted {
+            return try loadOrCreateIdentity()
+        }
+
+        return IOSNoiseIdentity(publicKey: Data(publicKey))
+    }
+
+    func withPrivateKey<T>(_ body: ([UInt8]) throws -> T) throws -> T {
+        guard var record = try backend.read(service: identityService, account: identityAccount) else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        defer { wipe(&record) }
+        _ = try identity(from: record)
+
+        var privateKey = Array(record[33..<65])
+        defer { wipe(&privateKey) }
+        return try body(privateKey)
+    }
+
+    func trustedStaticKeys() throws -> [Data] {
+        let values = try backend.readAll(service: trustService)
+        let keys = values.filter { $0.count == 32 }
+        guard keys.count == values.count else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        guard keys.count <= 128 else {
+            throw IOSNoiseError.tooManyTrustedPeers
+        }
+        return keys
+    }
+
+    func isTrusted(_ publicKey: Data) throws -> Bool {
+        guard publicKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        return try trustedStaticKeys().contains(publicKey)
+    }
+
+    func rememberTrustedKey(_ publicKey: Data) throws {
+        guard publicKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        let account = publicKey.map { String(format: "%02x", $0) }.joined()
+        _ = try backend.add(service: trustService, account: account, data: publicKey)
+    }
+
+    private func identity(from record: Data) throws -> IOSNoiseIdentity {
+        guard record.count == 65, record.first == 1 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        return IOSNoiseIdentity(publicKey: record.subdata(in: 1..<33))
+    }
+
+    private func wipe(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBufferPointer { buffer in
+            for index in buffer.indices {
+                buffer[index] = 0
+            }
+        }
+    }
+
+    private func wipe(_ data: inout Data) {
+        guard !data.isEmpty else { return }
+        data.resetBytes(in: 0..<data.count)
+    }
+}
+
+final class IOSNoiseHandshake {
+    private var handle: OpaquePointer?
+
+    init(role: IOSNoiseRole, identityStore: IOSNoiseIdentityStore) throws {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+
+        let created = try identityStore.withPrivateKey { privateKey in
+            try Self.createHandle(role: role, privateKey: privateKey)
+        }
+        handle = created
+    }
+
+    /// Internal initializer used by interoperability tests with ephemeral keys.
+    init(role: IOSNoiseRole, privateKey: [UInt8]) throws {
+        guard ecosys_ios_abi_version() == 1 else {
+            throw IOSNoiseError.incompatibleCore
+        }
+        handle = try Self.createHandle(role: role, privateKey: privateKey)
+    }
+
+    private static func createHandle(
+        role: IOSNoiseRole,
+        privateKey: [UInt8]
+    ) throws -> OpaquePointer {
+        guard privateKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        let created = privateKey.withUnsafeBufferPointer { buffer in
+            ecosys_ios_handshake_new(role.rawValue, buffer.baseAddress, buffer.count)
+        }
+        guard let created else {
+            throw IOSNoiseError.coreFailure(2)
+        }
+        return created
+    }
+
+    var isFinished: Bool {
+        guard let handle else { return false }
+        return ecosys_ios_handshake_is_finished(handle) == 1
+    }
+
+    func write(_ payload: Data = Data()) throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = payload.withUnsafeBytes { bytes in
+            ecosys_ios_handshake_write(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &output
+            )
+        }
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func read(_ message: Data) throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = message.withUnsafeBytes { bytes in
+            ecosys_ios_handshake_read(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &output
+            )
+        }
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func finish() throws -> IOSNoisePendingSession {
+        guard let current = handle else { throw IOSNoiseError.missingHandle }
+        var pending: OpaquePointer?
+        let result = ecosys_ios_handshake_finish(current, &pending)
+        handle = nil // finish consumes the native handle on both success and failure
+        try checkCore(result)
+        guard let pending else { throw IOSNoiseError.coreFailure(2) }
+        return try IOSNoisePendingSession(handle: pending)
+    }
+
+    private func close() {
+        guard let handle else { return }
+        ecosys_ios_handshake_free(handle)
+        self.handle = nil
+    }
+
+    deinit {
+        close()
+    }
+}
+
+final class IOSNoisePendingSession {
+    private var handle: OpaquePointer?
+    let remoteStaticKey: Data
+    let pairingCode: String
+
+    fileprivate init(handle: OpaquePointer) throws {
+        self.handle = handle
+
+        let resolvedRemoteKey: Data
+        let resolvedPairingCode: String
+        do {
+            var remoteKey = [UInt8](repeating: 0, count: 32)
+            let keyResult = remoteKey.withUnsafeMutableBufferPointer {
+                ecosys_ios_pending_remote_static(handle, $0.baseAddress)
+            }
+            try checkCore(keyResult)
+            resolvedRemoteKey = Data(remoteKey)
+
+            var code: UInt32 = 0
+            try checkCore(ecosys_ios_pending_pairing_code(handle, &code))
+            resolvedPairingCode = String(format: "%04u %04u", code / 10_000, code % 10_000)
+        } catch {
+            ecosys_ios_pending_free(handle)
+            throw error
+        }
+
+        remoteStaticKey = resolvedRemoteKey
+        pairingCode = resolvedPairingCode
+    }
+
+    func sendConfirmation(localUserConfirmed: Bool) throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = ecosys_ios_pending_send_confirmation(
+            handle,
+            localUserConfirmed ? 1 : 0,
+            &output
+        )
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            if localUserConfirmed {
+                close()
+            }
+            throw error
+        }
+    }
+
+    func receiveConfirmation(_ message: Data) throws {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        let result = message.withUnsafeBytes { bytes in
+            ecosys_ios_pending_receive_confirmation(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count
+            )
+        }
+        do {
+            try checkCore(result)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func authorize(using identityStore: IOSNoiseIdentityStore) throws -> IOSNoiseSecureSession {
+        guard let current = handle else { throw IOSNoiseError.missingHandle }
+        let pins = try identityStore.trustedStaticKeys()
+        var flattenedPins = Data()
+        for pin in pins {
+            flattenedPins.append(pin)
+        }
+        defer {
+            if !flattenedPins.isEmpty {
+                flattenedPins.resetBytes(in: 0..<flattenedPins.count)
+            }
+        }
+
+        var session: OpaquePointer?
+        let result = flattenedPins.withUnsafeBytes { bytes in
+            ecosys_ios_pending_authorize(
+                current,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &session
+            )
+        }
+        handle = nil // authorize consumes the pending handle for valid inputs
+        try checkCore(result)
+        guard let session else { throw IOSNoiseError.coreFailure(2) }
+
+        do {
+            try identityStore.rememberTrustedKey(remoteStaticKey)
+        } catch {
+            ecosys_ios_session_close(session)
+            ecosys_ios_session_free(session)
+            throw error
+        }
+
+        return IOSNoiseSecureSession(handle: session)
+    }
+
+    private func close() {
+        guard let handle else { return }
+        ecosys_ios_pending_free(handle)
+        self.handle = nil
+    }
+
+    deinit {
+        close()
+    }
+}
+
+enum IOSNoiseMessageEncoder {
+    static func text(localPublicKey: Data, messageID: String, timestampMs: Int64, text: String) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let body = Data(text.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                body.withUnsafeBytes { textBytes in
+                    ecosys_ios_encode_text_message(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        textBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), textBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func receipt(localPublicKey: Data, messageID: String, timestampMs: Int64, receivedID: String) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let received = Data(receivedID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                received.withUnsafeBytes { receivedBytes in
+                    ecosys_ios_encode_delivery_receipt(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        receivedBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), receivedBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+}
+
+final class IOSNoiseSecureSession {
+    private var handle: OpaquePointer?
+
+    fileprivate init(handle: OpaquePointer) {
+        self.handle = handle
+    }
+
+    func encryptFrame(_ plaintext: Data) throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = plaintext.withUnsafeBytes { bytes in
+            ecosys_ios_session_encrypt_frame(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &output
+            )
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    func decryptFrame(_ frame: Data) throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = frame.withUnsafeBytes { bytes in
+            ecosys_ios_session_decrypt_frame(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &output
+            )
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    func recordOutgoingText(_ messageID: String) throws {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        let id = Data(messageID.utf8)
+        let result = id.withUnsafeBytes { bytes in
+            ecosys_ios_session_track_outgoing_text(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count
+            )
+        }
+        try checkCore(result)
+    }
+
+    /// Validates ecosys/1 and binds sender to the authenticated remote Noise peer.
+    func validateMessage(_ message: Data) throws {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        let result = message.withUnsafeBytes { bytes in
+            ecosys_ios_session_validate_message(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count
+            )
+        }
+        try checkCore(result)
+    }
+
+    func close() {
+        guard let handle else { return }
+        ecosys_ios_session_close(handle)
+        ecosys_ios_session_free(handle)
+        self.handle = nil
+    }
+
+    deinit {
+        close()
+    }
+}
+
+final class IOSNoiseCoreStatus: ObservableObject {
+    @Published private(set) var title = "Noise-Identität wird vorbereitet"
+    @Published private(set) var detail = "Schlüssel werden geschützt im Apple Keychain abgelegt."
+    @Published private(set) var isReady = false
+
+    init() {
+        do {
+            _ = try IOSNoiseIdentityStore().loadOrCreateIdentity()
+            title = "Noise-Identität im Keychain bereit"
+            detail = "Der gemeinsame Rust-Kern ist eingebunden. Bluetooth bleibt bis zum authentifizierten Handshake gesperrt."
+            isReady = true
+        } catch {
+            title = "Noise-Identität nicht verfügbar"
+            detail = error.localizedDescription
+            isReady = false
+        }
+    }
+}
+
+private func checkCore(_ result: Int32) throws {
+    guard result == 0 else {
+        throw IOSNoiseError.coreFailure(result)
+    }
+}
+
+private func takeBuffer(_ buffer: inout EcosysIOSBuffer) throws -> Data {
+    defer {
+        ecosys_ios_buffer_free(buffer)
+        buffer.data = nil
+        buffer.len = 0
+    }
+
+    if buffer.len == 0 {
+        return Data()
+    }
+    guard let pointer = buffer.data else {
+        throw IOSNoiseError.invalidBuffer
+    }
+    return Data(bytes: pointer, count: buffer.len)
+}

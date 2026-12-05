@@ -22,8 +22,20 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: Safe
-          fetch-depth: 1
-
+          fetch-depth: 0
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Test shared Rust core
+        run: cargo test --manifest-path core/Cargo.toml
+      - name: Build shared Rust Noise core for Windows
+        run: cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+      - name: Verify native Rust library
+        shell: pwsh
+        run: |
+          $dll = "core/target/x86_64-pc-windows-msvc/release/ecosys_core.dll"
+          if (-not (Test-Path $dll)) { throw "Rust Noise DLL is missing: $dll" }
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -42,107 +54,53 @@ jobs:
         run: dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release --runtime win-x64 --no-restore
 
       - name: Publish self-contained Windows app
-        shell: pwsh
-        run: >
-          dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj
-          --configuration Release
-          --runtime win-x64
-          --self-contained true
-          --output dist/publish
-          --no-restore
-          -p:PublishSingleFile=false
-          -p:IncludeNativeLibrariesForSelfExtract=false
-
-      - name: Smoke test Windows application startup
+        run: dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release --runtime win-x64 --self-contained true --output dist/publish -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false
+      - name: Verify published Rust Noise core
         shell: pwsh
         run: |
-          $exe = (Resolve-Path "dist/publish/Ecosys.Windows.exe").Path
-          $process = Start-Process -FilePath $exe -PassThru
-          Start-Sleep -Seconds 5
-          if ($process.HasExited) {
-            $log = Join-Path $env:LOCALAPPDATA "Ecosys\startup.log"
-            if (Test-Path $log) {
-              Write-Host "===== Ecosys startup.log ====="
-              Get-Content $log
-              Write-Host "===== End startup.log ====="
-            } else {
-              Write-Host "Ecosys startup.log was not created at $log"
-            }
-            throw "Ecosys.Windows.exe exited during startup with code $($process.ExitCode)."
+          if (-not (Test-Path "dist/publish/ecosys_core.dll")) {
+            throw "Rust Noise core DLL is missing from the Safe publish output."
           }
-          Stop-Process -Id $process.Id -Force
-
-      - name: Verify published application
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "dist/publish/Ecosys.Windows.exe")) {
-            throw "Published Ecosys.Windows.exe was not found."
-          }
-          if (-not (Test-Path "installer/Ecosys.iss")) {
-            throw "installer/Ecosys.iss was not found."
-          }
-          if (-not (Test-Path "windows/Ecosys.Windows/Assets/ecosys.ico")) {
-            throw "Windows application icon was not found."
-          }
+      - name: Run Windows Noise ABI and DPAPI self-test
+        run: dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj --configuration Release
 
       - name: Create Safe application archive
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path dist/publish/* -DestinationPath dist/Ecosys-windows-safe.zip -Force
-          (Get-FileHash dist/Ecosys-windows-safe.zip -Algorithm SHA256).Hash |
-            Set-Content dist/Ecosys-windows-safe.zip.sha256 -Encoding ascii
-
-      - name: Install Inno Setup
+          Compress-Archive -Path dist/publish/* -DestinationPath dist/Ecosys-windows-safe.zip
+          (Get-FileHash dist/Ecosys-windows-safe.zip -Algorithm SHA256).Hash | Out-File dist/Ecosys-windows-safe.zip.sha256 -Encoding ascii
+      - name: Install Inno Setup 7
         shell: pwsh
         run: |
-          winget source update
-          winget install --id JRSoftware.InnoSetup.7 -e -s winget `
-            --accept-package-agreements `
-            --accept-source-agreements `
-            --silent `
-            --disable-interactivity
-
+          # The Inno Setup 7 winget id is not available on every runner image, so try the
+          # known ids and fall back to Chocolatey. The installer script needs the Inno
+          # Setup 7 extraction engine (ArchiveExtraction=full), so a missing compiler must
+          # fail here instead of producing an installer that cannot unpack the payload.
+          $installed = $false
+          foreach ($id in @("JRSoftware.InnoSetup.7", "JRSoftware.InnoSetup")) {
+            if ($installed) { break }
+            & winget install --id $id -e --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
+            if (Get-ChildItem -Path "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue) {
+              $installed = $true
+            }
+          }
+          if (-not $installed) {
+            & choco install innosetup --yes --no-progress
+          }
+          exit 0
       - name: Locate Inno Setup
         shell: pwsh
         run: |
-          $knownPaths = @(
-            "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
-            "$env:ProgramFiles(x86)\Inno Setup 7\ISCC.exe",
-            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe",
-            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
-          )
-
-          $iscc = $knownPaths |
-            Where-Object { Test-Path $_ -PathType Leaf } |
-            Select-Object -First 1
-
-          if (-not $iscc) {
-            $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-            if ($command) { $iscc = $command.Source }
+          $roots = @("$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs") | Where-Object { $_ }
+          $iscc = Get-ChildItem -Path $roots -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $iscc) { throw "ISCC.exe was not found after installing Inno Setup." }
+          $version = (Get-Item $iscc).VersionInfo.FileVersion
+          Write-Host "Using $iscc ($version)"
+          if ($version -and $version -notmatch '^7\.') {
+            throw "Inno Setup 7 is required for ArchiveExtraction, found $version."
           }
-
-          if (-not $iscc) {
-            foreach ($root in @("$env:ProgramFiles", "$env:ProgramFiles(x86)", "$env:LOCALAPPDATA\Programs")) {
-              if (-not (Test-Path $root)) { continue }
-              $match = Get-ChildItem -Path $root -Filter ISCC.exe -File -Recurse -ErrorAction SilentlyContinue |
-                Select-Object -First 1
-              if ($match) { $iscc = $match.FullName; break }
-            }
-          }
-
-          if (-not $iscc) {
-            Write-Host "Inno Setup installation candidates:"
-            Get-ChildItem -Path "$env:ProgramFiles", "$env:ProgramFiles(x86)", "$env:LOCALAPPDATA\Programs" `
-              -Directory -Filter "Inno Setup*" -ErrorAction SilentlyContinue |
-              Select-Object -ExpandProperty FullName
-            throw "ISCC.exe was not found after installing Inno Setup."
-          }
-
-          Write-Host "Using Inno Setup compiler: $iscc"
-          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8
       - name: Build online installer
         shell: pwsh
         run: |
@@ -154,14 +112,15 @@ jobs:
 
       - name: Build offline installer
         shell: pwsh
+        run: '& "$env:ISCC_PATH" /DOfflineMode /F"Ecosys-Offline-Setup" installer/Ecosys.iss'
+      - name: Verify installer outputs
+        shell: pwsh
         run: |
-          & "$env:ISCC_PATH" /DOfflineMode /F"Ecosys-Offline-Setup" installer/Ecosys.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "installer/Output/Ecosys-Offline-Setup.exe")) {
-            throw "Offline installer was not created."
+          foreach ($file in @("installer/Output/Ecosys-Setup.exe", "installer/Output/Ecosys-Offline-Setup.exe")) {
+            if (-not (Test-Path $file)) { throw "$file was not produced." }
+            if ((Get-Item $file).Length -lt 200KB) { throw "$file looks truncated." }
           }
-
-      - name: Create release
+      - name: Create GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

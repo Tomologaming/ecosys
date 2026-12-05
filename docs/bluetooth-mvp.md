@@ -1,17 +1,75 @@
-# Bluetooth MVP
+# Bluetooth MVP: aktueller Sicherheitsstatus
 
-This slice connects the Android RFCOMM server to the Windows client without a server.
+Die frühere Bluetooth-MVP-Implementierung erlaubte Android ↔ Windows HELLO-Nachrichten und
+optionale Zwischenablage-Synchronisierung im Klartext. Dieser Nachrichtenpfad ist auf dem
+Fail-closed-Branch bewusst deaktiviert. Der gemeinsame Rust Noise-Core ist inzwischen auf allen
+drei nativen Plattformen angebunden, aber noch nicht auf allen Plattformen mit dem Live-Transport
+verbunden.
 
-## Test flow
+## Was weiterhin funktioniert
 
-1. Install/run the Android app.
-2. Tap **Make this device discoverable** and allow the requested 5-minute discoverability window.
-3. On Windows, run the client. It searches paired/visible Bluetooth devices for the Ecosys RFCOMM service UUID.
-4. When connected, Windows sends an Ecosys v1 `hello` message.
-5. Android shows the received message type.
+- Android kann per Bluetooth Classic/RFCOMM sichtbar gemacht werden und Verbindungen annehmen.
+- Windows kann Ecosys-Geräte über RFCOMM und BLE finden und eine Transportverbindung aufbauen.
+- iOS kann Ecosys-Geräte per BLE finden, verbinden und den BLE-Peripheral-Dienst anbieten.
+  iOS führt inzwischen auch den Noise-XX-Handshake und die SAS-/Pairing-Bestätigung über
+  CoreBluetooth aus.
+- Die Web-Brücke kann per Web Bluetooth ein BLE-Gerät auswählen und verbinden.
+- Die Web-Brücke und iOS Share Extension können Dateien/Text/Bilder lokal auswählen oder importieren.
 
-The transport currently uses newline-delimited UTF-8 JSON for small control messages.
+Eine erfolgreiche Transportverbindung bedeutet nicht, dass die Gegenstelle authentifiziert ist
+oder dass App-Daten übertragen werden dürfen. Auf iOS kann die Noise-Sitzung authentifiziert
+werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunden.
 
-## Current limitation
+## Aktueller Sicherheitsstatus
 
-Windows is the client and Android is the RFCOMM server in this MVP. Pairing/trust UI and cryptographic session establishment are intentionally the next security slice.
+| Plattform | Noise-Core / Schlüsselablage | Live-Handshake | App-Daten |
+|---|---|---|---|
+| Android | Rust JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| Windows | Rust C ABI + .NET + DPAPI CurrentUser | Live RFCOMM und BLE GATT Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| Web | Keine Noise-Bindung | Nicht implementiert | Gesperrt |
+
+## Was aktuell bewusst gesperrt ist
+
+| Funktion | Aktueller Zustand |
+|---|---|
+| Android/Windows HELLO und sonstige App-Nachrichten | Senden blockiert; eingehende Legacy-Bytes werden verworfen |
+| iOS App-Nachrichten | Nur Noise-Handshake-/Pairing-Kontrollnachrichten erlaubt; App-Frames werden nicht verarbeitet |
+| Windows ↔ Android Zwischenablage | Deaktiviert; kein Klartext-Fallback |
+| Web-Bluetooth-Dateiversand | Senden deaktiviert; keine Datei-Chunks werden geschrieben |
+| Web-Bluetooth-Dateieingang | Eingehende Daten werden vor ECS1/JSON verworfen |
+| iOS Share Extension | Importiert Inhalte lokal; keine Übertragung |
+| Historische Peer-Freigaben | Lokale UI-Freigaben, keine kryptografische Identität oder Noise-Key-Pins |
+
+Alte Clients und dieser Branch sind absichtlich nicht mehr anwendungsdaten-kompatibel. Ein
+automatischer Fallback auf Klartext darf nicht wieder eingeführt werden.
+
+## Gerätehistorie
+
+Die bestehenden Einträge bleiben erhalten, damit ein Update keine lokal gespeicherten
+Benutzerdaten löscht. Das alte Feld `trusted` ist jedoch nur eine historische lokale Freigabe.
+Es beweist keine Identität, ist nicht an einen Noise-Static-Key gebunden und darf keine
+Nachrichten- oder Clipboard-Aktion autorisieren. Nur die vom Rust Noise-Core geprüften
+öffentlichen Static Keys dürfen für die kryptografische Wiedererkennung verwendet werden.
+
+## Was für die Wiederfreigabe fehlt
+
+1. Android JNI Noise XX mit dem tatsächlichen RFCOMM-Reader/Writer verbinden.
+2. Windows .NET-Binding und DPAPI-Store mit dem tatsächlichen RFCOMM-/BLE-GATT-Transport
+   verbinden und eine SAS-Bestätigungsoberfläche ergänzen.
+3. Auf allen Plattformen begrenztes Stream-Framing und den Rust FrameDecoder an den Transport
+   anschließen.
+4. App-Nachrichten ausschließlich nach erfolgreichem Noise-Decrypt parsen.
+5. Cross-Platform-Testvektoren, negative Tests, Reconnect-Tests, Fuzzing und echte Geräte-
+   Interoperabilität validieren.
+
+Erst nachdem beide Endpunkte denselben authentifizierten Noise-Kanal verwenden und jeden
+App-Frame über die Rust SecureSession verschlüsseln/authentifizieren, dürfen Zwischenablage,
+Dateiübertragung und Share-Extension-Senden wieder aktiviert werden.
+
+## Validierung
+
+Der Windows-Integrationszweig ergänzt einen nativen Rust/.NET/DPAPI-Selbsttest und erweitert
+GitHub Actions um den Windows-Rust-Build. Diese neuen Schritte gelten erst nach einem grünen
+GitHub-Actions-Lauf als build-verifiziert. Physische Gerätevalidierung und unabhängiges
+Krypto-Review bleiben offen.

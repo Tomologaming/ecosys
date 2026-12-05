@@ -25,6 +25,10 @@ jobs:
         with:
           ref: Safe
           fetch-depth: 0
+          # A PAT with Contents and Workflows write permission is required
+          # because the promotion updates files under .github/workflows/.
+          token: ${{ secrets.ECOSYS_PUSH_TOKEN }}
+          persist-credentials: true
       - name: Merge main into Safe
         shell: bash
         run: |
@@ -33,12 +37,23 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main Safe
           git checkout Safe
-          git merge --no-edit origin/main || {
-            echo "Main and Safe have independent copies of the Safe-only installer files. Keep the Safe versions and continue the merge."
-            git checkout --ours -- .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
-            git add .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
-            git -c core.editor=true merge --continue
-          }
+
+          # Promotion is main -> Safe: prefer main for conflicting application
+          # files, while preserving the two Safe-only release/installer files below.
+          git merge --no-edit -X theirs origin/main
+
+          # These files intentionally remain specific to the Safe distribution.
+          git checkout HEAD^1 -- .github/workflows/release-safe.yml installer/Ecosys.iss
+
+          # Keep shared installation documentation current and ensure the Safe
+          # release workflow packages the native Rust Noise core.
+          git checkout origin/main -- docs/windows-installer.md
+          python3 .github/scripts/ensure-safe-release-noise.py
+
+          git add .github/workflows/release-safe.yml docs/windows-installer.md installer/Ecosys.iss
+          if ! git diff --cached --quiet; then
+            git commit -m "ci(safe): build and package shared Rust Noise core"
+          fi
           git push origin Safe
       - name: Summary
-        run: echo "main was merged into Safe. Run Safe Windows Release manually to build the installer."
+        run: echo "main was promoted to Safe; the Safe push triggers the Windows release workflow."

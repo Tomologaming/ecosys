@@ -1,0 +1,329 @@
+using System.Text.Json;
+using System.Text;
+using System.Security.Cryptography;
+using Ecosys.Windows.Protocol;
+using Ecosys.Windows.Security;
+using Ecosys.Windows.Sync;
+using Ecosys.Windows.Transport;
+
+// Behavioural checks for the pieces of the Windows client that do not need a
+// Bluetooth peer: clipboard rules, envelope shape and payload parsing.
+// Exits non-zero when a check fails so CI and local runs can gate on it.
+
+var failures = 0;
+
+// ------------------------------------------------------ secure session gate
+var secureGate = new SecureSessionGate();
+Check("application-data gate starts closed", !secureGate.CanExchangeApplicationData);
+CheckEqual("gate starts disconnected", SecureSessionGate.SessionState.Disconnected, secureGate.State);
+secureGate.OnTransportConnected();
+CheckEqual("Bluetooth connection is only a transport state",
+    SecureSessionGate.SessionState.TransportConnected, secureGate.State);
+Check("Bluetooth connection alone never authorizes application data",
+    !secureGate.CanExchangeApplicationData);
+secureGate.OnDisconnected();
+Check("disconnect keeps the gate closed", !secureGate.CanExchangeApplicationData);
+
+secureGate.OnTransportConnected();
+secureGate.OnNoiseHandshakeStarted();
+secureGate.OnKnownPeerKeyMatched();
+secureGate.OnAuthenticatedAfterNoiseCore();
+CheckEqual("Noise mutual authentication reaches the authenticated state",
+    SecureSessionGate.SessionState.Authenticated, secureGate.State);
+Check("Noise authentication alone does not open the application-data gate",
+    !secureGate.CanExchangeApplicationData);
+secureGate.OnApplicationFramesReady();
+Check("the app-data gate opens only after encrypted frame directions are marked ready",
+    secureGate.CanExchangeApplicationData);
+secureGate.OnDisconnected();
+Check("disconnect closes the app-data gate after frame readiness",
+    !secureGate.CanExchangeApplicationData);
+
+
+void Check(string name, bool condition)
+{
+    Console.WriteLine($"{(condition ? "PASS" : "FAIL")}  {name}");
+    if (!condition)
+        failures++;
+}
+
+void CheckEqual<T>(string name, T expected, T actual)
+{
+    var ok = EqualityComparer<T>.Default.Equals(expected, actual);
+    Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name}");
+    if (!ok)
+    {
+        Console.WriteLine($"      expected: {expected}");
+        Console.WriteLine($"      actual:   {actual}");
+        failures++;
+    }
+}
+
+// ------------------------------------------------------- RFCOMM framing
+var rfcommMessage = new byte[] { 0x11, 0x22, 0x33 };
+var rfcommFrame = RfcommNoiseFraming.Encode(rfcommMessage);
+CheckEqual("RFCOMM Noise envelope uses two-byte big-endian length",
+    "0003112233", Convert.ToHexString(rfcommFrame));
+CheckEqual("RFCOMM Noise envelope decodes the original message length",
+    3, RfcommNoiseFraming.DecodeLength(rfcommFrame.AsSpan(0, 2)));
+Check("RFCOMM Noise envelope rejects an empty message",
+    Throws<InvalidDataException>(() => RfcommNoiseFraming.Encode(Array.Empty<byte>())));
+Check("RFCOMM Noise envelope rejects a zero-length prefix",
+    Throws<InvalidDataException>(() => RfcommNoiseFraming.DecodeLength(new byte[] { 0, 0 })));
+var maximumRfcommMessage = new byte[ RfcommNoiseFraming.MaximumMessageLength ];
+var maximumRfcommFrame = RfcommNoiseFraming.Encode(maximumRfcommMessage);
+CheckEqual("RFCOMM Noise envelope accepts the maximum uint16 message length",
+    RfcommNoiseFraming.MaximumMessageLength,
+    RfcommNoiseFraming.DecodeLength(maximumRfcommFrame.AsSpan(0, 2)));
+CryptographicOperations.ZeroMemory(maximumRfcommMessage);
+CryptographicOperations.ZeroMemory(maximumRfcommFrame);
+CryptographicOperations.ZeroMemory(rfcommFrame);
+
+bool Throws<T>(Action action) where T : Exception
+{
+    try { action(); return false; }
+    catch (T) { return true; }
+}
+
+// ------------------------------------------------ Windows Rust Noise + DPAPI
+var nativeTestRoot = Path.Combine(Path.GetTempPath(), "ecosys-noise-selftest-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var core = new NativeNoise();
+    var aliceStore = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice"));
+    var bobStore = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "bob"));
+    using var aliceIdentity = aliceStore.LoadOrCreate(core);
+    using var bobIdentity = bobStore.LoadOrCreate(core);
+    using var restoredAliceIdentity = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice")).LoadOrCreate(core);
+
+    Check("Windows DPAPI Noise identity survives reload",
+        aliceIdentity.PublicKey.SequenceEqual(restoredAliceIdentity.PublicKey));
+
+    using var initiator = aliceIdentity.WithPrivateKey(
+        privateKey => core.CreateHandshake(NativeNoise.Initiator, privateKey));
+    using var responder = bobIdentity.WithPrivateKey(
+        privateKey => core.CreateHandshake(NativeNoise.Responder, privateKey));
+
+    var message1 = initiator.Write(Array.Empty<byte>());
+    Check("Noise XX message 1 is produced", message1.Length > 0);
+    Check("Noise XX responder accepts message 1", responder.Read(message1).Length == 0);
+
+    var message2 = responder.Write(Array.Empty<byte>());
+    Check("Noise XX initiator accepts message 2", initiator.Read(message2).Length == 0);
+
+    var message3 = initiator.Write(Array.Empty<byte>());
+    Check("Noise XX responder accepts message 3", responder.Read(message3).Length == 0);
+    Check("both Windows Noise handshakes reach the finished state",
+        initiator.IsFinished && responder.IsFinished);
+
+    using var alicePending = initiator.Finish();
+    using var bobPending = responder.Finish();
+    Check("both peers derive the same SAS", alicePending.PairingCode == bobPending.PairingCode);
+
+    var aliceConfirmation = alicePending.SendConfirmation(localUserConfirmed: true);
+    var bobConfirmation = bobPending.SendConfirmation(localUserConfirmed: true);
+    alicePending.ReceiveConfirmation(bobConfirmation);
+    bobPending.ReceiveConfirmation(aliceConfirmation);
+
+    using var aliceSession = alicePending.Authorize(aliceStore);
+    using var bobSession = bobPending.Authorize(bobStore);
+    var nativePlaintext = Encoding.UTF8.GetBytes("native Noise frame round-trip");
+    var encryptedFrame = aliceSession.EncryptFrame(nativePlaintext);
+    var decryptedFrame = bobSession.DecryptFrame(encryptedFrame);
+    Check("Windows Rust sessions encrypt and authenticate a complete frame",
+        nativePlaintext.SequenceEqual(decryptedFrame));
+
+    var tamperedFrame = encryptedFrame.ToArray();
+    tamperedFrame[^1] ^= 0x01;
+    Check("tampered Windows frame is rejected and closes the receive session",
+        Throws<InvalidOperationException>(() => bobSession.DecryptFrame(tamperedFrame)));
+    Check("closed Windows receive session cannot be reused",
+        Throws<ObjectDisposedException>(() => bobSession.DecryptFrame(encryptedFrame)));
+    CryptographicOperations.ZeroMemory(tamperedFrame);
+
+    var alicePins = aliceStore.LoadTrustedKeysFlat();
+    var bobPins = bobStore.LoadTrustedKeysFlat();
+    Check("authorization persists the authenticated remote key in DPAPI",
+        alicePins.Length == 32 && alicePins.SequenceEqual(bobIdentity.PublicKey) &&
+        bobPins.Length == 32 && bobPins.SequenceEqual(aliceIdentity.PublicKey));
+    CryptographicOperations.ZeroMemory(alicePins);
+    CryptographicOperations.ZeroMemory(bobPins);
+
+    var identityFile = Path.Combine(nativeTestRoot, "alice", "noise-identity.dpapi");
+    File.WriteAllBytes(identityFile, new byte[] { 0x01, 0x02, 0x03 });
+    var corruptIdentityRejected = false;
+    try
+    {
+        using var shouldNotRegenerate = new NoiseIdentityStore(Path.Combine(nativeTestRoot, "alice")).LoadOrCreate(core);
+    }
+    catch (CryptographicException)
+    {
+        corruptIdentityRejected = true;
+    }
+    Check("corrupt DPAPI identity is rejected instead of silently regenerated", corruptIdentityRejected);
+}
+catch (Exception error)
+{
+    Check($"Windows Rust Noise/.NET/DPAPI integration self-test ({error.GetType().Name}: {error.Message})", false);
+}
+finally
+{
+    try { if (Directory.Exists(nativeTestRoot)) Directory.Delete(nativeTestRoot, recursive: true); }
+    catch { /* Best effort cleanup of test-only DPAPI records. */ }
+}
+
+// ---------------------------------------------------------------- hashing
+// The same value the Android unit test asserts, so both clients agree.
+CheckEqual("hash of \"hallo\" matches the shared vector", "sha256:d3751d33f9cd5049", ClipboardSync.HashOf("hallo"));
+CheckEqual("byte length counts UTF-8, not characters", 5, ClipboardSync.Create("grün")!.Bytes);
+
+// ------------------------------------------------------------- validation
+Check("null text is rejected", ClipboardSync.Create(null) is null);
+Check("empty text is rejected", ClipboardSync.Create("") is null);
+Check("text over the limit is rejected", ClipboardSync.Create(new string('a', ClipboardSync.MaxChars + 1)) is null);
+Check("text at the limit is accepted", ClipboardSync.Create(new string('a', ClipboardSync.MaxChars)) is not null);
+
+var hallo = ClipboardSync.Create("hallo")!;
+Check("valid payload is accepted", ClipboardSync.Accept("hallo", hallo.Hash, hallo.Bytes) == hallo);
+Check("mismatching hash is rejected", ClipboardSync.Accept("hallo", "sha256:0000000000000000", hallo.Bytes) is null);
+Check("mismatching byte count is rejected", ClipboardSync.Accept("hallo", hallo.Hash, 99) is null);
+Check("missing hash is rejected", ClipboardSync.Accept("hallo", null, hallo.Bytes) is null);
+Check("missing byte count is tolerated", ClipboardSync.Accept("hallo", hallo.Hash) == hallo);
+
+// ---------------------------------------------------------------- gating
+var sync = new ClipboardSync();
+Check("sharing is off by default", !sync.Enabled);
+Check("disabled sharing sends nothing", sync.Outgoing("hallo") is null);
+Check("disabled sharing accepts nothing", sync.Incoming("hallo", hallo.Hash) is null);
+
+Check("enabling reports a change", sync.SetEnabled(true));
+Check("enabling twice reports no change", !sync.SetEnabled(true));
+
+CheckEqual("first distinct value is sent", "hallo", sync.Outgoing("hallo")?.Text);
+Check("unchanged value is not sent again", sync.Outgoing("hallo") is null);
+Check("empty value is not sent", sync.Outgoing("") is null);
+CheckEqual("a new value is sent", "welt", sync.Outgoing("welt")?.Text);
+
+// -------------------------------------------------------- echo prevention
+var peer = ClipboardSync.Create("von android")!;
+var applied = sync.Incoming(peer.Text, peer.Hash, peer.Bytes);
+CheckEqual("incoming value is applied", "von android", applied?.Text);
+Check("applied value is not echoed back to the peer", sync.Outgoing("von android") is null);
+CheckEqual("local value still goes out afterwards", "lokal", sync.Outgoing("lokal")?.Text);
+Check("invalid incoming hash is dropped", sync.Incoming("fremd", "sha256:1111111111111111") is null);
+
+// --------------------------------------------------------------- toggling
+sync.SetEnabled(false);
+Check("disabling stops sending", sync.Outgoing("hallo") is null);
+Check("disabling stops receiving", sync.Incoming(peer.Text, peer.Hash, peer.Bytes) is null);
+sync.SetEnabled(true);
+CheckEqual("re-enabling forgets the send cache", "hallo", sync.Outgoing("hallo")?.Text);
+sync.AllowResend();
+CheckEqual("explicit resend pushes the same value again", "hallo", sync.Outgoing("hallo")?.Text);
+
+// ------------------------------------------------------------- envelopes
+var message = EcosysMessage.ClipboardSet("windows-abc", hallo);
+var json = message.ToJsonString();
+
+using (var document = JsonDocument.Parse(json))
+{
+    var root = document.RootElement;
+    CheckEqual("envelope protocol", "ecosys/1", root.GetProperty("protocol").GetString());
+    CheckEqual("envelope type", "clipboard.set", root.GetProperty("type").GetString());
+    CheckEqual("envelope sender", "windows-abc", root.GetProperty("sender").GetString());
+    Check("envelope carries a message id", root.GetProperty("messageId").GetString() is { Length: > 0 });
+    Check("envelope carries a timestamp", root.GetProperty("timestamp").GetInt64() > 0);
+    var payload = root.GetProperty("payload");
+    CheckEqual("payload format", "text/plain", payload.GetProperty("format").GetString());
+    CheckEqual("payload bytes", hallo.Bytes, payload.GetProperty("bytes").GetInt32());
+}
+
+Check("clipboard.set round-trips through the parser", EcosysMessage.TryParseClipboard(json, out var parsedText, out var parsedHash, out var parsedBytes));
+CheckEqual("round-tripped text", "hallo", parsedText);
+CheckEqual("round-tripped hash", hallo.Hash, parsedHash);
+CheckEqual("round-tripped byte count", hallo.Bytes, parsedBytes);
+Check("clipboard.set is not accepted as clipboard.state", !EcosysMessage.TryParseClipboardState(json, out _, out _));
+Check("malformed JSON is rejected", !EcosysMessage.TryParseClipboard("{nope", out _, out _, out _));
+Check("foreign protocol JSON is rejected", !EcosysMessage.TryParseClipboard("{\"protocol\":\"other/1\",\"type\":\"clipboard.set\"}", out _, out _, out _));
+
+var stateJson = EcosysMessage.ClipboardState("windows-abc", true).ToJsonString();
+Check("clipboard.state round-trips", EcosysMessage.TryParseClipboardState(stateJson, out var stateEnabled, out var stateMax));
+Check("clipboard.state enabled flag", stateEnabled);
+CheckEqual("clipboard.state advertises the limit", ClipboardSync.MaxChars, stateMax);
+Check("clipboard.state is not accepted as clipboard.set", !EcosysMessage.TryParseClipboard(stateJson, out _, out _, out _));
+
+// ------------------------------------------------------------ known peers
+var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+var peers = new KnownPeers();
+
+Check("history starts empty", peers.List.Count == 0);
+Check("unknown device is not trusted", !peers.IsTrusted("android-1"));
+Check("confirming an unknown device is refused", !peers.SetTrusted("android-1", true));
+
+Check("a first sighting is stored", peers.Record("android-1", "Pixel", "android", now - 5_000));
+CheckEqual("history holds one device", 1, peers.List.Count);
+CheckEqual("the reported name is kept", "Pixel", peers.Find("android-1")?.Name);
+CheckEqual("the platform is kept", "android", peers.Find("android-1")?.Platform);
+Check("new devices start unconfirmed", !peers.IsTrusted("android-1"));
+Check("blank ids are ignored", !peers.Record(" ", "Namenlos", "android", now));
+Check("missing ids are ignored", !peers.Record(null, "Namenlos", "android", now));
+
+Check("confirming reports a change", peers.SetTrusted("android-1", true));
+Check("confirming twice reports no change", !peers.SetTrusted("android-1", true));
+Check("a confirmed device is trusted", peers.IsTrusted("android-1"));
+
+Check("a later sighting updates the entry", peers.Record("android-1", "Pixel 8", "android", now));
+CheckEqual("the newer name wins", "Pixel 8", peers.Find("android-1")?.Name);
+Check("confirmation survives a later sighting", peers.IsTrusted("android-1"));
+Check("the same sighting twice reports no change", !peers.Record("android-1", "Pixel 8", "android", now));
+
+peers.Record("windows-1", "Büro-PC", "windows", now - 1_000);
+CheckEqual("the newest device is listed first", "android-1", peers.List[0].Id);
+
+for (var index = 0; index < KnownPeers.MaxPeers + 5; index++)
+    peers.Record($"android-extra-{index}", $"Gerät {index}", "android", now - 100_000 + index);
+
+CheckEqual("history is capped", KnownPeers.MaxPeers, peers.List.Count);
+Check("a confirmed device is never pruned", peers.IsTrusted("android-1"));
+Check("the oldest unconfirmed devices are dropped", peers.Find("android-extra-0") is null);
+Check("a newer unconfirmed device is kept", peers.Find("windows-1") is not null);
+
+var dropped = peers.ForgetUntrusted();
+CheckEqual("clearing removes only unconfirmed devices", KnownPeers.MaxPeers - 1, dropped);
+CheckEqual("one device remains after clearing", 1, peers.List.Count);
+Check("the remaining device is the confirmed one", peers.IsTrusted("android-1"));
+
+var encoded = KnownPeers.Encode(peers.List);
+var restored = KnownPeers.Decode(encoded);
+CheckEqual("stored history round-trips", 1, restored.Count);
+CheckEqual("round-trip keeps the id", "android-1", restored[0].Id);
+CheckEqual("round-trip keeps the name", "Pixel 8", restored[0].Name);
+Check("round-trip keeps the confirmation", restored[0].Trusted);
+
+Check("damaged history is ignored", KnownPeers.Decode("{nope").Count == 0);
+Check("missing history is ignored", KnownPeers.Decode(null).Count == 0);
+Check("a non-array history is ignored", KnownPeers.Decode("{\"peers\":3}").Count == 0);
+Check("entries without an id are skipped", KnownPeers.Decode("{\"peers\":[{\"name\":\"ohne id\"}]}").Count == 0);
+
+var duplicates = KnownPeers.Decode(
+    "{\"peers\":[{\"id\":\"a\",\"lastSeen\":5,\"trusted\":false},{\"id\":\"a\",\"lastSeen\":9,\"trusted\":true}]}");
+CheckEqual("duplicate ids collapse", 1, duplicates.Count);
+Check("the newest duplicate wins", duplicates[0].LastSeen == 9 && duplicates[0].Trusted);
+CheckEqual("nameless devices get a fallback name", "Unbekanntes Gerät",
+    KnownPeers.Decode("{\"peers\":[{\"id\":\"b\"}]}")[0].Name);
+CheckEqual("devices without a timestamp start at zero", 0L,
+    KnownPeers.Decode("{\"peers\":[{\"id\":\"c\"}]}")[0].LastSeen);
+
+CheckEqual("fresh sightings read as just now", "gerade eben", KnownPeers.DescribeLastSeen(now, now - 30_000));
+CheckEqual("future timestamps read as just now", "gerade eben", KnownPeers.DescribeLastSeen(now, now + 5_000));
+CheckEqual("minutes are counted", "vor 5 Min", KnownPeers.DescribeLastSeen(now, now - 5 * 60_000));
+CheckEqual("hours are counted", "vor 3 Std", KnownPeers.DescribeLastSeen(now, now - 3 * 3_600_000));
+CheckEqual("yesterday is named", "gestern", KnownPeers.DescribeLastSeen(now, now - 30 * 3_600_000));
+CheckEqual("days are counted", "vor 3 Tagen", KnownPeers.DescribeLastSeen(now, now - 3 * 86_400_000));
+Check("older sightings fall back to a date",
+    System.Text.RegularExpressions.Regex.IsMatch(
+        KnownPeers.DescribeLastSeen(now, now - 40L * 86_400_000), @"^\d{2}\.\d{2}\.\d{4}$"));
+
+Console.WriteLine();
+Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} check(s) failed.");
+return failures == 0 ? 0 : 1;

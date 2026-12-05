@@ -2,13 +2,20 @@ name: Build Windows Client
 
 on:
   pull_request:
+    branches: [main]
     paths:
       - "windows/**"
+      - "core/**"
+      - "icon/**"
+      - "global.json"
       - ".github/workflows/build-windows.yml"
   push:
-    branches: [Safe]
+    branches: [main]
     paths:
       - "windows/**"
+      - "core/**"
+      - "icon/**"
+      - "global.json"
       - ".github/workflows/build-windows.yml"
   workflow_dispatch:
     inputs:
@@ -28,6 +35,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run shared Rust core tests
+        run: cargo test --manifest-path core/Cargo.toml
+
+      - name: Build shared Rust Noise core for Windows
+        run: cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
+
+      - name: Verify native Rust library
+        shell: pwsh
+        run: |
+          $dll = "core/target/x86_64-pc-windows-msvc/release/ecosys_core.dll"
+          if (-not (Test-Path $dll)) { throw "Rust Noise DLL is missing: $dll" }
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -39,14 +63,31 @@ jobs:
       - name: Build
         run: dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release
 
+      - name: Verify Rust DLL is copied beside Windows client
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem "windows/Ecosys.Windows/bin/Release" -Filter "ecosys_core.dll" -Recurse | Select-Object -First 1
+          if (-not $dll) { throw "ecosys_core.dll was not copied to the app output." }
+
+      - name: Run Windows Noise ABI and DPAPI self-test
+        run: dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj --configuration Release
+
       - name: Publish
-        run: dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release --output dist
+        run: dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj --configuration Release --runtime win-x64 --self-contained true --output dist/publish -p:PublishSingleFile=false
+
+      - name: Verify published client
+        shell: pwsh
+        run: |
+          $exe = "dist/publish/Ecosys.Windows.exe"
+          if (-not (Test-Path $exe)) { throw "$exe was not produced." }
+          if (-not (Test-Path "dist/publish/Ecosys.Windows.dll")) { throw "Client assembly is missing." }
+          if (-not (Test-Path "dist/publish/ecosys_core.dll")) { throw "Rust Noise core DLL is missing from publish output." }
 
       - name: Create ZIP
         shell: pwsh
         env:
           BUILD_NAME: ${{ inputs.build_name || 'Ecosys-windows' }}
-        run: Compress-Archive -Path dist/* -DestinationPath "${env:BUILD_NAME}.zip"
+        run: Compress-Archive -Path dist/publish/* -DestinationPath "${env:BUILD_NAME}.zip"
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4

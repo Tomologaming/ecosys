@@ -1,0 +1,385 @@
+//! Strict, bounded validation for decrypted `ecosys/1` application envelopes.
+//!
+//! This parser must only be called after Noise frame authentication. It does
+//! not establish peer identity: callers must bind `sender` to the authenticated
+//! peer's locally stored device identity before dispatching user data.
+
+use blake2::{digest::consts::U32, Blake2b, Digest};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{HashSet, VecDeque};
+
+use crate::CoreError;
+
+pub const PROTOCOL_V1: &str = "ecosys/1";
+pub const MAX_ENVELOPE_BYTES: usize = 60 * 1024;
+pub const MAX_IDENTIFIER_BYTES: usize = 128;
+pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+pub const MAX_DEVICE_NAME_BYTES: usize = 64;
+pub const MAX_CAPABILITIES: usize = 32;
+pub const MAX_RECENT_MESSAGE_IDS: usize = 4096;
+
+type Blake2b256 = Blake2b<U32>;
+
+/// Stable protocol sender ID derived only from the authenticated Noise static
+/// public key. It is intentionally separate from Bluetooth addresses and local
+/// display/history IDs.
+pub fn device_id_from_static_key(public_key: &[u8; 32]) -> String {
+    let digest = Blake2b256::digest(public_key);
+    let mut id = String::with_capacity(70);
+    id.push_str("noise-");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageKind {
+    Hello,
+    HelloAck,
+    Ping,
+    Pong,
+    Text,
+    Receipt,
+}
+
+impl MessageKind {
+    fn parse(value: &str) -> Result<Self, CoreError> {
+        match value {
+            "hello" => Ok(Self::Hello),
+            "hello.ack" => Ok(Self::HelloAck),
+            "ping" => Ok(Self::Ping),
+            "pong" => Ok(Self::Pong),
+            "text" => Ok(Self::Text),
+            "receipt" => Ok(Self::Receipt),
+            _ => Err(CoreError::InvalidMessage),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Envelope {
+    protocol: String,
+    #[serde(rename = "type")]
+    message_type: String,
+    message_id: String,
+    sender: String,
+    timestamp: i64,
+    payload: Value,
+}
+
+/// A validated envelope. Payload remains JSON data so platform dispatchers can
+/// map the small, versioned schema into native UI models without reparsing JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValidatedMessage {
+    pub kind: MessageKind,
+    pub message_id: String,
+    pub sender: String,
+    pub timestamp: i64,
+    pub payload: Value,
+}
+
+/// Bounded per-session replay protection for application message IDs.
+#[derive(Default)]
+pub struct MessageReplayGuard {
+    seen: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl MessageReplayGuard {
+    pub fn accept(&mut self, message: &ValidatedMessage) -> Result<(), CoreError> {
+        if !self.seen.insert(message.message_id.clone()) {
+            return Err(CoreError::InvalidMessage);
+        }
+        self.order.push_back(message.message_id.clone());
+        if self.order.len() > MAX_RECENT_MESSAGE_IDS {
+            if let Some(expired) = self.order.pop_front() {
+                self.seen.remove(&expired);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) {
+        self.seen.clear();
+        self.order.clear();
+    }
+}
+
+impl ValidatedMessage {
+    pub fn parse(input: &[u8]) -> Result<Self, CoreError> {
+        if input.is_empty() || input.len() > MAX_ENVELOPE_BYTES {
+            return Err(CoreError::InvalidMessage);
+        }
+        let envelope: Envelope =
+            serde_json::from_slice(input).map_err(|_| CoreError::InvalidMessage)?;
+
+        if envelope.protocol != PROTOCOL_V1
+            || !valid_identifier(&envelope.message_id)
+            || !valid_identifier(&envelope.sender)
+            || envelope.timestamp < 0
+            || !envelope.payload.is_object()
+        {
+            return Err(CoreError::InvalidMessage);
+        }
+
+        let kind = MessageKind::parse(&envelope.message_type)?;
+        validate_payload(kind, &envelope.payload)?;
+
+        Ok(Self {
+            kind,
+            message_id: envelope.message_id,
+            sender: envelope.sender,
+            timestamp: envelope.timestamp,
+            payload: envelope.payload,
+        })
+    }
+
+    /// Parses an authenticated application payload and binds its sender field
+    /// to the remote static key proven by the active Noise session.
+    pub fn parse_for_peer(input: &[u8], remote_static_key: &[u8; 32]) -> Result<Self, CoreError> {
+        let message = Self::parse(input)?;
+        if message.sender != device_id_from_static_key(remote_static_key) {
+            return Err(CoreError::InvalidMessage);
+        }
+        Ok(message)
+    }
+}
+
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_IDENTIFIER_BYTES
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+        })
+}
+
+fn required_string<'a>(payload: &'a Value, key: &str, max_bytes: usize) -> Result<&'a str, CoreError> {
+    let value = payload.get(key).and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
+    if value.is_empty() || value.len() > max_bytes || value.chars().any(char::is_control) {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(value)
+}
+
+fn required_text(payload: &Value) -> Result<(), CoreError> {
+    let value = payload.get("text").and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
+    if value.is_empty() || value.len() > MAX_TEXT_BYTES
+        || value.chars().any(|character| character.is_control() && character != '\n' && character != '\t')
+    {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(())
+}
+
+fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
+    let values = payload.get("capabilities").and_then(Value::as_array)
+        .ok_or(CoreError::InvalidMessage)?;
+    if values.len() > MAX_CAPABILITIES || values.iter().any(|value| {
+        value.as_str().map_or(true, |item| item.is_empty() || item.len() > 48
+            || !item.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')))
+    }) {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(())
+}
+
+fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError> {
+    match kind {
+        MessageKind::Hello => {
+            required_string(payload, "deviceName", MAX_DEVICE_NAME_BYTES)?;
+            required_string(payload, "platform", 16)?;
+            validate_capabilities(payload)?;
+        }
+        MessageKind::HelloAck => validate_capabilities(payload)?,
+        MessageKind::Ping | MessageKind::Pong => {
+            if !payload.as_object().is_some_and(|object| object.is_empty()) {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::Text => required_text(payload)?,
+        MessageKind::Receipt => {
+            let id = payload.get("receivedMessageId").and_then(Value::as_str)
+                .ok_or(CoreError::InvalidMessage)?;
+            if !valid_identifier(id) || payload.get("status").and_then(Value::as_str) != Some("delivered") {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Serialize a bounded ecosys/1 text envelope for an authenticated sender.
+///
+/// The sender ID is derived internally from the local Noise static public key,
+/// so callers cannot accidentally substitute a Bluetooth name or display ID.
+pub fn encode_text_message(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    text: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "text",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({ "text": text }),
+    )
+}
+
+/// Serialize a delivery receipt for one previously received text message.
+pub fn encode_delivery_receipt(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    received_message_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "receipt",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "receivedMessageId": received_message_id,
+            "status": "delivered"
+        }),
+    )
+}
+
+fn encode_envelope(
+    message_type: &str,
+    message_id: &str,
+    sender: &str,
+    timestamp: i64,
+    payload: Value,
+) -> Result<Vec<u8>, CoreError> {
+    if !valid_identifier(message_id) || !valid_identifier(sender) || timestamp < 0 {
+        return Err(CoreError::InvalidMessage);
+    }
+    let envelope = serde_json::json!({
+        "protocol": PROTOCOL_V1,
+        "type": message_type,
+        "messageId": message_id,
+        "sender": sender,
+        "timestamp": timestamp,
+        "payload": payload,
+    });
+    let encoded = serde_json::to_vec(&envelope).map_err(|_| CoreError::InvalidMessage)?;
+    if encoded.len() > MAX_ENVELOPE_BYTES {
+        return Err(CoreError::InvalidMessage);
+    }
+    // Reuse the inbound parser so outbound and inbound schema rules cannot drift.
+    ValidatedMessage::parse(&encoded)?;
+    Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope(kind: &str, payload: &str) -> Vec<u8> {
+        format!(r#"{{"protocol":"ecosys/1","type":"{kind}","messageId":"m-1","sender":"device_1","timestamp":1770000000000,"payload":{payload}}}"#).into_bytes()
+    }
+
+    #[test]
+    fn accepts_hello_text_and_delivery_receipt() {
+        assert_eq!(ValidatedMessage::parse(&envelope("hello", r#"{"deviceName":"Laptop","platform":"windows","capabilities":["hello","text"]}"#)).unwrap().kind, MessageKind::Hello);
+        assert_eq!(ValidatedMessage::parse(&envelope("text", r#"{"text":"Hallo\nWelt 👋"}"#)).unwrap().kind, MessageKind::Text);
+        assert_eq!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m-1","status":"delivered"}"#)).unwrap().kind, MessageKind::Receipt);
+    }
+
+    #[test]
+    fn rejects_missing_or_wrong_envelope_fields() {
+        assert!(ValidatedMessage::parse(br#"{"protocol":"ecosys/1","type":"ping","messageId":"m","sender":"d","timestamp":1}"#).is_err());
+        assert!(ValidatedMessage::parse(&envelope("unknown", "{}")).is_err());
+        assert!(ValidatedMessage::parse(&envelope("ping", "[]")).is_err());
+        assert!(ValidatedMessage::parse(&envelope("ping", "{}")).is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_ids_timestamps_and_protocol_versions() {
+        let bad = br#"{"protocol":"ecosys/2","type":"ping","messageId":"m","sender":"d","timestamp":1,"payload":{}}"#;
+        assert!(ValidatedMessage::parse(bad).is_err());
+        let bad = br#"{"protocol":"ecosys/1","type":"ping","messageId":"m","sender":"d","timestamp":-1,"payload":{}}"#;
+        assert!(ValidatedMessage::parse(bad).is_err());
+    }
+
+    #[test]
+    fn enforces_text_and_capability_bounds() {
+        let huge = format!(r#"{{"protocol":"ecosys/1","type":"text","messageId":"m","sender":"d","timestamp":1,"payload":{{"text":"{}"}}}}"#, "x".repeat(MAX_TEXT_BYTES + 1));
+        assert!(ValidatedMessage::parse(huge.as_bytes()).is_err());
+        let many = format!(r#"{{"protocol":"ecosys/1","type":"hello","messageId":"m","sender":"d","timestamp":1,"payload":{{"deviceName":"Phone","platform":"ios","capabilities":[{}]}}}}"#, (0..=MAX_CAPABILITIES).map(|_| r#""text""#).collect::<Vec<_>>().join(","));
+        assert!(ValidatedMessage::parse(many.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn sender_is_bound_to_the_authenticated_noise_static_key() {
+        let key = [7u8; 32];
+        let sender = device_id_from_static_key(&key);
+        let valid = format!(
+            r#"{{"protocol":"ecosys/1","type":"ping","messageId":"m","sender":"{sender}","timestamp":1,"payload":{{}}}}"#
+        );
+        assert!(ValidatedMessage::parse_for_peer(valid.as_bytes(), &key).is_ok());
+        let forged = envelope("ping", "{}");
+        assert!(ValidatedMessage::parse_for_peer(&forged, &key).is_err());
+        assert_ne!(device_id_from_static_key(&key), device_id_from_static_key(&[8u8; 32]));
+    }
+
+    #[test]
+    fn rejects_duplicate_message_ids_and_evicts_oldest_with_a_bounded_window() {
+        let mut guard = MessageReplayGuard::default();
+        let first = ValidatedMessage::parse(&envelope("ping", "{}")).unwrap();
+        assert!(guard.accept(&first).is_ok());
+        assert!(guard.accept(&first).is_err());
+
+        for index in 0..MAX_RECENT_MESSAGE_IDS {
+            let raw = format!(
+                r#"{{"protocol":"ecosys/1","type":"ping","messageId":"window-{index}","sender":"device_1","timestamp":1,"payload":{{}}}}"#
+            );
+            let parsed = ValidatedMessage::parse(raw.as_bytes()).unwrap();
+            assert!(guard.accept(&parsed).is_ok());
+        }
+        assert!(guard.accept(&first).is_ok());
+        assert!(guard.seen.len() <= MAX_RECENT_MESSAGE_IDS);
+    }
+
+    #[test]
+    fn outbound_text_and_receipt_envelopes_round_trip_through_inbound_validator() {
+        let local_key = [7u8; 32];
+        let expected_sender = device_id_from_static_key(&local_key);
+        let text = encode_text_message("out-1", &local_key, 1770000000000, "Hallo\nWelt 👋").unwrap();
+        let parsed_text = ValidatedMessage::parse(&text).unwrap();
+        assert_eq!(parsed_text.kind, MessageKind::Text);
+        assert_eq!(parsed_text.message_id, "out-1");
+        assert_eq!(parsed_text.sender, expected_sender);
+        assert_eq!(parsed_text.payload["text"], "Hallo\nWelt 👋");
+
+        let receipt = encode_delivery_receipt("out-2", &local_key, 1770000000001, "in-9").unwrap();
+        let parsed_receipt = ValidatedMessage::parse(&receipt).unwrap();
+        assert_eq!(parsed_receipt.kind, MessageKind::Receipt);
+        assert_eq!(parsed_receipt.payload["receivedMessageId"], "in-9");
+        assert_eq!(parsed_receipt.payload["status"], "delivered");
+    }
+
+    #[test]
+    fn outbound_encoders_reject_invalid_metadata_and_oversized_text() {
+        let local_key = [8u8; 32];
+        assert!(encode_text_message("bad id", &local_key, 1, "hi").is_err());
+        assert!(encode_text_message("out-1", &local_key, -1, "hi").is_err());
+        assert!(encode_text_message("out-1", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
+        assert!(encode_delivery_receipt("out-2", &local_key, 1, "bad id").is_err());
+    }
+
+    #[test]
+    fn permits_multiline_text_but_rejects_other_control_characters_and_bad_receipts() {
+        assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"line one\nline two\tindented"}"#)).is_ok());
+        assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"bad\rtext"}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m","status":"read"}"#)).is_err());
+    }
+}

@@ -2,6 +2,10 @@ using System.Security.Cryptography;
 
 namespace Ecosys.Windows.Security;
 
+/// <summary>
+/// Legacy P-256 display identity. This is not the Ecosys v1 Noise static key and
+/// does not authenticate peers. Secure sessions must use the shared Rust Noise XX core.
+/// </summary>
 public sealed class DeviceIdentity : IDisposable
 {
     private readonly CngKey key;

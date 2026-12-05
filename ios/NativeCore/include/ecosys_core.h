@@ -1,0 +1,104 @@
+#ifndef ECOSYS_CORE_H
+#define ECOSYS_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct EcosysIOSHandshake EcosysIOSHandshake;
+typedef struct EcosysIOSPending EcosysIOSPending;
+typedef struct EcosysIOSSession EcosysIOSSession;
+
+typedef struct EcosysIOSBuffer {
+    uint8_t *data;
+    size_t len;
+} EcosysIOSBuffer;
+
+uint32_t ecosys_ios_abi_version(void);
+int32_t ecosys_ios_identity_generate(uint8_t *public_key_out, uint8_t *private_key_out);
+
+EcosysIOSHandshake *ecosys_ios_handshake_new(
+    uint32_t role,
+    const uint8_t *private_key,
+    size_t private_key_len
+);
+uint8_t ecosys_ios_handshake_is_finished(const EcosysIOSHandshake *handle);
+int32_t ecosys_ios_handshake_write(
+    EcosysIOSHandshake *handle,
+    const uint8_t *payload,
+    size_t payload_len,
+    EcosysIOSBuffer *output
+);
+int32_t ecosys_ios_handshake_read(
+    EcosysIOSHandshake *handle,
+    const uint8_t *message,
+    size_t message_len,
+    EcosysIOSBuffer *output
+);
+int32_t ecosys_ios_handshake_finish(
+    EcosysIOSHandshake *handle,
+    EcosysIOSPending **pending_out
+);
+void ecosys_ios_handshake_free(EcosysIOSHandshake *handle);
+
+int32_t ecosys_ios_pending_remote_static(const EcosysIOSPending *handle, uint8_t *output);
+int32_t ecosys_ios_pending_pairing_code(const EcosysIOSPending *handle, uint32_t *output);
+int32_t ecosys_ios_pending_send_confirmation(
+    EcosysIOSPending *handle,
+    uint8_t local_confirmed,
+    EcosysIOSBuffer *output
+);
+int32_t ecosys_ios_pending_receive_confirmation(
+    EcosysIOSPending *handle,
+    const uint8_t *message,
+    size_t message_len
+);
+int32_t ecosys_ios_pending_authorize(
+    EcosysIOSPending *handle,
+    const uint8_t *pinned_keys,
+    size_t pinned_keys_len,
+    EcosysIOSSession **session_out
+);
+void ecosys_ios_pending_free(EcosysIOSPending *handle);
+
+int32_t ecosys_ios_session_remote_static(const EcosysIOSSession *handle, uint8_t *output);
+int32_t ecosys_ios_session_encrypt_frame(
+    EcosysIOSSession *handle,
+    const uint8_t *plaintext,
+    size_t plaintext_len,
+    EcosysIOSBuffer *output
+);
+int32_t ecosys_ios_session_decrypt_frame(
+    EcosysIOSSession *handle,
+    const uint8_t *frame,
+    size_t frame_len,
+    EcosysIOSBuffer *output
+);
+int32_t ecosys_ios_encode_text_message(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *text, size_t text_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_delivery_receipt(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
+    EcosysIOSBuffer *output);
+int32_t ecosys_ios_session_track_outgoing_text(
+    EcosysIOSSession *handle, const uint8_t *message_id, size_t message_id_len);
+int32_t ecosys_ios_session_validate_message(
+    EcosysIOSSession *handle,
+    const uint8_t *message,
+    size_t message_len
+);
+void ecosys_ios_session_close(EcosysIOSSession *handle);
+void ecosys_ios_session_free(EcosysIOSSession *handle);
+
+/* Zeroizes and releases every buffer returned by this ABI. */
+void ecosys_ios_buffer_free(EcosysIOSBuffer buffer);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ECOSYS_CORE_H */

@@ -3,85 +3,233 @@ package com.tomologaming.ecosys
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.PrintWriter
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.util.UUID
 import kotlin.concurrent.thread
 
-class BluetoothTransport(
+/**
+ * Classic Bluetooth RFCOMM transport. A connected socket is not trusted until
+ * the shared Rust Noise XX handshake and encrypted mutual pairing confirmation
+ * complete. Application payloads are exposed only after Rust frame authentication.
+ */
+class BluetoothTransport internal constructor(
     private val adapter: BluetoothAdapter,
-    private val onMessage: (EcosysMessage) -> Unit,
-    private val onState: (String) -> Unit
+    private val onState: (String) -> Unit,
+    private val onConnected: (Boolean) -> Unit,
+    private val noiseCore: NativeNoise?,
+    private val noiseIdentity: NoiseIdentityMaterial?,
+    private val identityStore: NoiseIdentityStore?,
+    private val requestPairingApproval: (String) -> Boolean,
+    private val onMessageReceived: (ByteArray) -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
     }
 
     @Volatile private var running = false
-    private var writer: PrintWriter? = null
-    private var socket: android.bluetooth.BluetoothSocket? = null
+    private val sessionGate = SecureSessionGate()
+    @Volatile private var socket: BluetoothSocket? = null
+    @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var secureSession: NativeNoise.SecureSession? = null
+    private val writeLock = Any()
+
+    @Volatile var peerName: String? = null
+        private set
+
+    val isConnected: Boolean
+        get() = socket?.isConnected == true
+
+    val securityState: SecureSessionGate.State
+        get() = sessionGate.state
+
+    val canSendSecurePayload: Boolean
+        get() = sessionGate.canExchangeApplicationData && secureSession != null && isConnected
 
     @SuppressLint("MissingPermission")
     fun startServer() {
+        if (running) return
         running = true
-        thread(name = "ecosys-bt-server") {
-            try {
-                val server = adapter.listenUsingRfcommWithServiceRecord("Ecosys", SERVICE_UUID)
-                onState("Listening for Ecosys connections")
-                val accepted = server.accept()
-                server.close()
-                attachSocket(accepted, accepted.remoteDevice.name ?: "device")
-            } catch (t: Throwable) {
-                if (running) onState("Bluetooth server error: ${t.message}")
+        thread(name = "ecosys-bt-server", isDaemon = true) {
+            while (running) {
+                var server: BluetoothServerSocket? = null
+                try {
+                    server = adapter.listenUsingRfcommWithServiceRecord("Ecosys", SERVICE_UUID)
+                    serverSocket = server
+                    if (!isConnected) onState("Warte auf Ecosys-Verbindung …")
+                    val accepted = server.accept()
+                    attach(accepted, initiator = false)
+                } catch (t: Throwable) {
+                    if (running) {
+                        onState("Bluetooth-Server: ${t.message ?: t.javaClass.simpleName}")
+                        runCatching { Thread.sleep(1200) }
+                    }
+                } finally {
+                    runCatching { server?.close() }
+                    serverSocket = null
+                }
             }
         }
     }
 
     @SuppressLint("MissingPermission")
     fun connect(device: BluetoothDevice) {
-        thread(name = "ecosys-bt-client") {
+        thread(name = "ecosys-bt-client", isDaemon = true) {
             try {
                 adapter.cancelDiscovery()
-                onState("Connecting to ${device.name ?: "device"}…")
-                val connected = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
-                connected.connect()
-                attachSocket(connected, device.name ?: "device")
+                onState("Verbinde mit ${device.name ?: "Gerät"} …")
+                val client = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
+                client.connect()
+                attach(client, initiator = true)
             } catch (t: Throwable) {
-                onState("Bluetooth connection error: ${t.message}")
+                sessionGate.onDisconnected()
+                onState("Verbindung fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
+                onConnected(false)
             }
         }
     }
 
-    private fun attachSocket(connected: android.bluetooth.BluetoothSocket, peerName: String) {
-        socket?.close()
+    @SuppressLint("MissingPermission")
+    private fun attach(connected: BluetoothSocket, initiator: Boolean) {
+        closeSession()
+        runCatching { socket?.close() }
         socket = connected
-        writer = PrintWriter(connected.outputStream, true)
-        onState("Connected to $peerName")
-        thread(name = "ecosys-bt-reader") {
+        peerName = connected.remoteDevice.name ?: "Ecosys-Gerät"
+        sessionGate.onTransportConnected()
+        onConnected(true)
+        onState("Bluetooth verbunden mit $peerName · starte Noise XX …")
+        thread(name = "ecosys-noise-xx", isDaemon = true) {
             try {
-                BufferedReader(InputStreamReader(connected.inputStream)).use { reader ->
-                    while (running) {
-                        val line = reader.readLine() ?: break
-                        runCatching { EcosysMessage.fromJson(org.json.JSONObject(line)) }
-                            .onSuccess(onMessage)
-                            .onFailure { onState("Invalid message: ${it.message}") }
-                    }
+                val core = checkNotNull(noiseCore) { "Rust Noise core is unavailable." }
+                val identity = checkNotNull(noiseIdentity) { "Protected Noise identity is unavailable." }
+                val store = checkNotNull(identityStore) { "Noise trust storage is unavailable." }
+                val established = NoiseRfcommHandshake.run(
+                    socket = connected,
+                    initiator = initiator,
+                    core = core,
+                    identity = identity,
+                    identityStore = store,
+                    gate = sessionGate,
+                    requestApproval = requestPairingApproval
+                )
+                if (socket !== connected || !connected.isConnected) {
+                    established.close()
+                    return@thread
                 }
+                secureSession = established
+                sessionGate.onApplicationFramesReady()
+                onState("Noise XX authentifiziert · verschlüsselte RFCOMM-Frames bereit")
+                readLoop(connected)
             } catch (t: Throwable) {
-                if (running) onState("Bluetooth read error: ${t.message}")
+                if (socket === connected) {
+                    onState("Sicheres Pairing fehlgeschlagen: ${t.message ?: t.javaClass.simpleName}")
+                    runCatching { connected.close() }
+                    socket = null
+                    peerName = null
+                    closeSession()
+                    sessionGate.onDisconnected()
+                    onConnected(false)
+                }
             }
         }
     }
 
-    fun send(message: EcosysMessage) {
-        writer?.println(message.toJson().toString())
+    /** Reads bounded RFCOMM envelopes and dispatches plaintext only after Rust frame authentication. */
+    private fun readLoop(connected: BluetoothSocket) {
+        try {
+            val input = DataInputStream(connected.inputStream)
+            while (running && connected.isConnected) {
+                val length = input.readUnsignedShort()
+                require(length in 1..65_535) { "RFCOMM frame length is invalid." }
+                val encoded = ByteArray(length)
+                input.readFully(encoded)
+                try {
+                    val session = checkNotNull(secureSession) { "Authenticated Noise session is unavailable." }
+                    val plaintext = session.decryptFrame(encoded)
+                    try {
+                        check(session.validateMessage(plaintext)) {
+                            "Authenticated ecosys/1 message is invalid or its sender does not match the Noise peer."
+                        }
+                        // Only schema-valid messages bound to the authenticated Noise peer reach the app.
+                        onMessageReceived(plaintext)
+                    } finally {
+                        plaintext.fill(0)
+                    }
+                } finally {
+                    encoded.fill(0)
+                }
+            }
+        } catch (t: Throwable) {
+            if (running) onState("Sicherer RFCOMM-Empfang beendet: ${t.message ?: t.javaClass.simpleName}")
+        } finally {
+            if (socket === connected) {
+                socket = null
+                peerName = null
+                closeSession()
+                sessionGate.onDisconnected()
+                onConnected(false)
+            }
+        }
+    }
+
+    /** Legacy message objects are deliberately rejected until the validated app protocol is connected. */
+    fun send(@Suppress("UNUSED_PARAMETER") message: EcosysMessage): Boolean {
+        onState(SecureSessionGate.BLOCKED_REASON)
+        return false
+    }
+
+    /** Sends one opaque protocol payload through the authorized Rust Noise frame API. */
+    fun sendSecurePayload(payload: ByteArray, outgoingTextId: String? = null): Boolean {
+        if (!sessionGate.canExchangeApplicationData) {
+            onState(SecureSessionGate.BLOCKED_REASON)
+            return false
+        }
+        val session = secureSession ?: return false
+        val encrypted = try {
+            session.encryptFrame(payload)
+        } catch (error: Throwable) {
+            onState("Sichere Verschlüsselung fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+            disconnect()
+            return false
+        }
+        return try {
+            val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
+            synchronized(writeLock) {
+                // Register before the peer can reply; a failed write closes the session and clears the ledger.
+                if (outgoingTextId != null) session.recordOutgoingText(outgoingTextId)
+                NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
+            }
+            true
+        } catch (error: Throwable) {
+            onState("Sicherer RFCOMM-Versand fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+            disconnect()
+            false
+        } finally {
+            encrypted.fill(0)
+        }
+    }
+
+    private fun closeSession() {
+        runCatching { secureSession?.close() }
+        secureSession = null
+    }
+
+    fun disconnect() {
+        sessionGate.onDisconnected()
+        closeSession()
+        runCatching { socket?.close() }
+        socket = null
+        peerName = null
+        onConnected(false)
+        if (running) onState("Verbindung getrennt")
     }
 
     fun close() {
         running = false
-        writer = null
-        runCatching { socket?.close() }
-        socket = null
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        disconnect()
     }
 }
