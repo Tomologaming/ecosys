@@ -162,7 +162,6 @@ jobs:
             --runtime win-x64 `
             --self-contained true `
             --output build/windows-publish `
-            --no-restore `
             -p:PublishSingleFile=false `
             -p:IncludeNativeLibrariesForSelfExtract=false `
             "-p:Version=$env:VERSION_PLAIN" `
