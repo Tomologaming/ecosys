@@ -136,7 +136,7 @@ jobs:
 
       - name: Restore Windows project
         shell: pwsh
-        run: dotnet restore windows/Ecosys.Windows/Ecosys.Windows.csproj --runtime win-x64
+        run: dotnet restore windows/Ecosys.Windows/Ecosys.Windows.csproj --runtime win-x64 -p:TargetFramework=net8.0-windows10.0.19041.0 -p:RuntimeIdentifier=win-x64
 
       - name: Run Windows Noise ABI and DPAPI self-test
         run: dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj --configuration Release
@@ -157,6 +157,8 @@ jobs:
           dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj `
             --configuration Release `
             --runtime win-x64 `
+            -p:TargetFramework=net8.0-windows10.0.19041.0 `
+            -p:RuntimeIdentifier=win-x64 `
             --self-contained true `
             --output build/windows-publish `
             --no-restore `
