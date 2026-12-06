@@ -56,7 +56,9 @@ For BLE, measure the negotiated MTU on the actual devices. These values determin
 
 BLE allows only a limited payload per transfer, depending on the connection and device. Ecosys currently rejects messages above the negotiated ATT value before encryption. This is safer than sending incomplete data, but it limits larger messages.
 
-The next step is a bounded fragmentation and reassembly layer for encrypted frames. It must handle incomplete, duplicate, delayed and out-of-order fragments safely. Size limits, timeouts and memory bounds must prevent a faulty peer from consuming unlimited resources. Encryption and authentication remain the responsibility of the shared Rust session.
+The shared Rust core now contains an initial bounded ECF1 fragment encoder and reassembler for already-encrypted frames. It supports out-of-order delivery, ignores identical duplicates, and rejects conflicting fragments and invalid size metadata. Native Bluetooth callbacks do not use this primitive yet; oversized BLE messages must remain blocked until adapter integration and physical-device validation are complete.
+
+The next step is to integrate this bounded fragmentation and reassembly layer for encrypted frames. It must handle incomplete, duplicate, delayed and out-of-order fragments safely. Size limits, timeouts and memory bounds must prevent a faulty peer from consuming unlimited resources. Encryption and authentication remain the responsibility of the shared Rust session.
 
 ### 3. Make connection states and the interface clearer
 

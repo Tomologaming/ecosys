@@ -16,6 +16,7 @@ open Bluetooth sockets or access platform storage directly.
 - Terminal `SecureSession` close behavior: malformed inbound frames or authentication failures drop transport cipher states; later operations return `SessionClosed`.
 - Encrypted frame helpers that combine Noise AEAD with the bounded two-byte big-endian frame format.
 - Incremental `FrameDecoder` for fragmented and coalesced byte-stream input. It buffers at most one incomplete frame and limits a feed to 64 completed frames.
+- Bounded BLE fragment encoder/reassembler for already-encrypted frames, with out-of-order assembly, duplicate handling, strict size/count limits and explicit reset on session teardown. Native BLE adapters are not wired to this primitive yet.
 - Encrypted HELLO payload codec for use inside the Noise handshake.
 
 ## Platform status

@@ -56,7 +56,9 @@ Für BLE müssen außerdem die tatsächlich ausgehandelten MTU-Grenzen auf den b
 
 BLE erlaubt je nach Verbindung und Gerät nur begrenzte Nutzdaten pro Übertragung. Ecosys weist Nachrichten oberhalb des ausgehandelten ATT-Limits aktuell vor der Verschlüsselung ab. Das ist absichtlich sicherer als eine unvollständige Übertragung, begrenzt aber größere Nachrichten.
 
-Der nächste Schritt ist ein begrenztes Fragmentierungs- und Wiederzusammensetzungsverfahren für verschlüsselte Frames. Es muss unter anderem unvollständige, doppelte, verspätete und falsch sortierte Teile sicher behandeln. Größenlimits, Zeitlimits und Speichergrenzen müssen verhindern, dass fehlerhafte Gegenstellen unbegrenzt Ressourcen belegen. Die Verschlüsselung und Authentifizierung bleiben Aufgabe der gemeinsamen Rust-Sitzung.
+Im gemeinsamen Rust-Core gibt es jetzt einen ersten begrenzten ECF1-Fragment-Encoder und Reassembler für bereits verschlüsselte Frames. Er unterstützt vertauschte Reihenfolge, ignoriert identische Duplikate und verwirft widersprüchliche Fragmente sowie ungültige Größenangaben. Die nativen Bluetooth-Callbacks verwenden diesen Baustein noch nicht; bis zur Integration und Prüfung auf echten Geräten bleiben zu große BLE-Nachrichten gesperrt.
+
+Der nächste Schritt ist die Integration dieses Verfahrens als begrenztes Fragmentierungs- und Wiederzusammensetzungsverfahren für verschlüsselte Frames. Es muss unter anderem unvollständige, doppelte, verspätete und falsch sortierte Teile sicher behandeln. Größenlimits, Zeitlimits und Speichergrenzen müssen verhindern, dass fehlerhafte Gegenstellen unbegrenzt Ressourcen belegen. Die Verschlüsselung und Authentifizierung bleiben Aufgabe der gemeinsamen Rust-Sitzung.
 
 ### 3. Verbindung und Oberfläche verständlicher machen
 

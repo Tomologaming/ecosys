@@ -34,3 +34,10 @@ bench = false
 
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "ble_fragment"
+path = "fuzz_targets/ble_fragment.rs"
+test = false
+doc = false
+bench = false
