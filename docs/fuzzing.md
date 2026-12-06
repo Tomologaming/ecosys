@@ -5,6 +5,7 @@ Ecosys has three `cargo-fuzz` targets under `core/fuzz`:
 - `message_parse` sends arbitrary bytes through the bounded `ecosys/1` parser and peer-binding check. It also generates a valid peer-bound text envelope to exercise the success path and verifies that the replay guard rejects a duplicate message ID.
 - `frame_decode` exercises the incremental length-prefixed frame decoder with split and coalesced input.
 - `receipt_ledger` generates unique outgoing IDs, exercises valid and duplicate receipts, and verifies the bounded FIFO eviction behavior.
+- `ble_fragment` exercises malformed fragment packets and generates valid fragmented frames, including reverse-order reassembly.
 
 ## Seed corpora
 
