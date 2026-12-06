@@ -9,6 +9,7 @@ on:
       - "icon/**"
       - "global.json"
       - ".github/workflows/build-windows.yml"
+      - ".github/workflows/release-safe.yml"
   push:
     branches: [main, Safe]
     paths:
