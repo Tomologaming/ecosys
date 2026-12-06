@@ -1,8 +1,13 @@
 #define AppName "Ecosys"
+#ifndef AppVersion
 #define AppVersion "0.1.0"
+#endif
 #define AppPublisher "Ecosys Open Source"
 #define AppExeName "Ecosys.Windows.exe"
-#define SafeAssetUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/Ecosys-windows-safe.zip"
+#define AppId "{{B7E2D4A8-8C1B-4D0D-9B3C-ECOSYS000001}"
+#define SafeArchiveName "Ecosys-Windows-{#AppVersion}.zip"
+#define SafeAssetUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/{#SafeArchiveName}"
+#define SafeChecksumUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/{#SafeArchiveName}.sha256"
 
 [Setup]
 ArchiveExtraction=full
@@ -23,6 +28,9 @@ ArchitecturesAllowed=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
 CloseApplications=yes
 RestartApplications=no
+MinVersion=10.0.17763
+; The online installer unpacks the versioned release ZIP at runtime.
+ArchiveExtraction=full
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -33,7 +41,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 #ifdef OfflineMode
-Source: "..\dist\publish\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\build\windows-publish\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 #endif
 
 [Icons]
@@ -52,6 +60,8 @@ end;
 #else
 const
   SafeAssetUrl = '{#SafeAssetUrl}';
+  ChecksumUrl = '{#SafeChecksumUrl}';
+  ArchiveName = '{#SafeArchiveName}';
 
 var
   DownloadPage: TDownloadWizardPage;
@@ -65,7 +75,7 @@ procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage(
     SetupMessage(msgWizardPreparing),
-    'Die aktuelle sichere Ecosys-Version wird heruntergeladen.',
+    'Die aktuelle Ecosys-Version wird heruntergeladen.',
     @OnDownloadProgress);
 end;
 
@@ -83,15 +93,30 @@ begin
   DownloadPage.Show;
 
   try
-    DownloadPage.Download;
-    ArchivePath := ExpandConstant('{tmp}\Ecosys-windows-safe.zip');
-    ExtractArchive(ArchivePath, ExpandConstant('{app}'), '', True, nil);
-  except
-    MsgBox(
-      'Die sichere Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#10#13#10 +
-      'Bitte prüfe deine Internetverbindung und versuche es erneut.',
-      mbCriticalError, MB_OK);
-    Result := False;
+    try
+      DownloadPage.Download;
+      ChecksumPath := ExpandConstant('{tmp}\' + ArchiveName + '.sha256');
+      if not LoadStringFromFile(ChecksumPath, ChecksumContents) then
+        RaiseException('Die Prüfsumme konnte nicht gelesen werden.');
+      ExpectedHash := Trim(String(ChecksumContents));
+      if not IsSha256Hex(ExpectedHash) then
+        RaiseException('Die Prüfsumme hat ein unerwartetes Format.');
+
+      DownloadPage.Clear;
+      DownloadPage.Add(SafeAssetUrl, ArchiveName, ExpectedHash);
+      DownloadPage.Download;
+
+      ArchivePath := ExpandConstant('{tmp}\' + ArchiveName);
+      ForceDirectories(ExpandConstant('{app}'));
+      ExtractArchive(ArchivePath, ExpandConstant('{app}'), '', True, nil);
+
+      if not FileExists(ExpandConstant('{app}\{#AppExeName}')) then
+        RaiseException('Das Archiv enthielt die Ecosys-Anwendung nicht.');
+    except
+      MsgBox('Die Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#13 +
+             'Bitte prüfe deine Internetverbindung und versuche es erneut.', mbCriticalError, MB_OK);
+      Result := False;
+    end;
   finally
     DownloadPage.Hide;
   end;

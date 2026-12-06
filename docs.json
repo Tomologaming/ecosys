@@ -96,7 +96,6 @@
             "pages": [
               "de/technology/protocol",
               "de/technology/architecture",
-              "de/technology/roadmap",
               "de/technology/build-and-test"
             ]
           },
@@ -145,7 +144,6 @@
             "pages": [
               "en/technology/protocol",
               "en/technology/architecture",
-              "en/technology/roadmap",
               "en/technology/build-and-test"
             ]
           },
