@@ -241,10 +241,28 @@ jobs:
           $roots = @("$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs") | Where-Object { $_ }
           $candidates = Get-ChildItem -Path $roots -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue
 
-          # Prefer the explicit Inno Setup 7 install directory. Older runners may
-          # also have Inno Setup 6 installed, and its ISCC.exe can appear first.
+          # Prefer the explicit Inno Setup 7 directory; runners may also have Inno Setup 6.
           $iscc = $candidates |
-            Where-Object { $_.FullName -match '[\\/]Inno Setup 7[\\/]ISCC\.exe
+            Where-Object { $_.FullName -match '[\\/]Inno Setup 7[\\/]ISCC\.exe$' } |
+            Select-Object -First 1
+
+          if (-not $iscc) {
+            $iscc = $candidates |
+              Where-Object {
+                $_.VersionInfo.ProductVersion -match '^7\.' -or
+                $_.VersionInfo.FileVersion -match '^7\.'
+              } | Select-Object -First 1
+          }
+
+          if (-not $iscc) {
+            $found = ($candidates | ForEach-Object { $_.FullName }) -join '; '
+            throw "Inno Setup 7 ISCC.exe was not found. Discovered compilers: $found"
+          }
+
+          $version = $iscc.VersionInfo.ProductVersion
+          if (-not $version) { $version = $iscc.VersionInfo.FileVersion }
+          Write-Host "Using Inno Setup 7 compiler: $($iscc.FullName) ($version)"
+          "ISCC_PATH=$($iscc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build online installer
         shell: pwsh
