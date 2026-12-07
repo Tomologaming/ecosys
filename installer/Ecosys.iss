@@ -10,10 +10,11 @@
 #define SafeChecksumUrl "https://github.com/Tomologaming/ecosys/releases/latest/download/{#SafeArchiveName}.sha256"
 
 [Setup]
-ArchiveExtraction=full
-AppId={{B7E2D4A8-8C1B-4D0D-9B3C-ECOSYS000001}
+; Same AppId as earlier releases so existing installations upgrade instead of duplicating.
+AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 DefaultDirName={localappdata}\Programs\Ecosys
 DefaultGroupName=Ecosys
@@ -24,7 +25,10 @@ OutputBaseFilename=Ecosys-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\windows\Ecosys.Windows\Assets\ecosys.ico
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
+UninstallDisplayName={#AppName} {#AppVersion}
 UninstallDisplayIcon={app}\{#AppExeName}
 CloseApplications=yes
 RestartApplications=no
@@ -50,6 +54,11 @@ Name: "{autodesktop}\Ecosys"; Filename: "{app}\{#AppExeName}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Ecosys starten"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; The online installer writes the payload with Pascal code, so Inno Setup does not
+; track those files. Remove the whole application directory on uninstall.
+Type: filesandordirs; Name: "{app}"
 
 [Code]
 #ifdef OfflineMode
@@ -79,19 +88,39 @@ begin
     @OnDownloadProgress);
 end;
 
+function IsSha256Hex(const Value: String): Boolean;
+var
+  Index: Integer;
+  Character: Char;
+begin
+  Result := Length(Value) = 64;
+  if not Result then
+    Exit;
+  for Index := 1 to Length(Value) do
+  begin
+    Character := Value[Index];
+    if not (((Character >= '0') and (Character <= '9')) or
+            ((Character >= 'a') and (Character <= 'f')) or
+            ((Character >= 'A') and (Character <= 'F'))) then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  ArchivePath: String;
+  ArchivePath, ChecksumPath, ExpectedHash: String;
+  ChecksumContents: AnsiString;
 begin
   Result := True;
-
   if CurPageID <> wpReady then
     Exit;
 
   DownloadPage.Clear;
-  DownloadPage.Add(SafeAssetUrl, 'Ecosys-windows-safe.zip', '');
+  DownloadPage.Add(ChecksumUrl, ArchiveName + '.sha256', '');
   DownloadPage.Show;
-
   try
     try
       DownloadPage.Download;
