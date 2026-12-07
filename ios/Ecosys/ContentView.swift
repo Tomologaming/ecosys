@@ -251,9 +251,9 @@ struct ContentView: View {
                 } else {
                     ForEach(bluetooth.devices) { device in
                         HStack(spacing: 12) {
-                            Image(systemName: device.icon).foregroundStyle(mint)
+                            Image(systemName: device.icon).foregroundStyle(green)
                                 .frame(width: 42, height: 42)
-                                .background(mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                                .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(device.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
                                 Text(device.detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.5))
@@ -265,7 +265,7 @@ struct ContentView: View {
                             } label: {
                                 Text("Verbinden").font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(ink).padding(.horizontal, 13).padding(.vertical, 9)
-                                    .background(mint, in: Capsule())
+                                    .background(green, in: Capsule())
                             }.buttonStyle(.plain)
                         }
                         .padding(10).background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
@@ -281,7 +281,7 @@ struct ContentView: View {
                     }
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(ink).frame(maxWidth: .infinity).padding(.vertical, 15)
-                    .background(LinearGradient(colors: [mint, Color(red: 0.43, green: 0.77, blue: 0.98)],
+                    .background(LinearGradient(colors: [green, Color(red: 0.43, green: 0.77, blue: 0.98)],
                                                startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 15))
                 }
                 .buttonStyle(.plain)
