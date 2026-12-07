@@ -219,50 +219,51 @@ jobs:
           Copy-Item $zipPath "dist/Ecosys-windows-safe.zip" -Force
           Copy-Item "$zipPath.sha256" "dist/Ecosys-windows-safe.zip.sha256" -Force
 
-      - name: Install Inno Setup 7
+      - name: Install and locate Inno Setup 7
         shell: pwsh
         run: |
-          $installed = $false
-          foreach ($id in @("JRSoftware.InnoSetup.7", "JRSoftware.InnoSetup")) {
-            if ($installed) { break }
-            & winget install --id $id -e --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
-            $match = Get-ChildItem -Path "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
-              Select-Object -First 1
-            if ($match) { $installed = $true }
+          function Find-InnoSetupCompiler {
+            $candidates = @(
+              "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+              "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe"
+            )
+
+            if ($env:ChocolateyInstall) {
+              $candidates += "$env:ChocolateyInstall\lib\innosetup\tools\ISCC.exe"
+              $candidates += "$env:ChocolateyInstall\bin\ISCC.exe"
+            }
+
+            foreach ($candidate in $candidates) {
+              if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                return $candidate
+              }
+            }
+
+            return $null
           }
-          if (-not $installed) {
+
+          $iscc = Find-InnoSetupCompiler
+          if (-not $iscc) {
+            & winget install --id JRSoftware.InnoSetup.7 -e --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "winget could not install Inno Setup 7; trying Chocolatey."
+            }
+            $iscc = Find-InnoSetupCompiler
+          }
+
+          if (-not $iscc) {
             & choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw "Chocolatey could not install Inno Setup." }
-          }
-
-      - name: Locate Inno Setup 7
-        shell: pwsh
-        run: |
-          $roots = @("$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:LOCALAPPDATA\Programs") | Where-Object { $_ }
-          $candidates = Get-ChildItem -Path $roots -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue
-
-          # Prefer the explicit Inno Setup 7 directory; runners may also have Inno Setup 6.
-          $iscc = $candidates |
-            Where-Object { $_.FullName -match '[\\/]Inno Setup 7[\\/]ISCC\.exe$' } |
-            Select-Object -First 1
-
-          if (-not $iscc) {
-            $iscc = $candidates |
-              Where-Object {
-                $_.VersionInfo.ProductVersion -match '^7\.' -or
-                $_.VersionInfo.FileVersion -match '^7\.'
-              } | Select-Object -First 1
+            $iscc = Find-InnoSetupCompiler
           }
 
           if (-not $iscc) {
-            $found = ($candidates | ForEach-Object { $_.FullName }) -join '; '
-            throw "Inno Setup 7 ISCC.exe was not found. Discovered compilers: $found"
+            throw "Inno Setup 7 ISCC.exe was not found in the standard installation paths."
           }
 
-          $version = $iscc.VersionInfo.ProductVersion
-          if (-not $version) { $version = $iscc.VersionInfo.FileVersion }
-          Write-Host "Using Inno Setup 7 compiler: $($iscc.FullName) ($version)"
-          "ISCC_PATH=$($iscc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using Inno Setup 7 compiler: $iscc"
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build online installer
         shell: pwsh
