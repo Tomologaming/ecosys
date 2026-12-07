@@ -21,10 +21,7 @@
  100000000000000000000012 /* IOSNoiseCore.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014 /* IOSNoiseCore.swift */; };
  100000000000000000000013 /* IOSNoiseCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000015 /* IOSNoiseCoreTests.swift */; };
 
- 100000000000000000000004 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006 /* ShareViewController.swift */; };
- 100000000000000000000005 /* EcosysShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* EcosysShare.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
-
 
 /* PBXFileReference section */
  200000000000000000000001 /* EcosysApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EcosysApp.swift; sourceTree = "<group>"; };
@@ -43,11 +40,7 @@
  200000000000000000000014 /* IOSNoiseCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSNoiseCore.swift; sourceTree = "<group>"; };
  200000000000000000000015 /* IOSNoiseCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSNoiseCoreTests.swift; sourceTree = "<group>"; };
 
- 200000000000000000000006 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
- 200000000000000000000007 /* Share Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
- 200000000000000000000008 /* EcosysShare.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = EcosysShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
-
 
 /* PBXFrameworksBuildPhase section */
  300000000000000000000001 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -87,9 +80,7 @@
  200000000000000000000013,
  ); name = Products; sourceTree = "<group>"; };
 
- 400000000000000000000004 /* EcosysShare */ = {isa = PBXGroup; children = (200000000000000000000006, 200000000000000000000007, ); path = EcosysShare; sourceTree = "<group>"; };
 /* End PBXGroup section */
-
 
 /* PBXNativeTarget section */
  500000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = 700000000000000000000002; buildPhases = (
@@ -132,10 +123,7 @@
  100000000000000000000004 /* Assets.xcassets in Resources */
  ); runOnlyForDeploymentPostprocessing = 0; };
 
- 900000000000000000000003 /* Share Debug */ = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = com.tomologaming.ecosys.share; PRODUCT_NAME = EcosysShare; SWIFT_VERSION = 5.0; INFOPLIST_FILE = EcosysShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = "1,2"; SDKROOT = iphoneos; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = ""; DEVELOPMENT_TEAM = ""; }; name = Debug; };
- 900000000000000000000004 /* Share Release */ = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = com.tomologaming.ecosys.share; PRODUCT_NAME = EcosysShare; SWIFT_VERSION = 5.0; INFOPLIST_FILE = EcosysShare/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = "1,2"; SDKROOT = iphoneos; SKIP_INSTALL = YES; APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = ""; DEVELOPMENT_TEAM = ""; }; name = Release; };
 /* XCBuildConfiguration section */
-
  900000000000000000000001 = {isa = XCBuildConfiguration; buildSettings = {
  ALWAYS_SEARCH_USER_PATHS = NO;
  CLANG_ENABLE_MODULES = YES;
