@@ -1,9 +1,6 @@
 name: Safe Release
 
 on:
-  push:
-    branches:
-      - Safe
   workflow_dispatch:
     inputs:
       branch:
