@@ -232,30 +232,59 @@ jobs:
             return $versionInfo.FileVersion
           }
 
+          function Test-InnoSetup7 {
+            param([string]$Path)
+
+            if (-not $Path) { return $false }
+            if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+
+            $version = Get-InnoSetupVersion $Path
+            if ($version -match '^7\.') { return $true }
+
+            Write-Host "Ignoring Inno Setup $version at $Path; version 7 is required."
+            return $false
+          }
+
           function Find-InnoSetup7Compiler {
             $candidates = @(
               "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
               "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
-              "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+              "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+              "$env:RUNNER_TEMP\InnoSetup7\ISCC.exe"
             )
 
             foreach ($candidate in $candidates) {
-              if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-                continue
-              }
-
-              $version = Get-InnoSetupVersion $candidate
-              if ($version -match '^7\.') {
+              if (Test-InnoSetup7 $candidate) {
                 return $candidate
               }
+            }
 
-              Write-Host "Ignoring Inno Setup $version at $candidate; version 7 is required."
+            # The installer may pick another folder, so look for any version 7
+            # compiler in the usual install roots before giving up.
+            $roots = @(
+              $env:ProgramFiles,
+              ${env:ProgramFiles(x86)},
+              (Join-Path $env:LOCALAPPDATA "Programs"),
+              $env:RUNNER_TEMP
+            )
+
+            foreach ($root in $roots) {
+              if (-not (Test-Path -LiteralPath $root)) { continue }
+
+              $found = Get-ChildItem -LiteralPath $root -Filter "ISCC.exe" -Recurse -Depth 3 -File -ErrorAction SilentlyContinue
+              foreach ($file in $found) {
+                if (Test-InnoSetup7 $file.FullName) {
+                  return $file.FullName
+                }
+              }
             }
 
             return $null
           }
 
           $iscc = Find-InnoSetup7Compiler
+          $installDir = Join-Path $env:RUNNER_TEMP "InnoSetup7"
+          $installLog = Join-Path $env:RUNNER_TEMP "innosetup7-install"
 
           if (-not $iscc) {
             # The runner image only ships Inno Setup 6. Version 6 rejects the
@@ -266,15 +295,41 @@ jobs:
             $installer = Join-Path $env:RUNNER_TEMP "innosetup-7.1.1-x64.exe"
 
             try {
-              Invoke-WebRequest -Uri $installerUrl -OutFile $installer -UseBasicParsing
+              try {
+                Invoke-WebRequest -Uri $installerUrl -OutFile $installer -UseBasicParsing
+              } catch {
+                Write-Warning "Invoke-WebRequest failed ($($_.Exception.Message)); retrying with curl.exe."
+                & curl.exe -fL --retry 3 --retry-delay 5 -o $installer $installerUrl
+                if ($LASTEXITCODE -ne 0) { throw "curl.exe could not download Inno Setup 7 (exit code $LASTEXITCODE)." }
+              }
+
               $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($actualHash -ne $expectedHash) {
                 throw "Inno Setup 7 download hash mismatch: $actualHash"
               }
 
-              $setup = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" -Wait -PassThru
-              if ($setup.ExitCode -ne 0) {
-                throw "Inno Setup 7 installer failed with exit code $($setup.ExitCode)."
+              # Install into a fixed folder so the compiler path is known even if
+              # the default install location differs from the guessed ones. Both
+              # install modes are tried because the installer may reject one.
+              $attempts = @(
+                @{ Name = "all users"; Extra = @("/ALLUSERS") },
+                @{ Name = "current user"; Extra = @("/CURRENTUSER") }
+              )
+
+              foreach ($attempt in $attempts) {
+                $log = "$installLog.$($attempt.Name -replace ' ', '-').log"
+                $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$installDir", "/LOG=$log") + $attempt.Extra
+                $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+                Write-Host "Inno Setup 7 installer ($($attempt.Name)) exit code: $($setup.ExitCode)"
+
+                if (Test-Path -LiteralPath $log) {
+                  Write-Host "===== Inno Setup 7 installer log ($($attempt.Name)), last 30 lines ====="
+                  Get-Content -LiteralPath $log -Tail 30
+                  Write-Host "===== End installer log ====="
+                }
+
+                $iscc = Find-InnoSetup7Compiler
+                if ($iscc) { break }
               }
             } catch {
               Write-Warning "Pinned Inno Setup 7 install failed: $($_.Exception.Message)"
@@ -295,6 +350,12 @@ jobs:
           }
 
           if (-not $iscc) {
+            Write-Host "Install folder contents:"
+            if (Test-Path -LiteralPath $installDir) {
+              Get-ChildItem -LiteralPath $installDir | Select-Object -ExpandProperty Name
+            } else {
+              Write-Host "  $installDir was not created."
+            }
             throw "Inno Setup 7 ISCC.exe was not found. The preinstalled Inno Setup 6 cannot compile this installer."
           }
 
