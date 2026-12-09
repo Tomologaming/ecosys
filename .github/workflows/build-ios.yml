@@ -1,4 +1,4 @@
-name: Build iOS for AltStore Classic
+name: Build iOS
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-ios:
@@ -16,8 +16,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          ref: Safe
 
       - name: Set up Rust toolchain for iOS
         uses: dtolnay/rust-toolchain@stable
@@ -96,7 +94,7 @@ jobs:
           # A scheme that silently runs nothing must not look green.
           grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$LOG"
 
-      - name: Build unsigned iOS app
+      - name: Build iOS app for Sideloadly
         run: |
           set -euo pipefail
           xcodebuild \
@@ -110,7 +108,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Package IPA for AltStore Classic
+      - name: Prepare clean unsigned app bundle for Sideloadly
         shell: bash
         run: |
           set -euo pipefail
@@ -130,47 +128,25 @@ jobs:
           test -f "$APP/AppIcon60x60@2x.png" || test -f "$APP/Assets.car"
           /usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' "$APP/Info.plist" >/dev/null
 
-      - name: Update source size
-        if: github.ref == 'refs/heads/Safe'
+      - name: Package IPA for Sideloadly
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json, os
-          path = "altstore/source.json"
-          with open(path, encoding="utf-8") as f:
-              source = json.load(f)
-          source["apps"][0]["versions"][0]["size"] = int(os.environ["IPA_SIZE"])
-          with open(path, "w", encoding="utf-8") as f:
-              json.dump(source, f, ensure_ascii=False, indent=2)
-              f.write("\n")
-          PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add altstore/source.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Update AltStore IPA size"
-            git push origin HEAD:Safe
-          fi
-
-      - name: Publish IPA to stable GitHub release
-        if: github.ref == 'refs/heads/Safe'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! gh release view ios-altstore >/dev/null 2>&1; then
-            gh release create ios-altstore \
-              --title "Ecosys iOS for AltStore Classic" \
-              --notes "Automated unsigned iOS IPA for installation through AltStore Classic. This release is updated by the Safe-branch iOS workflow." \
-              --prerelease
-          fi
-          gh release upload ios-altstore build/Ecosys.ipa --clobber
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Ecosys.app build/Payload/Ecosys.app
+          cd build
+          zip -qry Ecosys-sideloadly.ipa Payload
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Ecosys-iOS-AltStore-IPA
-          path: build/Ecosys.ipa
+          name: Ecosys-iOS-sideloadly-ipa
+          path: build/Ecosys-sideloadly.ipa
+          retention-days: 30
+
+      - name: Upload app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ecosys-iOS-app-bundle
+          path: build/Payload/Ecosys.app
           retention-days: 30
