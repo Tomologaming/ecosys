@@ -224,8 +224,27 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
+          $diagnostics = [System.Collections.Generic.List[string]]::new()
+          function Add-Diagnostic {
+            param([string]$Text)
+            Write-Host $Text
+            $diagnostics.Add($Text)
+          }
+
           function Get-InnoSetupVersion {
             param([string]$Path)
+
+            # Inno Setup 7 answers --version with the bare version number, for
+            # example 7.1.1. Version 6 rejects the parameter, so fall back to the
+            # version resource.
+            try {
+              $output = & $Path --version 2>$null
+              if ($LASTEXITCODE -eq 0 -and $output) {
+                $text = ($output | Select-Object -First 1).ToString().Trim()
+                if ($text -match '^\d+\.\d+') { return $text }
+              }
+            } catch {
+            }
 
             $versionInfo = (Get-Item -LiteralPath $Path).VersionInfo
             if ($versionInfo.ProductVersion) { return $versionInfo.ProductVersion }
@@ -243,6 +262,37 @@ jobs:
 
             Write-Host "Ignoring Inno Setup $version at $Path; version 7 is required."
             return $false
+          }
+
+          function Wait-InnoSetup7Compiler {
+            param([int]$TimeoutSeconds = 120)
+
+            # The installer can exit before the compiler is on disk, so poll
+            # instead of checking only once.
+            $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+            do {
+              $compiler = Find-InnoSetup7Compiler
+              if ($compiler) { return $compiler }
+              Start-Sleep -Seconds 3
+            } while ((Get-Date) -lt $deadline)
+
+            return $null
+          }
+
+          function Publish-Diagnostics {
+            param([System.Collections.Generic.List[string]]$Lines)
+
+            # Annotations can be read without administrator rights, so the
+            # failure report goes there as well as to the job summary.
+            $count = 0
+            foreach ($line in $Lines) {
+              if ($count -ge 10) { break }
+              $count++
+              $flat = ($line -replace "\r?\n", " | ")
+              if ($flat.Length -gt 900) { $flat = $flat.Substring(0, 900) }
+              $flat = $flat.Replace("%", "%25")
+              Write-Host "::error::$flat"
+            }
           }
 
           function Find-InnoSetup7Compiler {
@@ -269,6 +319,7 @@ jobs:
             )
 
             foreach ($root in $roots) {
+              if (-not $root) { continue }
               if (-not (Test-Path -LiteralPath $root)) { continue }
 
               $found = Get-ChildItem -LiteralPath $root -Filter "ISCC.exe" -Recurse -Depth 3 -File -ErrorAction SilentlyContinue
@@ -283,80 +334,119 @@ jobs:
           }
 
           $iscc = Find-InnoSetup7Compiler
-          $installDir = Join-Path $env:RUNNER_TEMP "InnoSetup7"
           $installLog = Join-Path $env:RUNNER_TEMP "innosetup7-install"
 
           if (-not $iscc) {
             # The runner image only ships Inno Setup 6. Version 6 rejects the
-            # SetupArchitecture and ArchiveExtraction directives, so install the
-            # pinned official version 7 build instead of trusting a package manager.
+            # SetupArchitecture directive, so install the pinned official version
+            # 7 build instead of trusting a package manager.
             $installerUrl = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
             $expectedHash = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
             $installer = Join-Path $env:RUNNER_TEMP "innosetup-7.1.1-x64.exe"
 
             try {
+              $previousProgress = $ProgressPreference
+              $ProgressPreference = "SilentlyContinue"
               try {
-                Invoke-WebRequest -Uri $installerUrl -OutFile $installer -UseBasicParsing
-              } catch {
-                Write-Warning "Invoke-WebRequest failed ($($_.Exception.Message)); retrying with curl.exe."
-                & curl.exe -fL --retry 3 --retry-delay 5 -o $installer $installerUrl
-                if ($LASTEXITCODE -ne 0) { throw "curl.exe could not download Inno Setup 7 (exit code $LASTEXITCODE)." }
-              }
-
-              $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($actualHash -ne $expectedHash) {
-                throw "Inno Setup 7 download hash mismatch: $actualHash"
-              }
-
-              # Install into a fixed folder so the compiler path is known even if
-              # the default install location differs from the guessed ones. Both
-              # install modes are tried because the installer may reject one.
-              $attempts = @(
-                @{ Name = "all users"; Extra = @("/ALLUSERS") },
-                @{ Name = "current user"; Extra = @("/CURRENTUSER") }
-              )
-
-              foreach ($attempt in $attempts) {
-                $log = "$installLog.$($attempt.Name -replace ' ', '-').log"
-                $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$installDir", "/LOG=$log") + $attempt.Extra
-                $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
-                Write-Host "Inno Setup 7 installer ($($attempt.Name)) exit code: $($setup.ExitCode)"
-
-                if (Test-Path -LiteralPath $log) {
-                  Write-Host "===== Inno Setup 7 installer log ($($attempt.Name)), last 30 lines ====="
-                  Get-Content -LiteralPath $log -Tail 30
-                  Write-Host "===== End installer log ====="
+                try {
+                  Invoke-WebRequest -Uri $installerUrl -OutFile $installer -UseBasicParsing
+                } catch {
+                  Add-Diagnostic "Invoke-WebRequest failed: $($_.Exception.Message); retrying with curl.exe."
+                  & curl.exe -fL --retry 3 --retry-delay 5 -o $installer $installerUrl
+                  if ($LASTEXITCODE -ne 0) {
+                    Add-Diagnostic "curl.exe could not download Inno Setup 7 (exit code $LASTEXITCODE)."
+                  }
                 }
+              } finally {
+                $ProgressPreference = $previousProgress
+              }
 
-                $iscc = Find-InnoSetup7Compiler
-                if ($iscc) { break }
+              if (-not (Test-Path -LiteralPath $installer)) {
+                Add-Diagnostic "The Inno Setup 7 installer file was not downloaded."
+              } else {
+                $size = (Get-Item -LiteralPath $installer).Length
+                $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+                Add-Diagnostic "Installer download: $size bytes, SHA-256 $actualHash."
+
+                if ($actualHash -ne $expectedHash) {
+                  Add-Diagnostic "Installer SHA-256 mismatch, expected $expectedHash."
+                } else {
+                  Unblock-File -LiteralPath $installer -ErrorAction SilentlyContinue
+
+                  # Use the documented default location first, then the explicit
+                  # scopes. Each attempt gets its own log and a bounded wait.
+                  $attempts = @(
+                    @{ Name = "default"; Extra = @() },
+                    @{ Name = "current-user"; Extra = @("/CURRENTUSER") },
+                    @{ Name = "all-users"; Extra = @("/ALLUSERS") }
+                  )
+
+                  foreach ($attempt in $attempts) {
+                    $log = "$installLog.$($attempt.Name).log"
+                    $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=$log") + $attempt.Extra
+                    $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+                    Add-Diagnostic "Installer attempt '$($attempt.Name)' exit code $($setup.ExitCode)."
+
+                    if (Test-Path -LiteralPath $log) {
+                      $logTail = ((Get-Content -LiteralPath $log -Tail 4) -join " / ")
+                      Add-Diagnostic "Installer log '$($attempt.Name)', last lines: $logTail"
+                    } else {
+                      Add-Diagnostic "Installer log '$($attempt.Name)' was not written."
+                    }
+
+                    $iscc = Wait-InnoSetup7Compiler -TimeoutSeconds 120
+                    if ($iscc) { break }
+                  }
+                }
               }
             } catch {
-              Write-Warning "Pinned Inno Setup 7 install failed: $($_.Exception.Message)"
+              Add-Diagnostic "Pinned Inno Setup 7 install failed: $($_.Exception.Message)"
             }
 
-            $iscc = Find-InnoSetup7Compiler
+            if (-not $iscc) { $iscc = Find-InnoSetup7Compiler }
           }
 
           if (-not $iscc) {
             # winget publishes Inno Setup 7 as JRSoftware.InnoSetup.
-            Write-Warning "Pinned install did not provide Inno Setup 7; trying winget."
+            Add-Diagnostic "Pinned install did not provide Inno Setup 7; trying winget."
             try {
-              & winget install --id JRSoftware.InnoSetup -e --accept-package-agreements --accept-source-agreements --silent --disable-interactivity
+              $wingetOutput = & winget install --id JRSoftware.InnoSetup -e --accept-package-agreements --accept-source-agreements --silent --disable-interactivity 2>&1
+              $wingetExit = $LASTEXITCODE
+              $wingetTail = (@($wingetOutput) | Select-Object -Last 4) -join " / "
+              Add-Diagnostic "winget exit code $wingetExit : $wingetTail"
             } catch {
-              Write-Warning "winget could not install Inno Setup 7: $($_.Exception.Message)"
+              Add-Diagnostic "winget could not install Inno Setup 7: $($_.Exception.Message)"
             }
-            $iscc = Find-InnoSetup7Compiler
+            $iscc = Wait-InnoSetup7Compiler -TimeoutSeconds 120
           }
 
           if (-not $iscc) {
-            Write-Host "Install folder contents:"
-            if (Test-Path -LiteralPath $installDir) {
-              Get-ChildItem -LiteralPath $installDir | Select-Object -ExpandProperty Name
-            } else {
-              Write-Host "  $installDir was not created."
+            $found = @()
+            $roots = @(
+              $env:ProgramFiles,
+              ${env:ProgramFiles(x86)},
+              (Join-Path $env:LOCALAPPDATA "Programs"),
+              $env:RUNNER_TEMP
+            )
+            foreach ($root in $roots) {
+              if (-not $root) { continue }
+              if (-not (Test-Path -LiteralPath $root)) { continue }
+              $candidates = Get-ChildItem -LiteralPath $root -Filter "ISCC.exe" -Recurse -Depth 2 -File -ErrorAction SilentlyContinue
+              foreach ($file in $candidates) {
+                $fileVersion = (Get-Item -LiteralPath $file.FullName).VersionInfo.ProductVersion
+                $found += "$($file.FullName) ($fileVersion)"
+              }
             }
-            throw "Inno Setup 7 ISCC.exe was not found. The preinstalled Inno Setup 6 cannot compile this installer."
+            if ($found.Count -eq 0) { $found = @("no ISCC.exe found under the usual install roots") }
+            Add-Diagnostic "Compilers found: $($found -join ' / ')"
+
+            $report = $diagnostics -join [Environment]::NewLine
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Inno Setup 7 install diagnostics"
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $report
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+            Publish-Diagnostics -Lines $diagnostics
+            throw "Inno Setup 7 ISCC.exe was not found. See the diagnostics annotation and the job summary."
           }
 
           Write-Host "Using Inno Setup 7 compiler: $iscc (version $(Get-InnoSetupVersion $iscc))"
