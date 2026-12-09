@@ -31,8 +31,12 @@ The online installer downloads the checksum first, validates its format and veri
 before extraction. The offline installer contains the exact payload from that release.
 
 Both installers are built with Inno Setup 7. The release workflow locates `ISCC.exe` and refuses
-to continue unless it reports version 7. Inno Setup installs per user by default; the compiler is
-usually under `%LOCALAPPDATA%\\Programs\\Inno Setup 7\\` or `Program Files`.
+to continue unless it reports version 7. The Windows runner image only ships Inno Setup 6, which
+rejects `SetupArchitecture`, so the workflow installs the pinned official 7.1.1 build (checked
+against its SHA-256) when no version 7 compiler is present. If that download fails, it falls back
+to `winget install JRSoftware.InnoSetup` and still refuses any compiler that is not version 7. Inno Setup installs per user by
+default; the compiler is usually under `%LOCALAPPDATA%\\Programs\\Inno Setup 7\\` or
+`Program Files`.
 
 The online installer extracts the ZIP with `ExtractArchive` at runtime, which needs
 `ArchiveExtraction=full` in `[Setup]`. Because Inno Setup cannot track files written by Pascal code,
