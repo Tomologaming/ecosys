@@ -195,6 +195,17 @@ mod tests {
     }
 
     #[test]
+    fn verifies_a_multi_chunk_file_in_order() {
+        let data = vec![3; MAX_FILE_CHUNK_BYTES * 2 + 17];
+        let mut receiver = FileTransferReceiver::new(offer(&data)).unwrap();
+        receiver.accept().unwrap();
+        receiver.accept_chunk(0, &data[..MAX_FILE_CHUNK_BYTES]).unwrap();
+        receiver.accept_chunk(1, &data[MAX_FILE_CHUNK_BYTES..MAX_FILE_CHUNK_BYTES * 2]).unwrap();
+        receiver.accept_chunk(2, &data[MAX_FILE_CHUNK_BYTES * 2..]).unwrap();
+        receiver.finish().unwrap();
+    }
+
+    #[test]
     fn rejects_tampered_content_and_unsafe_names() {
         let mut receiver = FileTransferReceiver::new(offer(b"original")).unwrap();
         receiver.accept().unwrap();
