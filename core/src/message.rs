@@ -200,7 +200,7 @@ fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
 fn valid_file_name(value: &str) -> bool {
     !value.is_empty() && value.len() <= 255 && value != "." && value != ".."
         && !value.starts_with('.')
-        && !value.chars().any(|c| c.is_control() || matches!(c, '/' | '\\\\' | ':'))
+        && !value.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
         && !value.trim().is_empty()
 }
 
