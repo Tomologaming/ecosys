@@ -66,10 +66,6 @@ en.DownloadFailed=Ecosys could not be downloaded or installed.
 de.DownloadFailed=Ecosys konnte nicht heruntergeladen oder installiert werden.
 en.DownloadRetry=Check your internet connection and try again.
 de.DownloadRetry=Bitte prüfe deine Internetverbindung und versuche es erneut.
-en.WelcomeLine1=Welcome to [name] Setup
-de.WelcomeLine1=Willkommen beim [name]-Setup
-en.WelcomeLine2=Install Ecosys to connect your devices directly and securely.
-de.WelcomeLine2=Installiere Ecosys, um deine Geräte direkt und sicher zu verbinden.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -92,10 +88,10 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchEcosys}"; Flags: nowait
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
-en.WelcomeLabel1={cm:WelcomeLine1}
-en.WelcomeLabel2={cm:WelcomeLine2}
-de.WelcomeLabel1={cm:WelcomeLine1}
-de.WelcomeLabel2={cm:WelcomeLine2}
+en.WelcomeLabel1=Welcome to [name] Setup
+en.WelcomeLabel2=Install Ecosys to connect your devices directly and securely.
+de.WelcomeLabel1=Willkommen beim [name]-Setup
+de.WelcomeLabel2=Installiere Ecosys, um deine Geräte direkt und sicher zu verbinden.
 
 [Code]
 #ifdef OfflineMode
