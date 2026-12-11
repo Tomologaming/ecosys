@@ -127,7 +127,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             core/target
-          key: windows-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.lock') }}
+          key: windows-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.toml') }}
           restore-keys: |
             windows-rust-${{ runner.os }}-
 
