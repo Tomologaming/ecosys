@@ -5,6 +5,7 @@
 //! Application data must only be sent through an authorized SecureSession.
 
 pub mod frame;
+pub mod file_transfer;
 pub mod hello;
 pub mod message;
 pub mod noise;

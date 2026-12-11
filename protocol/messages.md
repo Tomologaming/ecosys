@@ -112,31 +112,38 @@ Rules:
 
 ## File transfer
 
-File transfer schemas remain a future application-layer feature. Local file selection/staging on
-iOS and Web does not imply secure transfer capability.
+File transfer uses the existing authenticated Noise session only. The receiver MUST show the
+offer and obtain explicit user approval before creating/writing its quarantine file. The Rust
+core provides a transport-independent receiver state machine; platform adapters remain
+responsible for private quarantine storage, cleanup on failure, and publishing a verified file
+only after successful completion.
 
 ### file.start
 
 ```json
-{ "transferId": "8f6c...", "fileName": "foto.jpg", "size": 184320, "chunks": 180 }
+{ "transferId": "8f6c...", "fileName": "foto.jpg", "size": 184320, "chunks": 6, "sha256": "<64 lowercase hex characters>" }
 ```
 
-- `transferId`: opaque identifier for this transfer
-- `fileName`: display name; receivers MUST sanitise it before using it as a path
-- `size`: exact byte length of the file
-- `chunks`: number of `file.chunk` messages that follow
+- `transferId`: unique ASCII transfer identifier (maximum 128 bytes)
+- `fileName`: display name only; reject path separators, control characters, colon, dot names,
+  hidden names and names longer than 255 UTF-8 bytes. Never use a peer-supplied name as a path.
+- `size`: exact byte length; maximum 100 MiB
+- `chunks`: exact number of chunks, calculated using 32 KiB chunks (zero for an empty file)
+- `sha256`: lowercase hexadecimal SHA-256 digest of the complete original file
 
 ### file.chunk
 
 ```json
-{ "transferId": "8f6c...", "index": 0, "data": "iVBORw0KGgo=" }
+{ "transferId": "8f6c...", "index": 0, "data": "<binary chunk>" }
 ```
 
-- `index`: zero-based, strictly sequential
-- `data`: base64 of the chunk bytes
+- `index`: zero-based and strictly sequential
+- `data`: one chunk, at most 32 KiB; every non-final chunk MUST be exactly 32 KiB and
+  the final chunk MUST have the exact remaining length
 
-Receivers MUST reject a chunk whose `transferId` or `index` does not match the expected next
-chunk, and MUST abort the transfer on a gap rather than buffering ambiguous data.
+Receivers MUST reject a chunk whose `transferId` or `index` does not match the active transfer.
+They MUST reject gaps, duplicates, empty chunks (except that empty files have no chunks), excess
+bytes and chunks with an incorrect length. Do not buffer out-of-order chunks.
 
 ### file.complete
 
@@ -144,12 +151,18 @@ chunk, and MUST abort the transfer on a gap rather than buffering ambiguous data
 { "transferId": "8f6c..." }
 ```
 
-A receiver MUST verify that all announced chunks arrived and that the reassembled length equals
-`size` before accepting the file.
+The receiver MUST verify the exact announced byte count and SHA-256 digest before marking the
+transfer verified. On cancellation, disconnect, write error, malformed chunk or digest mismatch,
+the platform MUST delete the quarantine file and MUST NOT expose or open the partial file.
+Resume is not part of this initial protocol slice.
 
-These are message schemas only; the live authenticated file-transfer path, receiver-side quarantine,
-resume, and integrity-verification lifecycle are not implemented. Never send file chunks over the
-legacy plaintext transport.
+The Rust `FileTransferReceiver` validates the offer, requires an explicit `accept()` call,
+validates sequential chunk sizes and incrementally hashes accepted chunk bytes without buffering
+the file in memory. The platform MUST call `accept_chunk` before writing each chunk to quarantine
+and call `finish` before publishing it. A failed `finish` is terminal. This core state machine
+does not yet provide the JSON envelope dispatcher, sender implementation, platform quarantine
+storage, or iOS UI; those are separate integration steps. File data and control messages MUST
+remain inside authenticated encrypted Noise frames. Never use a plaintext or ECS1 fallback.
 
 ## BLE transport framing (ECS1)
 
