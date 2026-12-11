@@ -43,6 +43,11 @@ pub enum MessageKind {
     Pong,
     Text,
     Receipt,
+    FileOffer,
+    FileAccept,
+    FileReject,
+    FileChunk,
+    FileComplete,
 }
 
 impl MessageKind {
@@ -54,6 +59,11 @@ impl MessageKind {
             "pong" => Ok(Self::Pong),
             "text" => Ok(Self::Text),
             "receipt" => Ok(Self::Receipt),
+            "file.start" => Ok(Self::FileOffer),
+            "file.accept" => Ok(Self::FileAccept),
+            "file.reject" => Ok(Self::FileReject),
+            "file.chunk" => Ok(Self::FileChunk),
+            "file.complete" => Ok(Self::FileComplete),
             _ => Err(CoreError::InvalidMessage),
         }
     }
@@ -187,6 +197,13 @@ fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn valid_file_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 255 && value != "." && value != ".."
+        && !value.starts_with('.')
+        && !value.chars().any(|c| c.is_control() || matches!(c, '/' | '\\\\' | ':'))
+        && !value.trim().is_empty()
+}
+
 fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError> {
     match kind {
         MessageKind::Hello => {
@@ -205,6 +222,40 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
             let id = payload.get("receivedMessageId").and_then(Value::as_str)
                 .ok_or(CoreError::InvalidMessage)?;
             if !valid_identifier(id) || payload.get("status").and_then(Value::as_str) != Some("delivered") {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::FileOffer => {
+            required_string(payload, "transferId", 128)?;
+            let name = required_string(payload, "fileName", 255)?;
+            if !valid_file_name(name) { return Err(CoreError::InvalidMessage); }
+            let size = payload.get("size").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let chunks = payload.get("chunks").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let digest = required_string(payload, "sha256", 64)?;
+            if size > 100 * 1024 * 1024 || digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || chunks != size.saturating_add(32 * 1024 - 1) / (32 * 1024) {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::FileAccept | MessageKind::FileReject => {
+            required_string(payload, "transferId", 128)?;
+        }
+        MessageKind::FileChunk => {
+            required_string(payload, "transferId", 128)?;
+            let index = payload.get("index").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let data = required_string(payload, "data", 44 * 1024)?;
+            if index > 4096 || data.is_empty() || data.len() > 44 * 1024
+                || data.len() % 4 != 0
+                || !data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::FileComplete => {
+            required_string(payload, "transferId", 128)?;
+            let digest = required_string(payload, "sha256", 64)?;
+            if digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
                 return Err(CoreError::InvalidMessage);
             }
         }
