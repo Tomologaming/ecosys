@@ -51,6 +51,26 @@ ArchiveExtraction=full
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
+[CustomMessages]
+en.LaunchEcosys=Launch Ecosys
+de.LaunchEcosys=Ecosys starten
+en.DownloadDescription=The latest Ecosys version will be downloaded securely.
+de.DownloadDescription=Die aktuelle Ecosys-Version wird sicher heruntergeladen.
+en.ChecksumReadError=The download checksum could not be read.
+de.ChecksumReadError=Die Prüfsumme konnte nicht gelesen werden.
+en.ChecksumFormatError=The checksum has an invalid format.
+de.ChecksumFormatError=Die Prüfsumme hat ein ungültiges Format.
+en.ArchiveMissingApp=The archive does not contain the Ecosys application.
+de.ArchiveMissingApp=Das Archiv enthält die Ecosys-Anwendung nicht.
+en.DownloadFailed=Ecosys could not be downloaded or installed.
+de.DownloadFailed=Ecosys konnte nicht heruntergeladen oder installiert werden.
+en.DownloadRetry=Check your internet connection and try again.
+de.DownloadRetry=Bitte prüfe deine Internetverbindung und versuche es erneut.
+en.WelcomeLine1=Welcome to [name] Setup
+de.WelcomeLine1=Willkommen beim [name]-Setup
+en.WelcomeLine2=Install Ecosys to connect your devices directly and securely.
+de.WelcomeLine2=Installiere Ecosys, um deine Geräte direkt und sicher zu verbinden.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
@@ -64,7 +84,7 @@ Name: "{group}\Ecosys"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\Ecosys"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Ecosys starten"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchEcosys}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The online installer writes the payload with Pascal code, so Inno Setup does not
