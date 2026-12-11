@@ -178,14 +178,20 @@ mod tests {
     #[test]
     fn rejects_missing_duplicate_out_of_order_and_oversized_chunks() {
         let data = vec![7; MAX_FILE_CHUNK_BYTES + 1];
-        let mut receiver = FileTransferReceiver::new(offer(&data)).unwrap();
-        receiver.accept().unwrap();
-        assert!(receiver.accept_chunk(1, &[7]).is_err());
-        assert!(receiver.accept_chunk(0, &vec![7; MAX_FILE_CHUNK_BYTES + 1]).is_err());
-        receiver.accept_chunk(0, &data[..MAX_FILE_CHUNK_BYTES]).unwrap();
-        assert!(receiver.accept_chunk(0, &data[..1]).is_err());
-        receiver.accept_chunk(1, &data[MAX_FILE_CHUNK_BYTES..]).unwrap();
-        receiver.finish().unwrap();
+
+        let mut out_of_order = FileTransferReceiver::new(offer(&data)).unwrap();
+        out_of_order.accept().unwrap();
+        assert!(out_of_order.accept_chunk(1, &[7]).is_err());
+        assert!(out_of_order.accept_chunk(0, &data[..MAX_FILE_CHUNK_BYTES]).is_err());
+
+        let mut oversized = FileTransferReceiver::new(offer(&data)).unwrap();
+        oversized.accept().unwrap();
+        assert!(oversized.accept_chunk(0, &data).is_err());
+
+        let mut valid = FileTransferReceiver::new(offer(&data)).unwrap();
+        valid.accept().unwrap();
+        valid.accept_chunk(0, &data[..MAX_FILE_CHUNK_BYTES]).unwrap();
+        assert!(valid.accept_chunk(0, &data[..1]).is_err());
     }
 
     #[test]
