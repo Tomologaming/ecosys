@@ -226,7 +226,8 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
             }
         }
         MessageKind::FileOffer => {
-            required_string(payload, "transferId", 128)?;
+            let transfer_id = required_string(payload, "transferId", 128)?;
+            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
             let name = required_string(payload, "fileName", 255)?;
             if !valid_file_name(name) { return Err(CoreError::InvalidMessage); }
             let size = payload.get("size").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
@@ -239,10 +240,12 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
             }
         }
         MessageKind::FileAccept | MessageKind::FileReject => {
-            required_string(payload, "transferId", 128)?;
+            let transfer_id = required_string(payload, "transferId", 128)?;
+            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
         }
         MessageKind::FileChunk => {
-            required_string(payload, "transferId", 128)?;
+            let transfer_id = required_string(payload, "transferId", 128)?;
+            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
             let index = payload.get("index").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
             let data = required_string(payload, "data", 44 * 1024)?;
             if index > 4096 || data.is_empty() || data.len() > 44 * 1024
@@ -252,7 +255,8 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
             }
         }
         MessageKind::FileComplete => {
-            required_string(payload, "transferId", 128)?;
+            let transfer_id = required_string(payload, "transferId", 128)?;
+            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
             let digest = required_string(payload, "sha256", 64)?;
             if digest.len() != 64
                 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -367,6 +371,24 @@ mod tests {
         assert!(ValidatedMessage::parse(huge.as_bytes()).is_err());
         let many = format!(r#"{{"protocol":"ecosys/1","type":"hello","messageId":"m","sender":"d","timestamp":1,"payload":{{"deviceName":"Phone","platform":"ios","capabilities":[{}]}}}}"#, (0..=MAX_CAPABILITIES).map(|_| r#""text""#).collect::<Vec<_>>().join(","));
         assert!(ValidatedMessage::parse(many.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn validates_bounded_file_transfer_envelopes() {
+        let start = br#"{"protocol":"ecosys/1","type":"file.start","messageId":"m","sender":"d","timestamp":1,"payload":{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
+        assert_eq!(ValidatedMessage::parse(start).unwrap().kind, MessageKind::FileOffer);
+
+        let chunk = br#"{"protocol":"ecosys/1","type":"file.chunk","messageId":"m2","sender":"d","timestamp":2,"payload":{"transferId":"transfer-1","index":0,"data":"AQID"}}"#;
+        assert_eq!(ValidatedMessage::parse(chunk).unwrap().kind, MessageKind::FileChunk);
+
+        let unsafe_name = br#"{"protocol":"ecosys/1","type":"file.start","messageId":"m","sender":"d","timestamp":1,"payload":{"transferId":"transfer-1","fileName":"../photo.jpg","size":0,"chunks":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}"#;
+        assert!(ValidatedMessage::parse(unsafe_name).is_err());
+
+        let wrong_count = br#"{"protocol":"ecosys/1","type":"file.start","messageId":"m","sender":"d","timestamp":1,"payload":{"transferId":"transfer-1","fileName":"photo.jpg","size":32769,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
+        assert!(ValidatedMessage::parse(wrong_count).is_err());
+
+        let malformed_chunk = br#"{"protocol":"ecosys/1","type":"file.chunk","messageId":"m2","sender":"d","timestamp":2,"payload":{"transferId":"transfer-1","index":0,"data":"not base64!"}}"#;
+        assert!(ValidatedMessage::parse(malformed_chunk).is_err());
     }
 
     #[test]
