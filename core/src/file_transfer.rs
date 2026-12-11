@@ -84,16 +84,25 @@ impl FileTransferReceiver {
     /// Validate exactly the next chunk before the platform writes it to its
     /// private quarantine file. Chunks are never buffered in this core.
     pub fn accept_chunk(&mut self, index: u32, data: &[u8]) -> Result<(), CoreError> {
-        if !self.accepted || self.finished || index != self.next_chunk {
+        if !self.accepted || self.finished {
             return Err(CoreError::InvalidState);
         }
-        if index >= self.offer.chunks || data.is_empty() || data.len() > MAX_FILE_CHUNK_BYTES {
+        if index != self.next_chunk || index >= self.offer.chunks
+            || data.is_empty() || data.len() > MAX_FILE_CHUNK_BYTES
+        {
+            self.finished = true;
             return Err(CoreError::InvalidMessage);
         }
-        let remaining = self.offer.size.checked_sub(self.received_bytes)
-            .ok_or(CoreError::InvalidMessage)?;
+        let remaining = match self.offer.size.checked_sub(self.received_bytes) {
+            Some(value) => value,
+            None => {
+                self.finished = true;
+                return Err(CoreError::InvalidMessage);
+            }
+        };
         let expected_len = remaining.min(MAX_FILE_CHUNK_BYTES as u64) as usize;
         if data.len() != expected_len {
+            self.finished = true;
             return Err(CoreError::InvalidMessage);
         }
         self.hasher.update(data);
@@ -106,10 +115,11 @@ impl FileTransferReceiver {
     /// Verify completion after all accepted chunks have been written to
     /// quarantine. A failed digest is terminal and the caller must delete it.
     pub fn finish(&mut self) -> Result<(), CoreError> {
-        if !self.accepted || self.finished
-            || self.next_chunk != self.offer.chunks
-            || self.received_bytes != self.offer.size
-        {
+        if !self.accepted || self.finished {
+            return Err(CoreError::InvalidState);
+        }
+        if self.next_chunk != self.offer.chunks || self.received_bytes != self.offer.size {
+            self.finished = true;
             return Err(CoreError::InvalidState);
         }
         let digest = self.hasher.clone().finalize();
