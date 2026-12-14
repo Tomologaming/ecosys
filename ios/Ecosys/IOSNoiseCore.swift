@@ -47,7 +47,7 @@ final class IOSPairingAttemptLimiter {
     private let maximumAttempts = 5
     private let window: TimeInterval = 10 * 60
 
-    func tryAcquire(peerID: String, now: TimeInterval = Date.timeIntervalSinceReferenceDate) -> Bool {
+    func tryAcquire(peerID: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         let key = peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return false }
 
