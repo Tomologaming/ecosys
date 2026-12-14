@@ -585,7 +585,7 @@ final class IOSNoiseCoreStatus: ObservableObject {
     }
 }
 
-private func checkCore(_ result: Int32) throws {
+func checkCore(_ result: Int32) throws {
     guard result == 0 else {
         throw IOSNoiseError.coreFailure(result)
     }

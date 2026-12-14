@@ -11,6 +11,7 @@ extern "C" {
 typedef struct EcosysIOSHandshake EcosysIOSHandshake;
 typedef struct EcosysIOSPending EcosysIOSPending;
 typedef struct EcosysIOSSession EcosysIOSSession;
+typedef struct EcosysIOSFileReceiver EcosysIOSFileReceiver;
 
 typedef struct EcosysIOSBuffer {
     uint8_t *data;
@@ -93,6 +94,21 @@ int32_t ecosys_ios_session_validate_message(
 );
 void ecosys_ios_session_close(EcosysIOSSession *handle);
 void ecosys_ios_session_free(EcosysIOSSession *handle);
+
+/* Consent-gated, bounded file receiver state. The caller owns quarantine I/O. */
+EcosysIOSFileReceiver *ecosys_ios_file_receiver_new(
+    const uint8_t *transfer_id, size_t transfer_id_len,
+    const uint8_t *file_name, size_t file_name_len,
+    uint64_t size, uint32_t chunks,
+    const uint8_t *sha256, size_t sha256_len
+);
+int32_t ecosys_ios_file_receiver_accept(EcosysIOSFileReceiver *handle);
+int32_t ecosys_ios_file_receiver_accept_chunk(
+    EcosysIOSFileReceiver *handle, uint32_t index,
+    const uint8_t *data, size_t data_len
+);
+int32_t ecosys_ios_file_receiver_finish(EcosysIOSFileReceiver *handle);
+void ecosys_ios_file_receiver_free(EcosysIOSFileReceiver *handle);
 
 /* Zeroizes and releases every buffer returned by this ABI. */
 void ecosys_ios_buffer_free(EcosysIOSBuffer buffer);
