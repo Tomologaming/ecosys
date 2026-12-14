@@ -21,7 +21,7 @@ final class IOSNoiseCoreTests: XCTestCase {
 
         XCTAssertThrowsError(try store.loadOrCreateIdentity()) { error in
             guard case IOSNoiseError.invalidIdentity = error else {
-                return XCTFail("Expected missing identity to fail closed, got: \\(error)")
+                return XCTFail("Expected missing identity to fail closed, got: \(error)")
             }
         }
     }
