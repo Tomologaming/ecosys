@@ -12,6 +12,17 @@ using Ecosys.Windows.Transport;
 
 var failures = 0;
 
+// ------------------------------------------------------- pairing rate limit
+var rateLimitPeer = "selftest-" + Guid.NewGuid().ToString("N");
+for (var attempt = 0; attempt < 5; attempt++)
+    Check($"pairing attempt {attempt + 1} is allowed", PairingAttemptLimiter.TryAcquire(rateLimitPeer, 1_000 + attempt));
+Check("sixth pairing attempt for the same peer is throttled",
+    !PairingAttemptLimiter.TryAcquire(rateLimitPeer, 1_005));
+Check("a different peer has an independent pairing budget",
+    PairingAttemptLimiter.TryAcquire(rateLimitPeer + "-other", 1_005));
+Check("pairing attempt is allowed again after the ten-minute window",
+    PairingAttemptLimiter.TryAcquire(rateLimitPeer, 601_001));
+
 // ------------------------------------------------------ secure session gate
 var secureGate = new SecureSessionGate();
 Check("application-data gate starts closed", !secureGate.CanExchangeApplicationData);
