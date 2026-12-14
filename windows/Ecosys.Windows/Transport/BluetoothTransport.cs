@@ -436,10 +436,10 @@ public sealed class BluetoothTransport : ITransport
 
     public async Task ConnectAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken = default)
     {
+        await DisconnectAsync();
         if (!PairingAttemptLimiter.TryAcquire(deviceInfo.Id))
             throw new InvalidOperationException("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
 
-        await DisconnectAsync();
         running = true;
 
         try
