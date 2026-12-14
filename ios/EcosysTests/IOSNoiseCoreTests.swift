@@ -20,7 +20,8 @@ final class IOSNoiseCoreTests: XCTestCase {
         let store = IOSNoiseIdentityStore(backend: backend)
 
         XCTAssertThrowsError(try store.loadOrCreateIdentity()) { error in
-            guard case IOSNoiseError.invalidIdentity = error else {
+            guard let noiseError = error as? IOSNoiseError,
+                  case .invalidIdentity = noiseError else {
                 return XCTFail("Expected missing identity to fail closed, got: \(error)")
             }
         }
