@@ -301,6 +301,14 @@ public sealed class BluetoothTransport : ITransport
             }
             activeGattClient = sender.SubscribedClients.FirstOrDefault();
             gattServerSessionActive = activeGattClient is not null;
+            if (gattServerSessionActive && activeGattClient is not null &&
+                !PairingAttemptLimiter.TryAcquire(activeGattClient.Session.DeviceId.Id))
+            {
+                activeGattClient = null;
+                gattServerSessionActive = false;
+                ReportStatus("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
+                return;
+            }
             if (gattServerSessionActive)
             {
                 sessionGate.OnTransportConnected();
@@ -429,6 +437,9 @@ public sealed class BluetoothTransport : ITransport
     public async Task ConnectAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken = default)
     {
         await DisconnectAsync();
+        if (!PairingAttemptLimiter.TryAcquire(deviceInfo.Id))
+            throw new InvalidOperationException("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
+
         running = true;
 
         try

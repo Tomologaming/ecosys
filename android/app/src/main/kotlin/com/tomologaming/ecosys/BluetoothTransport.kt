@@ -93,6 +93,13 @@ class BluetoothTransport internal constructor(
 
     @SuppressLint("MissingPermission")
     private fun attach(connected: BluetoothSocket, initiator: Boolean) {
+        val peerAddress = connected.remoteDevice.address
+        if (!PairingAttemptLimiter.tryAcquire(peerAddress)) {
+            runCatching { connected.close() }
+            onState("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.")
+            onConnected(false)
+            return
+        }
         closeSession()
         runCatching { socket?.close() }
         socket = connected

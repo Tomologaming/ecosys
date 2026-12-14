@@ -63,10 +63,16 @@ For a new peer, derive the comparison code exactly as specified:
   100,000,000, formatted as eight digits in two groups of four.
 
 Both users must compare the codes and explicitly confirm. A mismatch, timeout, rejection,
-disconnect, or malformed handshake aborts pairing. The live iOS adapter currently bounds the
-Noise handshake to 30 seconds and SAS/mutual confirmation to 90 seconds; Android and Windows
-transport coordinators still need to add their handshake and pairing deadlines. A common per-peer
-rate limit is not yet implemented and remains required before enabling app data.
+disconnect, or malformed handshake aborts pairing. The live adapters enforce an overall pairing
+deadline: 30 seconds for the iOS Noise handshake plus up to 90 seconds for SAS/mutual confirmation,
+120 seconds for Android RFCOMM, and 90 seconds for Windows RFCOMM/BLE.
+
+Each native transport also applies a process-local throttle of five connection/pairing attempts per
+peer identifier in a rolling ten-minute window. The peer table is bounded to 256 identifiers and
+expired entries are pruned. These identifiers (Bluetooth address, CoreBluetooth UUID, or Windows
+device ID) are untrusted rate-limit keys only: they are not cryptographic identities and can be
+spoofed or changed. The in-memory throttle resets when the app process restarts, so it is a
+best-effort abuse control, not a substitute for OS-level controls or authenticated identity checks.
 
 Trust is pinned to the remote Noise static public key (32 bytes), never to a Bluetooth address or
 display name. A changed key for a known device is a hard warning and MUST NOT silently replace the
@@ -113,7 +119,7 @@ closes the session. There is no transition from a failed handshake to plaintext 
   storage, or the corresponding platform secret store.
 - Zeroize temporary secret material where supported by the selected library and platform.
 - Never log private keys, session keys, SAS derivation material, file contents, or sensitive metadata.
-- Enforce one active session per peer, handshake timeouts, rate limits, and bounded frame/message sizes.
+- Enforce one active session per peer, handshake timeouts, per-peer attempt throttles, and bounded frame/message sizes.
 - Fuzz frame and message parsers; test handshake failure, MITM, replay, truncation, tampering,
   disconnects, and key changes.
 - Require a structured cryptographic review before production release.
@@ -122,9 +128,9 @@ closes the session. There is no transition from a failed handshake to plaintext 
 
 The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt encoders and a bounded delivery-receipt ledger.
 
-- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks.
-- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the SwiftUI surface.
-- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI.
+- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. RFCOMM connection attempts are throttled per Bluetooth address.
+- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID.
+- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. RFCOMM and GATT connection attempts are throttled per OS device identifier.
 - Web Bluetooth: no Noise binding and no secure application-data path.
 
 Only validated receive-side hello, text and delivery-receipt messages are displayed. User-initiated text sending, clipboard and file transfer remain disabled pending outbound message integration, explicit consent controls and end-to-end testing. Physical-device validation, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
