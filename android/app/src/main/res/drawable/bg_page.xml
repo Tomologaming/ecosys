@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="315" android:startColor="@color/ecosys_page_deep" android:centerColor="@color/ecosys_page" android:endColor="#0A2219" android:type="linear" />
+        </shape>
+    </item>
+    <item android:gravity="top|right" android:width="360dp" android:height="360dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="180dp" android:startColor="#332FAE78" android:endColor="#002FAE78" />
+        </shape>
+    </item>
+    <item android:gravity="bottom|left" android:width="400dp" android:height="400dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="200dp" android:startColor="#261E8F86" android:endColor="#001E8F86" />
+        </shape>
+    </item>
+    <item android:gravity="bottom|right" android:width="280dp" android:height="280dp">
+        <shape android:shape="oval">
+            <gradient android:type="radial" android:gradientRadius="140dp" android:startColor="#1F8FE3A6" android:endColor="#008FE3A6" />
+        </shape>
+    </item>
+</layer-list>

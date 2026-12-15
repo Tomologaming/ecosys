@@ -1,11 +1,22 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/ecosys_page</item>
-        <item name="android:colorAccent">@color/ecosys_blue</item>
-        <item name="android:statusBarColor">@color/ecosys_navy</item>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_page</item>
+        <item name="android:colorAccent">@color/ecosys_accent</item>
+        <item name="android:statusBarColor">@color/ecosys_page</item>
         <item name="android:navigationBarColor">@color/ecosys_page</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+
+    <style name="EcosysDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:colorAccent">@color/ecosys_accent</item>
+        <item name="android:textColorPrimary">@color/ecosys_ink</item>
+        <item name="android:textColorSecondary">@color/ecosys_muted</item>
+        <item name="android:colorBackground">@color/ecosys_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

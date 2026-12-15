@@ -12,6 +12,24 @@ permissions, discovery/connection UI and the shared Rust Noise XX core through J
   storage for remote Noise static-key pins.
 - Fail-closed Bluetooth transport and application-data gate.
 
+## Design system
+
+The UI uses a dark emerald liquid-glass design system that matches the Ecosys app icon.
+
+- `res/values/colors.xml` — colour tokens (deep emerald page, glass surfaces, light green
+  accents, success/warning/error tones, text and border colours).
+- `res/values/dimens.xml` — spacing scale, corner radii, touch target sizes and type sizes.
+- `res/values/styles.xml` — dark `AppTheme` and matching `EcosysDialogTheme`.
+- `res/drawable/` — glass card, hero, button, input, status pill, dialog, focus ring and
+  vector icons (including the phone/tablet/computer sync illustration).
+- `StatusMessage.kt` — maps technical transport states to short German messages and a status
+  tone. Raw technical details stay in the activity log.
+- Launcher icons are generated from `icon/ecosys-appicon-1024.png` for all densities and for
+  the adaptive icon (full-bleed background layer).
+
+The activity keeps all existing Bluetooth, Noise XX, SAS pairing, secure text and peer-history
+logic. Clipboard and file transfer remain disabled behind the fail-closed session gate.
+
 ## Live RFCOMM pairing
 
 The live RFCOMM transport now drives the shared Rust Noise XX initiator/responder handshake using

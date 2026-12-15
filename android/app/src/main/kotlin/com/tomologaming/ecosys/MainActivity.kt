@@ -1,6 +1,7 @@
 package com.tomologaming.ecosys
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
@@ -12,21 +13,27 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
-import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.PorterDuff
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -44,10 +51,17 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var statusText: TextView
     private lateinit var statusDot: View
+    private lateinit var scanProgress: ProgressBar
+    private lateinit var overviewConnectionValue: TextView
+    private lateinit var overviewDevicesValue: TextView
+    private lateinit var overviewSecurityValue: TextView
     private lateinit var deviceCountText: TextView
     private lateinit var devicesContainer: LinearLayout
+    private lateinit var connectionDot: View
     private lateinit var connectionTitle: TextView
     private lateinit var connectionDetail: TextView
+    private lateinit var securityStateIcon: ImageView
+    private lateinit var secureStateText: TextView
     private lateinit var activityText: TextView
     private lateinit var deviceIdText: TextView
     private lateinit var noiseCoreDetail: TextView
@@ -67,10 +81,11 @@ class MainActivity : ComponentActivity() {
     private var noiseIdentityStore: NoiseIdentityStore? = null
     private var noiseIdentity: NoiseIdentityMaterial? = null
     private val knownPeers = KnownPeers()
-        private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
+    private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
     private var receiverRegistered = false
     private var hasScanned = false
+    private var bluetoothReady = false
 
     private val permissionsLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -103,13 +118,17 @@ class MainActivity : ComponentActivity() {
                 BluetoothAdapter.ACTION_DISCOVERY_STARTED -> {
                     hasScanned = true
                     scanButton.isEnabled = false
+                    scanButton.alpha = 0.55f
                     scanButton.text = "Suche …"
+                    scanProgress.visibility = View.VISIBLE
                     setStatus("Suche nach Geräten in der Nähe …")
                 }
 
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
                     scanButton.isEnabled = true
+                    scanButton.alpha = 1f
                     scanButton.text = "Suchen"
+                    scanProgress.visibility = View.GONE
                     setStatus(
                         if (knownDevices.isEmpty()) "Keine Geräte gefunden"
                         else "${knownDevices.size} Gerät${if (knownDevices.size == 1) "" else "e"} gefunden"
@@ -120,6 +139,7 @@ class MainActivity : ComponentActivity() {
                     if (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON) {
                         startBluetooth()
                     } else {
+                        bluetoothReady = false
                         setStatus("Bluetooth ist ausgeschaltet")
                     }
                 }
@@ -144,9 +164,10 @@ class MainActivity : ComponentActivity() {
         noiseCoreDetail.text = when {
             nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
             noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
-            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar; Nutzdaten bleiben gesperrt"
+            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar"
         }
 
+        updateOverview()
         updateClipboardUi()
 
         registerDiscoveryReceiver()
@@ -164,46 +185,51 @@ class MainActivity : ComponentActivity() {
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(color(R.color.ecosys_page))
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
 
         root.addView(buildHero())
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18.dp, 18.dp, 18.dp, 28.dp)
+            val screenWidthDp = resources.configuration.screenWidthDp
+            val side = if (screenWidthDp >= 720) maxOf(18, (screenWidthDp - 680) / 2) else 18
+            setPadding(side.dp, 18.dp, side.dp, 28.dp)
         }
         root.addView(content)
 
-        content.addView(sectionLabel("DIESES GERÄT"), topMargin(0))
-        content.addView(buildIdentityCard(), topMargin(8))
-        content.addView(buildNoiseCoreCard(), topMargin(10))
+        content.addView(sectionLabel("ÜBERBLICK"), topMargin(0))
+        content.addView(buildOverviewRow(), topMargin(10))
 
-        content.addView(buildNearbyHeader(), topMargin(22))
+        content.addView(sectionLabel("DIESES GERÄT"), topMargin(26))
+        content.addView(buildIdentityCard(), topMargin(8))
+
+        content.addView(buildNearbyHeader(), topMargin(26))
         content.addView(buildDeviceCard(), topMargin(8))
 
-        val discoverable = actionButton("Dieses Gerät sichtbar machen", primary = false)
+        val discoverable = actionButton("Gerät sichtbar machen", primary = false, iconRes = R.drawable.ic_bluetooth)
+        discoverable.contentDescription = getString(R.string.cd_make_discoverable)
         discoverable.setOnClickListener { requestDiscoverable() }
         content.addView(discoverable, topMargin(10))
 
-        content.addView(buildHintCard(), topMargin(18))
+        content.addView(buildHintCard(), topMargin(16))
 
-        content.addView(sectionLabel("VERBINDUNG"), topMargin(22))
+        content.addView(sectionLabel("VERBINDUNG"), topMargin(26))
         content.addView(buildConnectionCard(), topMargin(8))
 
-        content.addView(sectionLabel("ZWISCHENABLAGE"), topMargin(22))
+        content.addView(sectionLabel("ZWISCHENABLAGE"), topMargin(26))
         content.addView(buildClipboardCard(), topMargin(8))
 
-        content.addView(sectionLabel("BEKANNTE GERÄTE"), topMargin(22))
+        content.addView(sectionLabel("BEKANNTE GERÄTE"), topMargin(26))
         content.addView(buildKnownPeersCard(), topMargin(8))
 
-        content.addView(sectionLabel("AKTIVITÄT"), topMargin(22))
+        content.addView(sectionLabel("AKTIVITÄT"), topMargin(26))
         content.addView(buildActivityCard(), topMargin(8))
 
         content.addView(
             label(
                 "Direkt zwischen deinen Geräten · keine Cloud · keine Server",
-                11f,
+                R.dimen.text_caption,
                 color(R.color.ecosys_faint)
             ).apply {
                 gravity = Gravity.CENTER
@@ -214,7 +240,8 @@ class MainActivity : ComponentActivity() {
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            setBackgroundColor(color(R.color.ecosys_page))
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            clipToPadding = false
             addView(root)
         }
         setContentView(scroll)
@@ -223,63 +250,110 @@ class MainActivity : ComponentActivity() {
     private fun buildHero(): View {
         val hero = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22.dp, 26.dp, 22.dp, 22.dp)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(color(R.color.ecosys_navy), color(R.color.ecosys_teal))
-            ).apply {
-                val radius = 28.dp.toFloat()
-                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, radius, radius, radius, radius)
-            }
+            setPadding(22.dp, 30.dp, 22.dp, 24.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_hero)
         }
 
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        brand.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(56.dp, 56.dp))
+        brand.addView(appMark(52), LinearLayout.LayoutParams(52.dp, 52.dp))
 
         val brandText = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(14.dp, 0, 0, 0)
         }
-        brandText.addView(label("Ecosys", 28f, Color.WHITE, medium = true))
+        brandText.addView(label("Ecosys", R.dimen.text_display, color(R.color.ecosys_ink), medium = true))
         brandText.addView(
-            label("PRIVAT. DIREKT. DEINS.", 9f, 0xFF9ED6C3.toInt(), medium = true).apply {
+            label(getString(R.string.app_tagline), R.dimen.text_caption, color(R.color.ecosys_accent), medium = true).apply {
                 letterSpacing = 0.16f
-                setPadding(0, 2.dp, 0, 0)
+                setPadding(0, 3.dp, 0, 0)
             }
         )
         brand.addView(brandText)
         hero.addView(brand)
 
-        hero.addView(
-            label("Geräte verbinden sich direkt – ohne Cloud, ohne Konto.", 13f, 0xFFCFE0E4.toInt())
-                .apply { setPadding(0, 14.dp, 0, 0) }
-        )
+        hero.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_devices_sync)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = getString(R.string.devices_illustration_description)
+            setPadding(0, 14.dp, 0, 4.dp)
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            resources.getDimensionPixelSize(R.dimen.illustration_height) + 18.dp
+        ))
 
-        val statusRow = LinearLayout(this).apply {
+        hero.addView(label(getString(R.string.app_subtitle), R.dimen.text_small, color(R.color.ecosys_muted)))
+
+        val statusPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 16.dp, 0, 0)
+            setPadding(14.dp, 10.dp, 14.dp, 10.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_status_pill)
         }
         statusDot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFF8496A0.toInt())
-            }
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.dot_idle)
         }
-        statusRow.addView(statusDot, LinearLayout.LayoutParams(9.dp, 9.dp))
-        statusText = label("Bluetooth wird geprüft …", 13f, 0xFFE8F1F3.toInt())
-        statusRow.addView(statusText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        statusPill.addView(statusDot, LinearLayout.LayoutParams(9.dp, 9.dp))
+        statusText = label("Bluetooth wird geprüft …", R.dimen.text_small, color(R.color.ecosys_ink)).apply {
+            contentDescription = getString(R.string.cd_status)
+        }
+        statusPill.addView(statusText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             leftMargin = 10.dp
         })
-        hero.addView(statusRow)
+        scanProgress = ProgressBar(this, null, android.R.attr.progressBarStyleSmall).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(color(R.color.ecosys_accent))
+            visibility = View.GONE
+            contentDescription = getString(R.string.cd_scan_progress)
+        }
+        statusPill.addView(scanProgress, LinearLayout.LayoutParams(18.dp, 18.dp).apply { leftMargin = 8.dp })
+        hero.addView(statusPill, topMargin(16))
 
         return hero
+    }
+
+    private fun buildOverviewRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val connection = overviewTile(R.drawable.ic_link, "Verbindung")
+        overviewConnectionValue = connection.second
+        row.addView(connection.first, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val devices = overviewTile(R.drawable.ic_devices, "Geräte")
+        overviewDevicesValue = devices.second
+        row.addView(devices.first, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = 8.dp
+        })
+
+        val security = overviewTile(R.drawable.ic_shield, "Sicherer Kanal")
+        overviewSecurityValue = security.second
+        row.addView(security.first, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = 8.dp
+        })
+
+        return row
+    }
+
+    private fun overviewTile(iconRes: Int, caption: String): Pair<View, TextView> {
+        val tile = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 12.dp, 12.dp, 12.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_panel)
+        }
+        tile.addView(iconView(iconRes, 18, color(R.color.ecosys_accent)))
+        tile.addView(
+            label(caption, R.dimen.text_caption, color(R.color.ecosys_faint)).apply {
+                setPadding(0, 8.dp, 0, 0)
+            }
+        )
+        val value = label("–", R.dimen.text_body, color(R.color.ecosys_ink), medium = true).apply {
+            setPadding(0, 3.dp, 0, 0)
+        }
+        tile.addView(value)
+        return tile to value
     }
 
     private fun buildIdentityCard(): View {
@@ -289,17 +363,17 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        row.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(42.dp, 42.dp))
+        row.addView(iconTile(R.drawable.ic_phone, 42, color(R.color.ecosys_accent), 20))
 
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(14.dp, 0, 8.dp, 0)
+            setPadding(12.dp, 0, 8.dp, 0)
         }
-        texts.addView(label(Build.MODEL, 16f, color(R.color.ecosys_ink), medium = true))
-        texts.addView(label("Android · Ecosys Bluetooth", 12f, color(R.color.ecosys_muted)))
+        texts.addView(label(Build.MODEL, R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        texts.addView(
+            label("Android · Ecosys Bluetooth", R.dimen.text_caption, color(R.color.ecosys_muted))
+                .apply { setPadding(0, 2.dp, 0, 0) }
+        )
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         val idColumn = LinearLayout(this).apply {
@@ -307,28 +381,44 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.END
         }
         idColumn.addView(
-            label("GERÄTE-ID · LEGACY", 9f, color(R.color.ecosys_faint), medium = true)
+            label("GERÄTE-ID", R.dimen.text_caption, color(R.color.ecosys_faint), medium = true)
                 .apply { letterSpacing = 0.08f }
         )
-        deviceIdText = label("…", 10f, color(R.color.ecosys_muted)).apply {
-            typeface = Typeface.MONOSPACE
+        deviceIdText = label("…", R.dimen.text_caption, color(R.color.ecosys_muted), mono = true).apply {
+            setPadding(0, 2.dp, 0, 0)
         }
         idColumn.addView(deviceIdText)
         row.addView(idColumn)
 
         card.addView(row)
-        return card
-    }
 
-    private fun buildNoiseCoreCard(): View {
-        val card = cardContainer()
-        card.addView(label("RUST NOISE XX · ANDROID", 10f, color(R.color.ecosys_faint), medium = true))
+        card.addView(divider(), topMargin(14))
+
+        val securityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        securityRow.addView(iconTile(R.drawable.ic_shield, 34, color(R.color.ecosys_accent), 17))
+
+        val securityTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        securityTexts.addView(
+            label("SICHERHEIT · NOISE XX", R.dimen.text_caption, color(R.color.ecosys_faint), medium = true)
+                .apply { letterSpacing = 0.08f }
+        )
         noiseCoreDetail = label(
             "Native Sicherheitskern wird initialisiert …",
-            12f,
+            R.dimen.text_caption,
             color(R.color.ecosys_muted)
-        ).apply { setPadding(0, 6.dp, 0, 0) }
-        card.addView(noiseCoreDetail)
+        ).apply {
+            setPadding(0, 2.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        securityTexts.addView(noiseCoreDetail)
+        securityRow.addView(securityTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(securityRow, topMargin(12))
         return card
     }
 
@@ -341,13 +431,14 @@ class MainActivity : ComponentActivity() {
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        texts.addView(sectionLabel("ECOSYS-GERÄTE IN DER NÄHE"))
-        deviceCountText = label("Noch nicht gesucht", 12f, color(R.color.ecosys_muted))
-            .apply { setPadding(0, 2.dp, 0, 0) }
+        texts.addView(sectionLabel("GERÄTE IN DER NÄHE"))
+        deviceCountText = label("Noch nicht gesucht", R.dimen.text_caption, color(R.color.ecosys_muted))
+            .apply { setPadding(0, 3.dp, 0, 0) }
         texts.addView(deviceCountText)
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        scanButton = actionButton("Suchen", primary = true)
+        scanButton = actionButton("Suchen", primary = true, iconRes = R.drawable.ic_search)
+        scanButton.contentDescription = getString(R.string.cd_scan_devices)
         scanButton.setOnClickListener { startDiscovery() }
         row.addView(scanButton)
         return row
@@ -363,47 +454,91 @@ class MainActivity : ComponentActivity() {
 
     private fun buildHintCard(): View {
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(16.dp, 14.dp, 16.dp, 14.dp)
-            background = surface(color(R.color.ecosys_mint), 14, color(R.color.ecosys_mint_line))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(14.dp, 12.dp, 14.dp, 12.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_accent)
         }
-        card.addView(label("Beide Geräte brauchen Bluetooth", 13f, 0xFF204E3E.toInt(), medium = true))
-        card.addView(
+        card.addView(iconTile(R.drawable.ic_info, 34, color(R.color.ecosys_accent), 17))
+
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        texts.addView(label("Beide Geräte brauchen Bluetooth", R.dimen.text_small, color(R.color.ecosys_ink), medium = true))
+        texts.addView(
             label(
                 "Beim ersten Verbinden kann eine Kopplung bestätigt werden müssen.",
-                12f,
-                0xFF486C5C.toInt()
-            ).apply { setPadding(0, 4.dp, 0, 0) }
+                R.dimen.text_caption,
+                color(R.color.ecosys_muted)
+            ).apply {
+                setPadding(0, 3.dp, 0, 0)
+                setLineSpacing(2.dp.toFloat(), 1f)
+            }
         )
+        card.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         return card
     }
 
     private fun buildConnectionCard(): View {
         val card = cardContainer()
 
-        connectionTitle = label("Kein Gerät verbunden", 15f, color(R.color.ecosys_ink), medium = true)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        connectionDot = View(this).apply {
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.dot_idle)
+        }
+        header.addView(connectionDot, LinearLayout.LayoutParams(9.dp, 9.dp))
+        connectionTitle = label("Kein Gerät verbunden", R.dimen.text_title, color(R.color.ecosys_ink), medium = true)
+        header.addView(connectionTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = 10.dp
+        })
+        card.addView(header)
+
         connectionDetail = label(
             "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen.",
-            12f,
+            R.dimen.text_small,
             color(R.color.ecosys_muted)
         ).apply { setPadding(0, 4.dp, 0, 0) }
-
-        card.addView(connectionTitle)
         card.addView(connectionDetail)
+
+        val securityRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(12.dp, 10.dp, 12.dp, 10.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_panel)
+        }
+        securityStateIcon = iconView(R.drawable.ic_shield, 18, color(R.color.ecosys_accent))
+        securityStateIcon.contentDescription = getString(R.string.cd_security_state)
+        securityRow.addView(securityStateIcon)
+        secureStateText = label(
+            "Sicherer Kanal · Status wird geprüft",
+            R.dimen.text_caption,
+            color(R.color.ecosys_muted)
+        )
+        securityRow.addView(secureStateText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = 8.dp
+        })
+        card.addView(securityRow, topMargin(12))
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        sendButton = actionButton("Text senden", primary = true).apply {
+        sendButton = actionButton("Text senden", primary = true, iconRes = R.drawable.ic_lock).apply {
+            contentDescription = getString(R.string.cd_send_text)
             isEnabled = false
             alpha = 0.45f
         }
         sendButton.setOnClickListener { promptTextMessage() }
         buttons.addView(sendButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        disconnectButton = actionButton("Trennen", primary = false)
+        disconnectButton = actionButton("Trennen", primary = false).apply {
+            contentDescription = getString(R.string.cd_disconnect)
+        }
         disconnectButton.setOnClickListener { disconnect() }
         buttons.addView(disconnectButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -418,13 +553,27 @@ class MainActivity : ComponentActivity() {
     private fun buildClipboardCard(): View {
         val card = cardContainer()
 
-        card.addView(label("Text zwischen den Geräten teilen", 15f, color(R.color.ecosys_ink), medium = true))
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconTile(R.drawable.ic_clipboard, 36, color(R.color.ecosys_accent), 18))
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        headerTexts.addView(label("Text zwischen den Geräten teilen", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
         clipboardDetail = label(
             "Verbinde zuerst ein Gerät.",
-            12f,
+            R.dimen.text_caption,
             color(R.color.ecosys_muted)
-        ).apply { setPadding(0, 4.dp, 0, 0) }
-        card.addView(clipboardDetail)
+        ).apply {
+            setPadding(0, 3.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        headerTexts.addView(clipboardDetail)
+        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
 
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -449,10 +598,23 @@ class MainActivity : ComponentActivity() {
     private fun buildKnownPeersCard(): View {
         val card = cardContainer()
 
-        card.addView(label("Frühere Verbindungen", 15f, color(R.color.ecosys_ink), medium = true))
-        knownPeersDetail = label("", 12f, color(R.color.ecosys_muted))
-            .apply { setPadding(0, 4.dp, 0, 0) }
-        card.addView(knownPeersDetail)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconTile(R.drawable.ic_history, 36, color(R.color.ecosys_accent), 18))
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        headerTexts.addView(label("Frühere Verbindungen", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        knownPeersDetail = label("", R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
+            setPadding(0, 3.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        headerTexts.addView(knownPeersDetail)
+        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
 
         knownPeersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         card.addView(knownPeersContainer, topMargin(6))
@@ -467,9 +629,8 @@ class MainActivity : ComponentActivity() {
 
     private fun buildActivityCard(): View {
         val card = cardContainer()
-        activityText = label("Noch keine Aktivität.", 10f, color(R.color.ecosys_muted)).apply {
-            typeface = Typeface.MONOSPACE
-            setLineSpacing(3.dp.toFloat(), 1f)
+        activityText = label("Noch keine Aktivität.", R.dimen.text_caption, color(R.color.ecosys_muted), mono = true).apply {
+            setLineSpacing(4.dp.toFloat(), 1f)
         }
         card.addView(activityText)
         return card
@@ -479,67 +640,145 @@ class MainActivity : ComponentActivity() {
 
     private fun cardContainer(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(16.dp, 16.dp, 16.dp, 16.dp)
-        background = surface(color(R.color.ecosys_card), 18, color(R.color.ecosys_line))
+        setPadding(
+            resources.getDimensionPixelSize(R.dimen.card_padding),
+            resources.getDimensionPixelSize(R.dimen.card_padding),
+            resources.getDimensionPixelSize(R.dimen.card_padding),
+            resources.getDimensionPixelSize(R.dimen.card_padding)
+        )
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_card)
     }
 
-    private fun label(text: String, size: Float, textColor: Int, medium: Boolean = false): TextView =
-        TextView(this).apply {
-            this.text = text
-            textSize = size
-            setTextColor(textColor)
-            typeface = if (medium) Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            else Typeface.create("sans-serif", Typeface.NORMAL)
+    private fun label(
+        text: String,
+        textSizeRes: Int,
+        textColor: Int,
+        medium: Boolean = false,
+        mono: Boolean = false
+    ): TextView = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(textSizeRes))
+        setTextColor(textColor)
+        includeFontPadding = false
+        typeface = when {
+            mono -> Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+            medium -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            else -> Typeface.create("sans-serif", Typeface.NORMAL)
         }
+    }
 
     private fun sectionLabel(text: String): TextView =
-        label(text, 10.5f, color(R.color.ecosys_muted), medium = true).apply {
+        label(text, R.dimen.text_section, color(R.color.ecosys_muted), medium = true).apply {
             letterSpacing = 0.12f
         }
 
-    private fun actionButton(text: String, primary: Boolean): Button = Button(this).apply {
+    private fun appMark(sizeDp: Int): ImageView = ImageView(this).apply {
+        setImageResource(R.mipmap.ic_launcher_round)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        contentDescription = getString(R.string.brand_mark_description)
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val radius = resources.getDimension(R.dimen.radius_md)
+                outline.setRoundRect(0, 0, view.width, view.height, radius)
+            }
+        }
+    }
+
+    private fun iconView(iconRes: Int, sizeDp: Int, tint: Int): ImageView = ImageView(this).apply {
+        setImageResource(iconRes)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun iconTile(iconRes: Int, sizeDp: Int, tint: Int, iconSizeDp: Int): FrameLayout =
+        FrameLayout(this).apply {
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_icon_tile)
+            addView(
+                iconView(iconRes, iconSizeDp, tint),
+                FrameLayout.LayoutParams(iconSizeDp.dp, iconSizeDp.dp, Gravity.CENTER)
+            )
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }.also { tile ->
+            tile.layoutParams = LinearLayout.LayoutParams(sizeDp.dp, sizeDp.dp)
+        }
+
+    private fun divider(): View = View(this).apply {
+        setBackgroundColor(color(R.color.ecosys_divider))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1.dp)
+    }
+
+    private fun actionButton(text: String, primary: Boolean, iconRes: Int? = null): Button = Button(this).apply {
         this.text = text
         isAllCaps = false
-        textSize = 13f
+        includeFontPadding = false
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.text_body))
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        minHeight = 0
-        minimumHeight = 0
+        val touch = resources.getDimensionPixelSize(R.dimen.touch_target)
+        minHeight = touch
+        minimumHeight = touch
         minWidth = 0
         minimumWidth = 0
         stateListAnimator = null
-        setPadding(18.dp, 11.dp, 18.dp, 11.dp)
-        if (primary) {
-            setTextColor(Color.WHITE)
-            background = rippleSurface(color(R.color.ecosys_green), 12, null, 0x40FFFFFF)
-        } else {
-            setTextColor(color(R.color.ecosys_blue))
-            background = rippleSurface(color(R.color.ecosys_card), 12, color(R.color.ecosys_line))
+        backgroundTintList = null
+        setPadding(16.dp, 10.dp, 16.dp, 10.dp)
+        gravity = Gravity.CENTER
+        setTextColor(color(if (primary) R.color.ecosys_on_accent else R.color.ecosys_ink))
+        background = ContextCompat.getDrawable(
+            this@MainActivity,
+            if (primary) R.drawable.bg_button_primary else R.drawable.bg_button_secondary
+        )
+        foreground = ContextCompat.getDrawable(this@MainActivity, R.drawable.focus_ring)
+        isFocusable = true
+        if (iconRes != null) {
+            val tint = color(if (primary) R.color.ecosys_on_accent else R.color.ecosys_accent)
+            val icon = ContextCompat.getDrawable(this@MainActivity, iconRes)?.mutate()
+            icon?.setTint(tint)
+            setCompoundDrawablesWithIntrinsicBounds(icon, null, null, null)
+            compoundDrawablePadding = 8.dp
         }
+    }
+
+    private fun compactButton(text: String, primary: Boolean): Button = actionButton(text, primary).apply {
+        setPadding(12.dp, 8.dp, 12.dp, 8.dp)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.text_small))
     }
 
     private fun rebuildDeviceList() {
         devicesContainer.removeAllViews()
 
         if (knownDevices.isEmpty()) {
-            devicesContainer.addView(
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(12.dp, 14.dp, 12.dp, 14.dp)
+            }
+            empty.addView(iconView(R.drawable.ic_bluetooth, 26, color(R.color.ecosys_faint)))
+            empty.addView(
                 label(
-                    if (hasScanned) "Keine Geräte gefunden"
-                    else "Noch nicht gesucht – tippe auf „Suchen“.",
-                    13f,
+                    if (hasScanned) "Keine Geräte gefunden" else "Noch nicht gesucht – tippe auf „Suchen“.",
+                    R.dimen.text_small,
                     color(R.color.ecosys_muted)
-                ).apply { setPadding(2.dp, 6.dp, 2.dp, 6.dp) }
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, 8.dp, 0, 0)
+                }
             )
+            devicesContainer.addView(empty)
             return
         }
 
         var first = true
         for (device in knownDevices.values) {
             if (!first) {
-                devicesContainer.addView(View(this).apply { setBackgroundColor(color(R.color.ecosys_line)) },
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1.dp).apply {
-                        topMargin = 10.dp
-                        bottomMargin = 10.dp
-                    })
+                devicesContainer.addView(divider(), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    1.dp
+                ).apply {
+                    topMargin = 10.dp
+                    bottomMargin = 10.dp
+                })
             }
             first = false
             devicesContainer.addView(deviceRow(device))
@@ -553,14 +792,24 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        row.addView(iconTile(R.drawable.ic_phone, 38, color(R.color.ecosys_accent), 19))
+
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 8.dp, 0)
+        }
         texts.addView(
-            label(device.name ?: "Unbekanntes Gerät", 14f, color(R.color.ecosys_ink), medium = true)
+            label(device.name ?: "Unbekanntes Gerät", R.dimen.text_body, color(R.color.ecosys_ink), medium = true)
         )
-        texts.addView(label("Bluetooth Classic · RFCOMM", 11f, color(R.color.ecosys_muted)))
+        texts.addView(
+            label("Bluetooth Classic · RFCOMM", R.dimen.text_caption, color(R.color.ecosys_muted))
+                .apply { setPadding(0, 2.dp, 0, 0) }
+        )
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        val connect = actionButton("Verbinden", primary = false)
+        val connect = compactButton("Verbinden", primary = true).apply {
+            contentDescription = "${getString(R.string.cd_connect_device)}: ${device.name ?: "Unbekanntes Gerät"}"
+        }
         connect.setOnClickListener {
             transport?.connect(device)
             setStatus("Verbinde mit ${device.name ?: "Gerät"} …")
@@ -575,13 +824,16 @@ class MainActivity : ComponentActivity() {
     private fun startBluetooth() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null) {
+            bluetoothReady = false
             setStatus("Bluetooth wird nicht unterstützt")
             return
         }
         if (!adapter.isEnabled) {
+            bluetoothReady = false
             setStatus("Bluetooth ist ausgeschaltet")
             return
         }
+        bluetoothReady = true
         if (transport == null) {
             transport = BluetoothTransport(
                 adapter = adapter,
@@ -630,16 +882,42 @@ class MainActivity : ComponentActivity() {
             if (isFinishing || isDestroyed) {
                 completed.countDown()
             } else {
-                AlertDialog.Builder(this)
+                val dialogContext = ContextThemeWrapper(this, R.style.EcosysDialogTheme)
+                val content = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(24.dp, 8.dp, 24.dp, 8.dp)
+                }
+                content.addView(
+                    label(
+                        "Vergleiche diesen Sicherheitscode mit dem anderen Gerät. Fahre nur fort, wenn beide Geräte denselben Code anzeigen.",
+                        R.dimen.text_small,
+                        color(R.color.ecosys_muted)
+                    ).apply { setLineSpacing(3.dp.toFloat(), 1f) }
+                )
+                val code = label(sas, R.dimen.text_display, color(R.color.ecosys_accent), medium = true, mono = true).apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                    letterSpacing = 0.14f
+                    gravity = Gravity.CENTER
+                    setPadding(16.dp, 14.dp, 16.dp, 14.dp)
+                    background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_accent)
+                }
+                content.addView(code, topMargin(16))
+
+                val dialog = AlertDialog.Builder(dialogContext)
                     .setTitle("Sicheres Gerät koppeln?")
-                    .setMessage("Vergleiche diesen Sicherheitscode mit dem anderen Gerät. Nur fortfahren, wenn beide Codes identisch sind.\n\n$sas")
+                    .setView(content)
                     .setPositiveButton("Code stimmt überein") { _, _ ->
                         approved = true
                         completed.countDown()
                     }
                     .setNegativeButton("Ablehnen") { _, _ -> completed.countDown() }
                     .setOnCancelListener { completed.countDown() }
-                    .show()
+                    .create()
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(color(R.color.ecosys_accent))
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(color(R.color.ecosys_muted))
+                }
+                dialog.show()
             }
         }
         return completed.await(120, TimeUnit.SECONDS) && approved
@@ -663,7 +941,10 @@ class MainActivity : ComponentActivity() {
         deviceCountText.text = "Suche läuft …"
         if (adapter.isDiscovering) adapter.cancelDiscovery()
         val started = adapter.startDiscovery()
-        if (!started) setStatus("Suche konnte nicht gestartet werden")
+        if (!started) {
+            scanProgress.visibility = View.GONE
+            setStatus("Suche konnte nicht gestartet werden")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -718,18 +999,69 @@ class MainActivity : ComponentActivity() {
             setStatus(SecureSessionGate.BLOCKED_REASON)
             return
         }
+        val dialogContext = ContextThemeWrapper(this, R.style.EcosysDialogTheme)
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24.dp, 8.dp, 24.dp, 0)
+        }
         val editor = EditText(this).apply {
             hint = "Nachricht eingeben"
-            minLines = 2
+            contentDescription = getString(R.string.cd_message_input)
+            setTextColor(color(R.color.ecosys_ink))
+            setHintTextColor(color(R.color.ecosys_faint))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.text_body))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_input)
+            foreground = ContextCompat.getDrawable(this@MainActivity, R.drawable.focus_ring)
+            setPadding(14.dp, 12.dp, 14.dp, 12.dp)
+            minLines = 3
             maxLines = 6
-            setPadding(16.dp, 12.dp, 16.dp, 12.dp)
+            gravity = Gravity.TOP or Gravity.START
+            minHeight = resources.getDimensionPixelSize(R.dimen.input_min_height)
         }
-        AlertDialog.Builder(this)
+        container.addView(editor)
+        val errorText = label("", R.dimen.text_caption, color(R.color.ecosys_danger)).apply {
+            visibility = View.GONE
+            setPadding(4.dp, 6.dp, 4.dp, 0)
+        }
+        container.addView(errorText)
+
+        val dialog = AlertDialog.Builder(dialogContext)
             .setTitle("Sichere Textnachricht")
-            .setView(editor)
+            .setView(container)
             .setNegativeButton("Abbrechen", null)
-            .setPositiveButton("Verschlüsselt senden") { _, _ -> sendTextMessage(editor.text.toString()) }
-            .show()
+            .setPositiveButton("Verschlüsselt senden", null)
+            .create()
+        dialog.setOnShowListener {
+            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val negative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+            positive?.setTextColor(color(R.color.ecosys_accent))
+            negative?.setTextColor(color(R.color.ecosys_muted))
+            positive?.isEnabled = editor.text.isNotBlank()
+            if (positive != null) positive.alpha = if (positive.isEnabled) 1f else 0.45f
+            editor.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    val ready = !s.isNullOrBlank()
+                    positive?.isEnabled = ready
+                    if (positive != null) positive.alpha = if (ready) 1f else 0.45f
+                    errorText.visibility = View.GONE
+                }
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+            positive?.setOnClickListener {
+                val body = editor.text.toString().trim()
+                if (body.isEmpty()) {
+                    errorText.text = "Bitte gib eine Nachricht ein."
+                    errorText.visibility = View.VISIBLE
+                } else {
+                    dialog.dismiss()
+                    sendTextMessage(body)
+                }
+            }
+            editor.requestFocus()
+        }
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
     }
 
     private fun sendTextMessage(text: String) {
@@ -746,7 +1078,9 @@ class MainActivity : ComponentActivity() {
                 setStatus("Textnachricht verschlüsselt gesendet")
             }
         } catch (error: Throwable) {
-            setStatus("Sicherer Versand fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName))
+            val detail = error.message ?: error.javaClass.simpleName
+            addLog("Sicherer Versand fehlgeschlagen: $detail")
+            setStatus("Sicherer Versand fehlgeschlagen: $detail")
         } finally {
             envelope?.fill(0)
         }
@@ -769,7 +1103,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun disconnect() {
-         transport?.disconnect()
+        transport?.disconnect()
         updateConnectionButtons(false)
         renderKnownPeers()
         updateClipboardUi()
@@ -797,7 +1131,7 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("UNUSED_PARAMETER")
     private fun updateClipboardUi() {
-        if (!::clipboardDetail.isInitialized) return
+        if (!::clipboardDetail.isInitialized || !::clipboardToggle.isInitialized || !::clipboardSendButton.isInitialized) return
         val connected = transport?.isConnected == true
 
         clipboardToggle.text = "Sicheres Teilen (in Vorbereitung)"
@@ -809,30 +1143,106 @@ class MainActivity : ComponentActivity() {
         clipboardDetail.text = if (!connected) {
             "Verbinde zuerst ein Gerät."
         } else {
-            SecureSessionGate.BLOCKED_REASON
+            StatusMessage.friendly(SecureSessionGate.BLOCKED_REASON)
         }
     }
 
     private fun updateConnectionButtons(connected: Boolean) {
+        if (!::disconnectButton.isInitialized) return
         updateSecureSendButton()
         disconnectButton.isEnabled = connected
         disconnectButton.alpha = if (connected) 1f else 0.45f
         updateClipboardUi()
-        statusDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (connected) color(R.color.ecosys_green) else 0xFF8496A0.toInt())
-        }
+        connectionDot.background = ContextCompat.getDrawable(
+            this,
+            if (connected) R.drawable.dot_success else R.drawable.dot_idle
+        )
+        updateOverview()
     }
 
     private fun setStatus(text: String) {
-        if (::statusText.isInitialized) statusText.text = text
+        if (::statusText.isInitialized) {
+            val display = StatusMessage.friendly(text)
+            val tone = StatusMessage.toneFor(text)
+            val changed = statusText.text?.toString() != display
+            statusText.text = display
+            statusDot.background = ContextCompat.getDrawable(this, dotFor(tone))
+            if (changed) animateStatusText()
+        }
         if (::sendButton.isInitialized) updateSecureSendButton()
+        if (::overviewConnectionValue.isInitialized) updateOverview()
+    }
+
+    private fun dotFor(tone: StatusTone): Int = when (tone) {
+        StatusTone.SUCCESS -> R.drawable.dot_success
+        StatusTone.ACTIVE -> R.drawable.dot_active
+        StatusTone.WARNING -> R.drawable.dot_warning
+        StatusTone.ERROR -> R.drawable.dot_error
+        StatusTone.IDLE -> R.drawable.dot_idle
+    }
+
+    private fun animateStatusText() {
+        if (!animationsEnabled()) return
+        statusText.alpha = 0.55f
+        statusText.animate().alpha(1f).setDuration(160L).start()
+    }
+
+    private fun animationsEnabled(): Boolean {
+        if (!ValueAnimator.areAnimatorsEnabled()) return false
+        return Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
     }
 
     private fun updateSecureSendButton() {
+        if (!::sendButton.isInitialized) return
         val ready = transport?.canSendSecurePayload == true
         sendButton.isEnabled = ready
         sendButton.alpha = if (ready) 1f else 0.45f
+    }
+
+    private fun updateOverview() {
+        if (!::overviewConnectionValue.isInitialized) return
+        val connected = transport?.isConnected == true
+        val secureReady = transport?.canSendSecurePayload == true
+        val noiseAvailable = nativeNoise != null && noiseIdentity != null
+
+        overviewConnectionValue.text = when {
+            connected -> "Verbunden"
+            bluetoothReady -> "Bereit"
+            else -> "Inaktiv"
+        }
+        overviewDevicesValue.text = knownPeers.list().size.toString()
+        overviewSecurityValue.text = when {
+            secureReady -> "Geschützt"
+            connected -> "Prüfung"
+            noiseAvailable -> "Bereit"
+            else -> "Gesperrt"
+        }
+
+        if (::secureStateText.isInitialized && ::securityStateIcon.isInitialized) {
+            val message: String
+            val tintRes: Int
+            when {
+                secureReady -> {
+                    message = "Sicherer Kanal aktiv · Noise XX authentifiziert"
+                    tintRes = R.color.ecosys_success
+                }
+                connected -> {
+                    message = "Sichere Identität wird geprüft …"
+                    tintRes = R.color.ecosys_warning
+                }
+                noiseAvailable -> {
+                    message = "Noise XX bereit · sicherer Kanal nach Verbindung verfügbar"
+                    tintRes = R.color.ecosys_accent
+                }
+                else -> {
+                    message = "Sicherer Kanal nicht verfügbar · Nutzdaten bleiben gesperrt"
+                    tintRes = R.color.ecosys_danger
+                }
+            }
+            secureStateText.text = message
+            secureStateText.setTextColor(color(tintRes))
+            securityStateIcon.setColorFilter(color(tintRes), PorterDuff.Mode.SRC_IN)
+        }
     }
 
     private fun addLog(message: String) {
@@ -852,7 +1262,7 @@ class MainActivity : ComponentActivity() {
         val plural = if (peers.size == 1) "" else "e"
         knownPeersDetail.text = when {
             peers.isEmpty() ->
-                "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung."
+                "Noch keine Geräte bekannt. Ein Eintrag entsteht nach sicherer Kopplung."
             trusted == 0 -> "${peers.size} Gerät$plural im Verlauf · nicht kryptografisch bestätigt."
             else -> "${peers.size} Gerät$plural im Verlauf · $trusted nur lokal bestätigt."
         }
@@ -862,7 +1272,7 @@ class MainActivity : ComponentActivity() {
         for (peer in peers) {
             if (!first) {
                 knownPeersContainer.addView(
-                    View(this).apply { setBackgroundColor(color(R.color.ecosys_line)) },
+                    divider(),
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1.dp).apply {
                         topMargin = 10.dp
                         bottomMargin = 10.dp
@@ -872,16 +1282,25 @@ class MainActivity : ComponentActivity() {
             first = false
             knownPeersContainer.addView(knownPeerRow(peer))
         }
+        updateOverview()
     }
 
     private fun knownPeerRow(peer: KnownPeer): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        row.addView(iconTile(R.drawable.ic_phone, 36, color(R.color.ecosys_accent), 18))
 
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        texts.addView(label(peer.name, 14f, color(R.color.ecosys_ink), medium = true))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        texts.addView(label(peer.name, R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
         val platform = when (peer.platform) {
             "android" -> "Android"
             "windows" -> "Windows"
@@ -892,13 +1311,25 @@ class MainActivity : ComponentActivity() {
         val seen = KnownPeers.describeLastSeen(System.currentTimeMillis(), peer.lastSeen)
         val parts = mutableListOf(platform, "zuletzt $seen")
         if (peer.trusted) parts.add("lokal freigegeben, nicht kryptografisch")
-        texts.addView(label(parts.joinToString(" · "), 11f, color(R.color.ecosys_muted)))
+        texts.addView(
+            label(parts.joinToString(" · "), R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
+                setPadding(0, 2.dp, 0, 0)
+                setLineSpacing(2.dp.toFloat(), 1f)
+            }
+        )
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(row)
 
-        val toggle = actionButton(if (peer.trusted) "Freigabe entziehen" else "Lokal freigeben", primary = false)
+        val toggle = compactButton(if (peer.trusted) "Freigabe entziehen" else "Lokal freigeben", primary = false)
         toggle.setOnClickListener { setPeerTrusted(peer, !peer.trusted) }
-        row.addView(toggle)
-        return row
+        container.addView(toggle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = 8.dp
+            gravity = Gravity.END
+        })
+        return container
     }
 
     private fun setPeerTrusted(peer: KnownPeer, trusted: Boolean) {
@@ -906,7 +1337,7 @@ class MainActivity : ComponentActivity() {
         savePeers()
         addLog(if (trusted) "${peer.name} lokal freigegeben (keine kryptografische Bestätigung)" else "Lokale Freigabe für ${peer.name} entzogen")
         setStatus(if (trusted) "${peer.name} lokal freigegeben" else "Lokale Freigabe für ${peer.name} entzogen")
-         renderKnownPeers()
+        renderKnownPeers()
         updateClipboardUi()
     }
 
@@ -946,7 +1377,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
 
-    // ------------------------------------------------------------ dizayn
+    // ------------------------------------------------------------ lifecycle
 
     private fun registerDiscoveryReceiver() {
         if (receiverRegistered) return
@@ -961,7 +1392,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-         if (receiverRegistered) {
+        if (receiverRegistered) {
             runCatching { unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false
         }
@@ -971,16 +1402,6 @@ class MainActivity : ComponentActivity() {
         noiseIdentity = null
         super.onDestroy()
     }
-
-    private fun surface(fill: Int, radius: Int, stroke: Int? = null): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fill)
-            cornerRadius = radius.dp.toFloat()
-            if (stroke != null) setStroke(1.dp, stroke)
-        }
-
-    private fun rippleSurface(fill: Int, radius: Int, stroke: Int?, ripple: Int = 0x242F6FB0): Drawable =
-        RippleDrawable(ColorStateList.valueOf(ripple), surface(fill, radius, stroke), null)
 
     private fun color(id: Int): Int = ContextCompat.getColor(this, id)
 
