@@ -640,7 +640,7 @@ func checkCore(_ result: Int32) throws {
     }
 }
 
-private func takeBuffer(_ buffer: inout EcosysIOSBuffer) throws -> Data {
+func takeBuffer(_ buffer: inout EcosysIOSBuffer) throws -> Data {
     defer {
         ecosys_ios_buffer_free(buffer)
         buffer.data = nil

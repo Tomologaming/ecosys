@@ -1,10 +1,19 @@
 import SwiftUI
 import UIKit
 
+@MainActor
 struct ContentView: View {
-    @StateObject private var bluetooth = BluetoothManager()
+    @StateObject private var bluetooth: BluetoothManager
+    @StateObject private var transferCoordinator: ShareTransferCoordinator
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @State private var draftMessage = ""
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let manager = BluetoothManager()
+        _bluetooth = StateObject(wrappedValue: manager)
+        _transferCoordinator = StateObject(wrappedValue: ShareTransferCoordinator(bluetooth: manager))
+    }
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -18,10 +27,13 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
                     statusCard
+                    TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
                     securityCard
                     deviceCard
-                    nearbySection
-                    pairingSection
+                    if !transferCoordinator.isTransferFlowActive {
+                        nearbySection
+                        pairingSection
+                    }
                     testSection
                     knownPeersSection
                     footer
@@ -33,6 +45,17 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .tint(blue)
+        .onAppear {
+            transferCoordinator.handleScenePhaseActive()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                transferCoordinator.handleScenePhaseActive()
+            }
+        }
+        .onOpenURL { url in
+            transferCoordinator.handleIncomingURL(url)
+        }
     }
 
     private var background: some View {
@@ -266,9 +289,9 @@ struct ContentView: View {
         Group {
             if let code = bluetooth.pendingPairingCode {
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionLabel("SICHERE KOPPLUNG")
+                    sectionLabel("SAS-VERIFIZIERUNG ERFORDERLICH")
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Vergleiche diesen Code mit dem anderen Gerät.")
+                        Text("Vergleiche diesen Code auf beiden Geräten. Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen.")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(ink)
                         Text(code)
@@ -277,8 +300,8 @@ struct ContentView: View {
                             .foregroundStyle(blue)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .accessibilityLabel("Sicherheitscode \\(code)")
-                        Text("Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen. Der Code authentifiziert die erste Kopplung.")
+                            .accessibilityLabel("Sicherheitscode \(code)")
+                        Text("Eine bloße Geräteauswahl gilt nicht als Vertrauensentscheidung. Ohne übereinstimmenden Code wird keine Datei übertragen.")
                             .font(.system(size: 12))
                             .foregroundStyle(ink.opacity(0.65))
                         HStack(spacing: 10) {
@@ -533,7 +556,7 @@ struct ContentView: View {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func liquidGlass(cornerRadius: CGFloat) -> some View {
         if #available(iOS 26.0, *) {
