@@ -10,6 +10,34 @@ final class IOSNoiseCoreTests: XCTestCase {
         XCTAssertEqual(first.publicKey, second.publicKey)
     }
 
+    func testMissingIdentityWithExistingTrustPinsFailsClosed() throws {
+        let backend = InMemoryIOSNoiseKeychain()
+        _ = try backend.add(
+            service: "com.tomologaming.ecosys.noise.trust.v1",
+            account: "existing-peer",
+            data: Data(repeating: 0x42, count: 32)
+        )
+        let store = IOSNoiseIdentityStore(backend: backend)
+
+        XCTAssertThrowsError(try store.loadOrCreateIdentity()) { error in
+            guard let noiseError = error as? IOSNoiseError,
+                  case .invalidIdentity = noiseError else {
+                return XCTFail("Expected missing identity to fail closed, got: \(error)")
+            }
+        }
+    }
+
+    func testPairingAttemptLimiterAllowsFiveAttemptsThenBlocksUntilWindowExpires() {
+        let limiter = IOSPairingAttemptLimiter()
+        let start: TimeInterval = 1_000
+
+        for offset in 0..<5 {
+            XCTAssertTrue(limiter.tryAcquire(peerID: "test-peer", now: start + Double(offset)))
+        }
+        XCTAssertFalse(limiter.tryAcquire(peerID: "test-peer", now: start + 5))
+        XCTAssertTrue(limiter.tryAcquire(peerID: "test-peer", now: start + 601))
+    }
+
     func testNoiseXXPairingAndEncryptedFrameRoundTrip() throws {
         var initiatorIdentity = try generateIdentity()
         var responderIdentity = try generateIdentity()

@@ -1,3 +1,23 @@
 <resources>
     <string name="app_name">Ecosys</string>
+    <string name="app_tagline">PRIVAT. DIREKT. DEINS.</string>
+    <string name="app_subtitle">Geräte verbinden sich direkt – ohne Cloud, ohne Konto.</string>
+    <string name="brand_mark_description">Ecosys App-Symbol</string>
+    <string name="devices_illustration_description">Smartphone, Tablet und Computer sind sicher miteinander synchronisiert</string>
+    <string name="content_this_device">Dieses Gerät</string>
+    <string name="content_nearby">Geräte in der Nähe</string>
+    <string name="content_connection">Verbindung</string>
+    <string name="content_clipboard">Zwischenablage</string>
+    <string name="content_known_peers">Bekannte Geräte</string>
+    <string name="content_activity">Aktivität</string>
+    <string name="content_overview">Überblick</string>
+    <string name="cd_status">Verbindungsstatus</string>
+    <string name="cd_scan_devices">Nach Ecosys-Geräten in der Nähe suchen</string>
+    <string name="cd_connect_device">Mit diesem Gerät verbinden</string>
+    <string name="cd_send_text">Verschlüsselte Textnachricht senden</string>
+    <string name="cd_disconnect">Verbindung trennen</string>
+    <string name="cd_make_discoverable">Dieses Gerät für andere Ecosys-Geräte sichtbar machen</string>
+    <string name="cd_message_input">Nachricht eingeben</string>
+    <string name="cd_scan_progress">Suche läuft</string>
+    <string name="cd_security_state">Sicherheitsstatus des Kanals</string>
 </resources>

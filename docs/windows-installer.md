@@ -63,14 +63,15 @@ dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x6
 if (-not (Test-Path "dist/publish/ecosys_core.dll")) { throw "ecosys_core.dll is missing from publish output." }
 ~~~
 
-Then build the installers with Inno Setup 7:
+Generate the branded wizard bitmaps from the repository's Ecosys logo, then build the installers with Inno Setup 7:
 
 ~~~powershell
+./installer/create-wizard-assets.ps1
 & "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" /DOfflineMode /FEcosys-Offline-Setup installer/Ecosys.iss
 & "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" installer/Ecosys.iss
 ~~~
 
-Output lands in `installer/Output`.
+Output lands in `installer/Output`. The release workflow generates the same artwork before compiling both installer variants.
 
 ## Verified install cycle
 

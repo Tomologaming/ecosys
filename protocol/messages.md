@@ -31,7 +31,7 @@ guessing the field layout from the envelope.
 
 ## Validation implementation boundary
 
-The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text` and `receipt`; it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes and capability lists to 32 entries. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now provide a user-initiated text send path; each outbound envelope is encoded by the shared Rust encoder and encrypted by the authorized Rust session.
+The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text`, `receipt` and the bounded file-transfer control/data messages (`file.start`, `file.accept`, `file.reject`, `file.chunk`, `file.complete`); it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes, capability lists to 32 entries and file chunks to 32 KiB of decoded data. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now provide a user-initiated text send path; each outbound envelope is encoded by the shared Rust encoder and encrypted by the authorized Rust session.
 
 ## Core messages
 
@@ -112,44 +112,67 @@ Rules:
 
 ## File transfer
 
-File transfer schemas remain a future application-layer feature. Local file selection/staging on
-iOS and Web does not imply secure transfer capability.
+File transfer uses the existing authenticated Noise session only. The receiver MUST show the
+offer and obtain explicit user approval before creating/writing its quarantine file. The Rust
+core provides a transport-independent receiver state machine; platform adapters remain
+responsible for private quarantine storage, cleanup on failure, and publishing a verified file
+only after successful completion.
 
 ### file.start
 
 ```json
-{ "transferId": "8f6c...", "fileName": "foto.jpg", "size": 184320, "chunks": 180 }
+{ "transferId": "8f6c...", "fileName": "foto.jpg", "size": 184320, "chunks": 6, "sha256": "<64 lowercase hex characters>" }
 ```
 
-- `transferId`: opaque identifier for this transfer
-- `fileName`: display name; receivers MUST sanitise it before using it as a path
-- `size`: exact byte length of the file
-- `chunks`: number of `file.chunk` messages that follow
+- `transferId`: unique ASCII transfer identifier (maximum 128 bytes)
+- `fileName`: display name only; reject path separators, control characters, colon, dot names,
+  hidden names and names longer than 255 UTF-8 bytes. Never use a peer-supplied name as a path.
+- `size`: exact byte length; maximum 100 MiB
+- `chunks`: exact number of chunks, calculated using 32 KiB chunks (zero for an empty file)
+- `sha256`: lowercase hexadecimal SHA-256 digest of the complete original file
 
 ### file.chunk
 
 ```json
-{ "transferId": "8f6c...", "index": 0, "data": "iVBORw0KGgo=" }
+{ "transferId": "8f6c...", "index": 0, "data": "<base64-encoded binary chunk>" }
 ```
 
-- `index`: zero-based, strictly sequential
-- `data`: base64 of the chunk bytes
+- `index`: zero-based and strictly sequential
+- `data`: RFC 4648 standard Base64 (with padding) of one chunk, at most 32 KiB after
+  decoding; every non-final chunk MUST be exactly 32 KiB and the final chunk MUST have the
+  exact remaining length. The complete JSON envelope MUST remain within the 60 KiB envelope
+  limit. A platform MUST NOT split or send plaintext chunks outside Noise.
 
-Receivers MUST reject a chunk whose `transferId` or `index` does not match the expected next
-chunk, and MUST abort the transfer on a gap rather than buffering ambiguous data.
+Receivers MUST reject a chunk whose `transferId` or `index` does not match the active transfer.
+They MUST reject gaps, duplicates, empty chunks (except that empty files have no chunks), excess
+bytes and chunks with an incorrect length. Do not buffer out-of-order chunks.
+
+### file.accept / file.reject
+
+After showing the offer, the receiver sends exactly one response for the active transfer:
+`file.accept` or `file.reject`, with payload `{ "transferId": "8f6c..." }`.
+The receiver MUST NOT create its quarantine file or accept chunks before local user consent.
+An unknown transfer ID or duplicate response MUST fail closed.
 
 ### file.complete
 
 ```json
-{ "transferId": "8f6c..." }
+{ "transferId": "8f6c...", "sha256": "<64 lowercase hex characters>" }
 ```
 
-A receiver MUST verify that all announced chunks arrived and that the reassembled length equals
-`size` before accepting the file.
+The receiver MUST verify the exact announced byte count and SHA-256 digest before marking the
+transfer verified. The digest MUST equal the digest announced in `file.start` and independently
+computed over the bytes actually written to quarantine. On cancellation, disconnect, write error, malformed chunk or digest mismatch,
+the platform MUST delete the quarantine file and MUST NOT expose or open the partial file.
+Resume is not part of this initial protocol slice.
 
-These are message schemas only; the live authenticated file-transfer path, receiver-side quarantine,
-resume, and integrity-verification lifecycle are not implemented. Never send file chunks over the
-legacy plaintext transport.
+The Rust `FileTransferReceiver` validates the offer, requires an explicit `accept()` call,
+validates sequential chunk sizes and incrementally hashes accepted chunk bytes without buffering
+the file in memory. The platform MUST call `accept_chunk` before writing each chunk to quarantine
+and call `finish` before publishing it. A failed `finish` is terminal. This core state machine
+does not yet provide the JSON envelope dispatcher, sender implementation, platform quarantine
+storage, or iOS UI; those are separate integration steps. File data and control messages MUST
+remain inside authenticated encrypted Noise frames. Never use a plaintext or ECS1 fallback.
 
 ## BLE transport framing (ECS1)
 

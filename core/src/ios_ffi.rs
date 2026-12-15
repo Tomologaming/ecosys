@@ -12,6 +12,7 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
+    file_transfer::{FileOffer, FileTransferReceiver},
     generate_static_keypair,
     message::{encode_delivery_receipt, encode_text_message},
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
@@ -50,6 +51,10 @@ pub struct EcosysIOSPending {
 
 pub struct EcosysIOSSession {
     inner: SecureSession,
+}
+
+pub struct EcosysIOSFileReceiver {
+    inner: FileTransferReceiver,
 }
 
 fn status<F>(operation: F) -> i32
@@ -454,6 +459,76 @@ pub unsafe extern "C" fn ecosys_ios_session_free(handle: *mut EcosysIOSSession) 
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }
+}
+
+
+/// Construct a bounded file receiver from an already authenticated file.start offer.
+/// The platform MUST ask the user before calling accept or creating a quarantine file.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_new(
+    transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize,
+    size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize,
+) -> *mut EcosysIOSFileReceiver {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        let transfer_id = std::str::from_utf8(input(transfer_id, transfer_id_len).ok()?).ok()?;
+        let file_name = std::str::from_utf8(input(file_name, file_name_len).ok()?).ok()?;
+        let sha256 = std::str::from_utf8(input(sha256, sha256_len).ok()?).ok()?;
+        let offer = FileOffer {
+            transfer_id: transfer_id.to_owned(),
+            file_name: file_name.to_owned(),
+            size,
+            chunks,
+            sha256: sha256.to_owned(),
+        };
+        let inner = FileTransferReceiver::new(offer).ok()?;
+        Some(Box::into_raw(Box::new(EcosysIOSFileReceiver { inner })))
+    })) {
+        Ok(Some(handle)) => handle,
+        _ => ptr::null_mut(),
+    }
+}
+
+/// Open the receiver state only after explicit local user consent.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_accept(handle: *mut EcosysIOSFileReceiver) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() { return Err(INVALID_ARGUMENT); }
+        core_status((*handle).inner.accept())?;
+        Ok(())
+    })
+}
+
+/// Validate and hash the next plaintext chunk before the platform writes it to quarantine.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk(
+    handle: *mut EcosysIOSFileReceiver,
+    index: u32,
+    data: *const u8,
+    data_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() { return Err(INVALID_ARGUMENT); }
+        let data = input(data, data_len)?;
+        core_status((*handle).inner.accept_chunk(index, data))?;
+        Ok(())
+    })
+}
+
+/// Verify exact length and SHA-256 after all chunks have been written.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_finish(handle: *mut EcosysIOSFileReceiver) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() { return Err(INVALID_ARGUMENT); }
+        core_status((*handle).inner.finish())?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_free(handle: *mut EcosysIOSFileReceiver) {
+    if !handle.is_null() { drop(Box::from_raw(handle)); }
 }
 
 /// All buffers returned by this ABI must be released with this function.

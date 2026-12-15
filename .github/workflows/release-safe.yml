@@ -19,7 +19,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: safe-release-${{ inputs.version }}
@@ -111,11 +111,25 @@ jobs:
           if (-not (Select-String -Path "installer/Ecosys.iss" -SimpleMatch "#define SafeArchiveName" -Quiet)) {
             throw "This branch does not yet contain the versioned Windows installer. Run Promote Main to Safe first, or choose a branch with the new release configuration."
           }
+          if (-not (Test-Path "installer/create-wizard-assets.ps1")) {
+            throw "This branch is missing the branded installer artwork generator. Run Promote Main to Safe first."
+          }
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust dependencies and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: windows-rust-${{ runner.os }}-${{ hashFiles('core/Cargo.toml') }}
+          restore-keys: |
+            windows-rust-${{ runner.os }}-
 
       - name: Test shared Rust core
         run: cargo test --manifest-path core/Cargo.toml
@@ -452,6 +466,10 @@ jobs:
           Write-Host "Using Inno Setup 7 compiler: $iscc (version $(Get-InnoSetupVersion $iscc))"
           "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
+      - name: Generate branded installer artwork
+        shell: pwsh
+        run: ./installer/create-wizard-assets.ps1
+
       - name: Build online installer
         shell: pwsh
         env:
@@ -630,15 +648,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ios/Ecosys/Assets.xcassets/AppIcon.appiconset
-          ICON="icon/ecosys.png"
+          # App icons must be edge-to-edge and opaque: iOS applies its own rounded
+          # mask. icon/ecosys-appicon-1024.png is the square, opaque rendering of
+          # icon/ecosys.svg, so copy it instead of resampling the rounded master.
+          ICON="icon/ecosys-appicon-1024.png"
           TARGET="ios/Ecosys/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
           test -s "$ICON"
-          sips --resampleHeightWidth 1024 1024 "$ICON" --out "$TARGET" >/dev/null
+          cp "$ICON" "$TARGET"
           test -s "$TARGET"
           WIDTH="$(sips -g pixelWidth "$TARGET" | awk '/pixelWidth/ {print $2}')"
           HEIGHT="$(sips -g pixelHeight "$TARGET" | awk '/pixelHeight/ {print $2}')"
+          ALPHA="$(sips -g hasAlpha "$TARGET" | awk '/hasAlpha/ {print $2}')"
           test "$WIDTH" = "1024"
           test "$HEIGHT" = "1024"
+          test "$ALPHA" = "no"
           file "$TARGET"
 
       - name: Verify project and scheme
@@ -728,6 +751,8 @@ jobs:
     name: Publish GitHub release
     needs: [prepare, windows, android, ios]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download platform release files
         uses: actions/download-artifact@v4

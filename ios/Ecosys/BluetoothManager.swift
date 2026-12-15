@@ -52,6 +52,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var txCharacteristic: CBCharacteristic?
     private var rxCharacteristic: CBCharacteristic?
     private let noiseIdentityStore = IOSNoiseIdentityStore()
+    private let pairingAttemptLimiter = IOSPairingAttemptLimiter()
     private var noiseHandshake: IOSNoiseHandshake?
     private var pendingNoiseSession: IOSNoisePendingSession?
     private var secureNoiseSession: IOSNoiseSecureSession?
@@ -119,6 +120,10 @@ final class BluetoothManager: NSObject, ObservableObject {
             return
         }
 
+        guard pairingAttemptLimiter.tryAcquire(peerID: device.peripheral.identifier.uuidString) else {
+            status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
+            return
+        }
         status = "Verbinde mit \(device.name)…"
         connected = device.peripheral
         txCharacteristic = nil
@@ -711,6 +716,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         guard characteristic.uuid == Self.rxUUID else { return }
         if let activePeripheralCentralID, activePeripheralCentralID != central.identifier {
             status = "Ein anderes Gerät verwendet bereits die sichere BLE-Verbindung."
+            return
+        }
+        guard pairingAttemptLimiter.tryAcquire(peerID: central.identifier.uuidString) else {
+            status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
         activePeripheralCentralID = central.identifier

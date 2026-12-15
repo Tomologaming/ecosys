@@ -3,6 +3,7 @@
 #define AppVersion "0.1.0"
 #endif
 #define AppPublisher "Ecosys Open Source"
+#define AppUrl "https://github.com/Tomologaming/ecosys"
 #define AppExeName "Ecosys.Windows.exe"
 #define AppId "{{B7E2D4A8-8C1B-4D0D-9B3C-ECOSYS000001}"
 #define SafeArchiveName "Ecosys-Windows-{#AppVersion}.zip"
@@ -16,6 +17,11 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
+AppPublisherURL={#AppUrl}
+AppSupportURL={#AppUrl}/issues
+AppUpdatesURL={#AppUrl}/releases
+VersionInfoDescription=Ecosys secure device connectivity
+VersionInfoProductName=Ecosys
 DefaultDirName={localappdata}\Programs\Ecosys
 DefaultGroupName=Ecosys
 DisableProgramGroupPage=yes
@@ -25,6 +31,11 @@ OutputBaseFilename=Ecosys-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=assets\wizard-sidebar.bmp
+WizardSmallImageFile=assets\wizard-small.bmp
+WizardImageStretch=no
+WizardResizable=no
+ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\windows\Ecosys.Windows\Assets\ecosys.ico
 SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
@@ -37,8 +48,24 @@ MinVersion=10.0.17763
 ArchiveExtraction=full
 
 [Languages]
-Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+
+[CustomMessages]
+en.LaunchEcosys=Launch Ecosys
+de.LaunchEcosys=Ecosys starten
+en.DownloadDescription=The latest Ecosys version will be downloaded securely.
+de.DownloadDescription=Die aktuelle Ecosys-Version wird sicher heruntergeladen.
+en.ChecksumReadError=The download checksum could not be read.
+de.ChecksumReadError=Die Prüfsumme konnte nicht gelesen werden.
+en.ChecksumFormatError=The checksum has an invalid format.
+de.ChecksumFormatError=Die Prüfsumme hat ein ungültiges Format.
+en.ArchiveMissingApp=The archive does not contain the Ecosys application.
+de.ArchiveMissingApp=Das Archiv enthält die Ecosys-Anwendung nicht.
+en.DownloadFailed=Ecosys could not be downloaded or installed.
+de.DownloadFailed=Ecosys konnte nicht heruntergeladen oder installiert werden.
+en.DownloadRetry=Check your internet connection and try again.
+de.DownloadRetry=Bitte prüfe deine Internetverbindung und versuche es erneut.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -53,12 +80,18 @@ Name: "{group}\Ecosys"; Filename: "{app}\{#AppExeName}"
 Name: "{autodesktop}\Ecosys"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Ecosys starten"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchEcosys}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The online installer writes the payload with Pascal code, so Inno Setup does not
 ; track those files. Remove the whole application directory on uninstall.
 Type: filesandordirs; Name: "{app}"
+
+[Messages]
+en.WelcomeLabel1=Welcome to [name] Setup
+en.WelcomeLabel2=Install Ecosys to connect your devices directly and securely.
+de.WelcomeLabel1=Willkommen beim [name]-Setup
+de.WelcomeLabel2=Installiere Ecosys, um deine Geräte direkt und sicher zu verbinden.
 
 [Code]
 #ifdef OfflineMode
@@ -84,7 +117,7 @@ procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage(
     SetupMessage(msgWizardPreparing),
-    'Die aktuelle Ecosys-Version wird heruntergeladen.',
+    CustomMessage('DownloadDescription'),
     @OnDownloadProgress);
 end;
 
@@ -126,10 +159,10 @@ begin
       DownloadPage.Download;
       ChecksumPath := ExpandConstant('{tmp}\' + ArchiveName + '.sha256');
       if not LoadStringFromFile(ChecksumPath, ChecksumContents) then
-        RaiseException('Die Prüfsumme konnte nicht gelesen werden.');
+        RaiseException(CustomMessage('ChecksumReadError'));
       ExpectedHash := Trim(String(ChecksumContents));
       if not IsSha256Hex(ExpectedHash) then
-        RaiseException('Die Prüfsumme hat ein unerwartetes Format.');
+        RaiseException(CustomMessage('ChecksumFormatError'));
 
       DownloadPage.Clear;
       DownloadPage.Add(SafeAssetUrl, ArchiveName, ExpectedHash);
@@ -140,10 +173,9 @@ begin
       ExtractArchive(ArchivePath, ExpandConstant('{app}'), '', True, nil);
 
       if not FileExists(ExpandConstant('{app}\{#AppExeName}')) then
-        RaiseException('Das Archiv enthielt die Ecosys-Anwendung nicht.');
+        RaiseException(CustomMessage('ArchiveMissingApp'));
     except
-      MsgBox('Die Ecosys-Version konnte nicht heruntergeladen oder entpackt werden.'#13#13 +
-             'Bitte prüfe deine Internetverbindung und versuche es erneut.', mbCriticalError, MB_OK);
+      MsgBox(CustomMessage('DownloadFailed') + #13#13 + CustomMessage('DownloadRetry'), mbCriticalError, MB_OK);
       Result := False;
     end;
   finally

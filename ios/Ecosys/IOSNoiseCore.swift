@@ -36,6 +36,47 @@ enum IOSNoiseRole: UInt32 {
     case responder = 1
 }
 
+/// In-memory throttle for repeated pairing attempts. The transport identifier is
+/// only a rate-limit key (it is not an authenticated identity or trust pin).
+/// Five attempts per peer per ten minutes are allowed; stale entries are pruned
+/// and the table is bounded so arbitrary peer identifiers cannot grow memory use.
+final class IOSPairingAttemptLimiter {
+    private let lock = NSLock()
+    private var attempts: [String: [TimeInterval]] = [:]
+    private let maximumPeers = 256
+    private let maximumAttempts = 5
+    private let window: TimeInterval = 10 * 60
+
+    func tryAcquire(peerID: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        let key = peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return false }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let cutoff = now - window
+        for existingKey in Array(attempts.keys) {
+            let recent = (attempts[existingKey] ?? []).filter { $0 > cutoff }
+            if recent.isEmpty {
+                attempts.removeValue(forKey: existingKey)
+            } else {
+                attempts[existingKey] = recent
+            }
+        }
+
+        guard attempts[key] != nil || attempts.count < maximumPeers else {
+            return false
+        }
+        var recent = attempts[key] ?? []
+        guard recent.count < maximumAttempts else {
+            return false
+        }
+        recent.append(now)
+        attempts[key] = recent
+        return true
+    }
+}
+
 struct IOSNoiseIdentity {
     let publicKey: Data
 }
@@ -141,6 +182,14 @@ final class IOSNoiseIdentityStore {
         if var record = try backend.read(service: identityService, account: identityAccount) {
             defer { wipe(&record) }
             return try identity(from: record)
+        }
+
+        // A missing local identity alongside existing trust pins indicates that
+        // this device previously had a cryptographic identity. Generating a new
+        // key here would silently rotate the device identity and strand its pins.
+        // Fail closed; recovery must be an explicit, user-visible operation.
+        guard try trustedStaticKeys().isEmpty else {
+            throw IOSNoiseError.invalidIdentity
         }
 
         var publicKey = [UInt8](repeating: 0, count: 32)
@@ -585,7 +634,7 @@ final class IOSNoiseCoreStatus: ObservableObject {
     }
 }
 
-private func checkCore(_ result: Int32) throws {
+func checkCore(_ result: Int32) throws {
     guard result == 0 else {
         throw IOSNoiseError.coreFailure(result)
     }
