@@ -1,47 +1,46 @@
 import UIKit
 import UniformTypeIdentifiers
-import CoreBluetooth
 
-private struct ImportedShare {
-    var text: String?
-    var imageCount = 0
-    var totalBytes = 0
-    var temporaryDirectory: URL?
-}
-
+/// Share Extension handoff UI.
+///
+/// The extension never scans for Bluetooth devices, never opens a Noise
+/// session and never transfers file bytes. It imports selected providers into
+/// the protected App Group inbox, validates names/sizes/SHA-256, writes a
+/// manifest and hands the job to the main app. The main app owns device
+/// selection, SAS verification and the authenticated transfer.
 final class ShareViewController: UIViewController {
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let statusLabel = UILabel()
     private let contentCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let contentLabel = UILabel()
+    private let securityCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let shieldView = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
-    private let sendButton = UIButton(type: .system)
-    private let panicButton = UIButton(type: .system)
+    private let openButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
-    private let scanButton = UIButton(type: .system)
-    private let bluetoothStatusLabel = UILabel()
-    private let devicesStack = UIStackView()
+    private let panicButton = UIButton(type: .system)
+    private let hintLabel = UILabel()
     private let scrollView = UIScrollView()
     private let spinner = UIActivityIndicatorView(style: .large)
     private let gradient = CAGradientLayer()
-    private var imported = ImportedShare()
-    private var isCancelled = false
-    private var temporaryFiles: [URL] = []
-    private var central: CBCentralManager!
-    private var discoveredDevices: [UUID: (name: String, peripheral: CBPeripheral)] = [:]
-    private var selectedDeviceID: UUID?
-    private var scanGeneration = 0
-    private let ecosysServiceUUID = CBUUID(string: "6E6F4D4F-0002-4D4F-4D4F-45434F595300")
 
     private let accent = UIColor(red: 0.30, green: 0.78, blue: 0.98, alpha: 1)
     private let muted = UIColor(red: 0.69, green: 0.77, blue: 0.86, alpha: 1)
 
+    private var inboxStore: ShareInboxStore?
+    private var stagingDirectory: URL?
+    private var pendingTransferID: String?
+    private var importedItems: [ShareHandoffItem] = []
+    private var providersToImport: [NSItemProvider] = []
+    private var currentProviderIndex = 0
+    private var totalImportedBytes: Int64 = 0
+    private var isCancelled = false
+    private var hasAttemptedAutoOpen = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         buildInterface()
-        central = CBCentralManager(delegate: self, queue: .main)
-        importSelectedContent()
+        beginImport()
     }
 
     override func viewDidLayoutSubviews() {
@@ -73,9 +72,12 @@ final class ShareViewController: UIViewController {
         subtitleLabel.text = "PRIVAT. DIREKT. DEINS."
         subtitleLabel.font = .systemFont(ofSize: 10, weight: .bold)
         subtitleLabel.textColor = accent
-        subtitleLabel.attributedText = NSAttributedString(string: "PRIVAT. DIREKT. DEINS.", attributes: [.kern: 2])
+        subtitleLabel.attributedText = NSAttributedString(
+            string: "PRIVAT. DIREKT. DEINS.",
+            attributes: [.kern: 2]
+        )
 
-        statusLabel.text = "Geteilten Inhalt wird vorbereitet …"
+        statusLabel.text = "Geteilte Inhalte werden sicher importiert …"
         statusLabel.font = .systemFont(ofSize: 14, weight: .medium)
         statusLabel.textColor = muted
         statusLabel.numberOfLines = 0
@@ -101,11 +103,11 @@ final class ShareViewController: UIViewController {
         shieldView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
 
         let securityTitle = UILabel()
-        securityTitle.text = "Sicherheitsstatus"
+        securityTitle.text = "Sichere Übergabe an die Haupt-App"
         securityTitle.font = .systemFont(ofSize: 14, weight: .semibold)
         securityTitle.textColor = .white
         let securityDetail = UILabel()
-        securityDetail.text = "Lokale Vorschau aktiv · verschlüsselte Gerätesitzung noch nicht verfügbar"
+        securityDetail.text = "Inhalte liegen nur im geschützten Ecosys-App-Group-Ordner. Geräteauswahl, Noise-XX-Handshake, SAS-Bestätigung und Dateiübertragung finden ausschließlich in der Ecosys-Haupt-App statt."
         securityDetail.font = .systemFont(ofSize: 12)
         securityDetail.textColor = muted
         securityDetail.numberOfLines = 0
@@ -117,7 +119,6 @@ final class ShareViewController: UIViewController {
         securityRow.alignment = .center
         securityRow.spacing = 12
         securityRow.translatesAutoresizingMaskIntoConstraints = false
-        let securityCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
         securityCard.layer.cornerRadius = 18
         securityCard.clipsToBounds = true
         securityCard.contentView.addSubview(securityRow)
@@ -133,45 +134,24 @@ final class ShareViewController: UIViewController {
         spinner.color = accent
         spinner.startAnimating()
 
-        let devicesTitle = UILabel()
-        devicesTitle.text = "GERÄTE IN DER NÄHE"
-        devicesTitle.font = .systemFont(ofSize: 10, weight: .bold)
-        devicesTitle.textColor = accent
-        devicesTitle.attributedText = NSAttributedString(string: "GERÄTE IN DER NÄHE", attributes: [.kern: 1.5])
-        bluetoothStatusLabel.text = "Bluetooth wird initialisiert …"
-        bluetoothStatusLabel.font = .systemFont(ofSize: 12, weight: .medium)
-        bluetoothStatusLabel.textColor = muted
-        bluetoothStatusLabel.numberOfLines = 0
-        devicesStack.axis = .vertical
-        devicesStack.spacing = 8
-        styleButton(scanButton, title: "Erneut suchen", symbol: "arrow.clockwise")
-        scanButton.addTarget(self, action: #selector(scanAgain), for: .touchUpInside)
-        let discoveryStack = UIStackView(arrangedSubviews: [devicesTitle, bluetoothStatusLabel, devicesStack, scanButton])
-        discoveryStack.axis = .vertical
-        discoveryStack.spacing = 10
-        discoveryStack.translatesAutoresizingMaskIntoConstraints = false
-        let discoveryCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-        discoveryCard.layer.cornerRadius = 18
-        discoveryCard.clipsToBounds = true
-        discoveryCard.contentView.addSubview(discoveryStack)
-        NSLayoutConstraint.activate([
-            discoveryStack.leadingAnchor.constraint(equalTo: discoveryCard.contentView.leadingAnchor, constant: 16),
-            discoveryStack.trailingAnchor.constraint(equalTo: discoveryCard.contentView.trailingAnchor, constant: -16),
-            discoveryStack.topAnchor.constraint(equalTo: discoveryCard.contentView.topAnchor, constant: 16),
-            discoveryStack.bottomAnchor.constraint(equalTo: discoveryCard.contentView.bottomAnchor, constant: -16),
-            scanButton.heightAnchor.constraint(equalToConstant: 42)
-        ])
+        styleButton(openButton, title: "In Ecosys öffnen", symbol: "arrow.up.forward.app.fill")
+        openButton.isEnabled = false
+        openButton.alpha = 0.48
+        openButton.addTarget(self, action: #selector(openHostApp), for: .touchUpInside)
 
-        styleButton(sendButton, title: "Sicheres Senden", symbol: "arrow.up.right")
-        sendButton.isEnabled = false
-        sendButton.alpha = 0.48
-        sendButton.addTarget(self, action: #selector(sendUnavailable), for: .touchUpInside)
-        styleButton(panicButton, title: "Panik · abbrechen & löschen", symbol: "xmark.shield.fill", destructive: true)
+        styleButton(panicButton, title: "Panik · Auftrag löschen", symbol: "xmark.shield.fill", destructive: true)
         panicButton.addTarget(self, action: #selector(panic), for: .touchUpInside)
-        closeButton.setTitle("Schließen", for: .normal)
+
+        closeButton.setTitle("Schließen · Auftrag bleibt erhalten", for: .normal)
         closeButton.setTitleColor(muted, for: .normal)
         closeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
         closeButton.addTarget(self, action: #selector(closeShare), for: .touchUpInside)
+
+        hintLabel.text = "Die Haupt-App übernimmt den Auftrag auch dann, wenn sie vorher nicht geöffnet war. Schließen löscht den vorbereiteten Auftrag nicht."
+        hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        hintLabel.textColor = muted.withAlphaComponent(0.8)
+        hintLabel.numberOfLines = 0
+        hintLabel.textAlignment = .center
 
         let brandRow = UIStackView(arrangedSubviews: [brand, titleLabel])
         brandRow.axis = .horizontal
@@ -182,11 +162,11 @@ final class ShareViewController: UIViewController {
         header.spacing = 5
 
         let stack = UIStackView(arrangedSubviews: [
-            header, statusLabel, spinner, contentCard, discoveryCard, securityCard, sendButton, panicButton, closeButton
+            header, statusLabel, spinner, contentCard, securityCard, openButton, hintLabel, panicButton, closeButton
         ])
         stack.axis = .vertical
         stack.alignment = .fill
-        stack.spacing = 18
+        stack.spacing = 16
         stack.setCustomSpacing(26, after: header)
         stack.setCustomSpacing(8, after: statusLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -205,12 +185,12 @@ final class ShareViewController: UIViewController {
             stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
             stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -12),
             stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -44),
-            sendButton.heightAnchor.constraint(equalToConstant: 52),
+            openButton.heightAnchor.constraint(equalToConstant: 52),
             panicButton.heightAnchor.constraint(equalToConstant: 48)
         ])
         stack.alpha = 0
         stack.transform = CGAffineTransform(translationX: 0, y: 14)
-        UIView.animate(withDuration: 0.55, delay: 0.05, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
+        UIView.animate(withDuration: 0.45, delay: 0.03, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
             stack.alpha = 1
             stack.transform = .identity
         }
@@ -230,219 +210,415 @@ final class ShareViewController: UIViewController {
         button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
     }
 
-    @objc private func scanAgain() {
-        guard central.state == .poweredOn else {
-            bluetoothStatusLabel.text = bluetoothUnavailableMessage(for: central.state)
+    // MARK: - Import orchestration (main actor)
+
+    private func beginImport() {
+        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
+            .flatMap { $0.attachments ?? [] }
+        providersToImport = providers
+        guard !providers.isEmpty else {
+            finishImport(error: "Kein teilbarer Inhalt gefunden.")
             return
         }
-        scanForEcosysDevices()
-    }
-
-    private func scanForEcosysDevices() {
-        guard central.state == .poweredOn else { return }
-        scanGeneration += 1
-        let generation = scanGeneration
-        discoveredDevices.removeAll()
-        selectedDeviceID = nil
-        renderDiscoveredDevices()
-        bluetoothStatusLabel.text = "Suche nach Ecosys-Geräten …"
-        scanButton.isEnabled = false
-        scanButton.alpha = 0.6
-        central.stopScan()
-        // Match BluetoothManager: scan without a service filter because some Windows
-        // BLE stacks omit the service UUID from the first advertisement.
-        central.scanForPeripherals(withServices: nil, options: [
-            CBCentralManagerScanOptionAllowDuplicatesKey: false
-        ])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.scanGeneration == generation else { return }
-            self.central.stopScan()
-            self.scanButton.isEnabled = true
-            self.scanButton.alpha = 1
-            self.bluetoothStatusLabel.text = self.discoveredDevices.isEmpty
-                ? "Keine Ecosys-Geräte gefunden. Prüfe Bluetooth auf dem anderen Gerät."
-                : "\(self.discoveredDevices.count) Ecosys-Gerät(e) gefunden · noch nicht authentifiziert"
-        }
-    }
-
-    private func bluetoothUnavailableMessage(for state: CBManagerState) -> String {
-        switch state {
-        case .poweredOff: return "Bluetooth ist ausgeschaltet."
-        case .unauthorized: return "Bluetooth-Berechtigung fehlt. Bitte in iOS-Einstellungen erlauben."
-        case .unsupported: return "Bluetooth LE wird nicht unterstützt."
-        case .resetting, .unknown: return "Bluetooth wird initialisiert …"
-        case .poweredOn: return "Bluetooth bereit."
-        @unknown default: return "Bluetooth-Status nicht verfügbar."
-        }
-    }
-
-    private func renderDiscoveredDevices() {
-        devicesStack.arrangedSubviews.forEach { view in
-            devicesStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        let sorted = discoveredDevices.values.sorted {
-            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-        }
-        guard !sorted.isEmpty else {
-            let empty = UILabel()
-            empty.text = "Noch keine Geräte gefunden"
-            empty.font = .systemFont(ofSize: 12)
-            empty.textColor = muted
-            devicesStack.addArrangedSubview(empty)
+        guard providers.count <= ShareHandoffConstants.maxItems else {
+            finishImport(error: "Es wurden zu viele Inhalte ausgewählt (maximal \(ShareHandoffConstants.maxItems)).")
             return
         }
-        for item in sorted {
-            let id = item.peripheral.identifier
-            var config = UIButton.Configuration.filled()
-            config.cornerStyle = .large
-            config.image = UIImage(systemName: "laptopcomputer.and.iphone")
-            config.imagePadding = 10
-            config.title = item.name
-            config.subtitle = selectedDeviceID == id
-                ? "Ausgewählt · noch nicht authentifiziert"
-                : "Bluetooth LE · noch nicht authentifiziert"
-            config.baseBackgroundColor = selectedDeviceID == id
-                ? accent.withAlphaComponent(0.22)
-                : UIColor.white.withAlphaComponent(0.06)
-            config.baseForegroundColor = .white
-            config.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 12, bottom: 11, trailing: 12)
-            let button = UIButton(configuration: config)
-            button.contentHorizontalAlignment = .leading
-            button.addAction(UIAction { [weak self] _ in
-                self?.selectedDeviceID = id
-                self?.renderDiscoveredDevices()
-                self?.bluetoothStatusLabel.text = "\(item.name) ausgewählt. Eine sichere Sitzung ist noch nicht verfügbar."
-            }, for: .touchUpInside)
-            devicesStack.addArrangedSubview(button)
-        }
-    }
-
-    private func importSelectedContent() {
-        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        let group = DispatchGroup()
-        let lock = NSLock()
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EcosysShare-" + UUID().uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            imported.temporaryDirectory = directory
+            let store = try ShareInboxStore()
+            store.purgeStaleStagingDirectories()
+            let staging = try store.createStagingDirectory()
+            inboxStore = store
+            stagingDirectory = staging
+            processNextProvider()
         } catch {
-            showImportError("Temporärer Speicher konnte nicht vorbereitet werden.")
+            finishImport(error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    private func processNextProvider() {
+        guard !isCancelled else { return }
+        guard currentProviderIndex < providersToImport.count else {
+            finalizeImport()
+            return
+        }
+        guard let store = inboxStore, let staging = stagingDirectory else {
+            finishImport(error: ShareHandoffError.appGroupUnavailable.localizedDescription)
+            return
+        }
+        let provider = providersToImport[currentProviderIndex]
+        let index = currentProviderIndex
+
+        Self.importProvider(provider: provider, index: index, staging: staging, store: store) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, !self.isCancelled else { return }
+                switch result {
+                case .success(let item):
+                    let nextTotal = self.totalImportedBytes + item.byteCount
+                    guard self.importedItems.count < ShareHandoffConstants.maxItems else {
+                        self.finishImport(error: ShareHandoffError.tooManyItems.localizedDescription)
+                        return
+                    }
+                    guard nextTotal <= ShareHandoffConstants.maxTotalBytes else {
+                        self.finishImport(error: ShareHandoffError.totalTooLarge.localizedDescription)
+                        return
+                    }
+                    self.importedItems.append(item)
+                    self.totalImportedBytes = nextTotal
+                    self.currentProviderIndex += 1
+                    self.updateImportProgress()
+                    self.processNextProvider()
+                case .failure(let error):
+                    let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.finishImport(error: reason)
+                }
+            }
+        }
+    }
+
+    private func updateImportProgress() {
+        let processed = currentProviderIndex
+        let total = providersToImport.count
+        statusLabel.text = "Inhalte werden geprüft und sicher importiert (\(min(processed + 1, total)) von \(total)) …"
+    }
+
+    private func finalizeImport() {
+        guard !isCancelled, let store = inboxStore, let staging = stagingDirectory else { return }
+        guard !importedItems.isEmpty else {
+            finishImport(error: "Kein unterstützter Datei-, Bild- oder Textinhalt gefunden.")
+            return
+        }
+        let manifest = ShareHandoffManifest(
+            version: ShareHandoffConstants.manifestVersion,
+            transferId: UUID().uuidString.lowercased(),
+            createdAtMillis: ShareHandoffValidator.nowMillis(),
+            items: importedItems
+        )
+        do {
+            try ShareHandoffValidator.validate(manifest)
+            try store.finalizeStagingDirectory(staging, manifest: manifest)
+            stagingDirectory = nil
+            pendingTransferID = manifest.transferId
+            spinner.stopAnimating()
+            statusLabel.text = "Auftrag übernommen. Übergabe an die Ecosys-Haupt-App ist vorbereitet."
+            let lines = manifest.items.map { item -> String in
+                let size = ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file)
+                return "• \(item.fileName) · \(size)"
+            }
+            contentLabel.text = lines.joined(separator: "\n")
+            openButton.isEnabled = true
+            openButton.alpha = 1
+            hintLabel.text = "Wähle in der Ecosys-Haupt-App das Zielgerät. Schließen löscht den Auftrag nicht."
+            attemptOpenHostAppIfNeeded()
+        } catch {
+            finishImport(error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    private func finishImport(error: String) {
+        spinner.stopAnimating()
+        if let store = inboxStore, let staging = stagingDirectory {
+            store.discardStagingDirectory(staging)
+        }
+        stagingDirectory = nil
+        importedItems = []
+        totalImportedBytes = 0
+        statusLabel.text = error
+        contentLabel.text = "Es wurde nichts an die Haupt-App übergeben."
+        openButton.isEnabled = false
+        openButton.alpha = 0.48
+    }
+
+    // MARK: - Background provider import (no UI work on provider queues)
+
+    nonisolated private static func importProvider(
+        provider: NSItemProvider,
+        index: Int,
+        staging: URL,
+        store: ShareInboxStore,
+        completion: @escaping (Result<ShareHandoffItem, Error>) -> Void
+    ) {
+        let fileLikeTypes = provider.registeredTypeIdentifiers.filter { isFileLikeType($0) }
+        if let fileType = fileLikeTypes.first {
+            provider.loadFileRepresentation(forTypeIdentifier: fileType) { url, error in
+                if let url {
+                    let result = Result<ShareHandoffItem, Error> {
+                        try stageFile(
+                            from: url,
+                            provider: provider,
+                            typeIdentifier: fileType,
+                            index: index,
+                            staging: staging,
+                            store: store
+                        )
+                    }
+                    DispatchQueue.main.async { completion(result) }
+                    return
+                }
+                _ = error
+                DispatchQueue.main.async {
+                    importProviderFallback(
+                        provider: provider,
+                        index: index,
+                        staging: staging,
+                        store: store,
+                        completion: completion
+                    )
+                }
+            }
+            return
+        }
+        importProviderFallback(
+            provider: provider,
+            index: index,
+            staging: staging,
+            store: store,
+            completion: completion
+        )
+    }
+
+    nonisolated private static func importProviderFallback(
+        provider: NSItemProvider,
+        index: Int,
+        staging: URL,
+        store: ShareInboxStore,
+        completion: @escaping (Result<ShareHandoffItem, Error>) -> Void
+    ) {
+        // 1. A provider may only expose a file URL.
+        if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                guard let url = item as? URL, url.isFileURL else {
+                    DispatchQueue.main.async {
+                        completion(.failure(ShareHandoffError.missingFile))
+                    }
+                    return
+                }
+                let scoped = url.startAccessingSecurityScopedResource()
+                let result = Result<ShareHandoffItem, Error> {
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try stageFile(
+                        from: url,
+                        provider: provider,
+                        typeIdentifier: provider.registeredTypeIdentifiers.first ?? UTType.data.identifier,
+                        index: index,
+                        staging: staging,
+                        store: store
+                    )
+                }
+                DispatchQueue.main.async { completion(result) }
+            }
             return
         }
 
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] item, error in
-                    defer { group.leave() }
-                    guard let self, !self.isCancelled, error == nil else { return }
-                    let value = (item as? String) ?? (item as? NSString).map { $0 as String }
-                    guard let value, !value.isEmpty, value.utf8.count <= 1_048_576 else { return }
-                    lock.lock()
-                    self.imported.text = [self.imported.text, value].compactMap { $0 }.joined(separator: "\n")
-                    lock.unlock()
+        // 2. Plain text fallback (Notes, Safari selections, etc.).
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let result = Result<ShareHandoffItem, Error> {
+                    let text: String?
+                    if let string = item as? String {
+                        text = string
+                    } else if let attributed = item as? NSAttributedString {
+                        text = attributed.string
+                    } else if let data = item as? Data {
+                        text = String(data: data, encoding: .utf8)
+                    } else {
+                        text = nil
+                    }
+                    guard let text, !text.isEmpty, let data = text.data(using: .utf8) else {
+                        throw ShareHandoffError.missingFile
+                    }
+                    guard Int64(data.count) <= ShareHandoffConstants.maxTextBytes else {
+                        throw ShareHandoffError.itemTooLarge
+                    }
+                    let itemID = UUID().uuidString.lowercased()
+                    let destination = try store.stagedItemURL(in: staging, itemID: itemID)
+                    let written = try ShareHandoffFileIO.writeBounded(
+                        data,
+                        to: destination,
+                        maxBytes: ShareHandoffConstants.maxTextBytes
+                    )
+                    let name = ShareHandoffValidator.sanitizeFileName("Text-\(index + 1).txt", fallbackExtension: "txt")
+                    return ShareHandoffItem(
+                        id: itemID,
+                        fileName: name,
+                        contentType: "text/plain",
+                        byteCount: written.byteCount,
+                        sha256: written.sha256,
+                        kind: .text
+                    )
                 }
+                DispatchQueue.main.async { completion(result) }
             }
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { [weak self] item, error in
-                    defer { group.leave() }
-                    guard let self, !self.isCancelled, error == nil else { return }
-                    do {
-                        let data: Data
-                        if let url = item as? URL { data = try Data(contentsOf: url) }
-                        else if let image = item as? UIImage, let jpeg = image.jpegData(compressionQuality: 0.92) { data = jpeg }
-                        else if let imageData = item as? Data { data = imageData }
-                        else { return }
-                        guard !data.isEmpty, data.count <= 25 * 1024 * 1024 else { return }
-                        let file = directory.appendingPathComponent(UUID().uuidString + ".image")
-                        try data.write(to: file, options: .atomic)
-                        lock.lock()
-                        self.temporaryFiles.append(file)
-                        self.imported.imageCount += 1
-                        self.imported.totalBytes += data.count
-                        lock.unlock()
-                    } catch { }
-                }
-            }
+            return
         }
 
-        group.notify(queue: .main) { [weak self] in
-            guard let self, !self.isCancelled else { return }
-            self.spinner.stopAnimating()
-            guard self.imported.text != nil || self.imported.imageCount > 0 else {
-                self.showImportError("Kein unterstützter Text- oder Bildinhalt gefunden. Einzelne Dateien können zu groß sein.")
+        // 3. Data fallback for images/movies/other binary providers that did not
+        //    expose a file representation.
+        let dataType = provider.registeredTypeIdentifiers.first(where: { identifier in
+            guard let type = UTType(identifier) else { return false }
+            return type.conforms(to: .data) && !type.conforms(to: .url)
+        }) ?? UTType.data.identifier
+        _ = provider.loadDataRepresentation(forTypeIdentifier: dataType) { data, _ in
+            guard let data, !data.isEmpty else {
+                DispatchQueue.main.async {
+                    completion(.failure(ShareHandoffError.missingFile))
+                }
                 return
             }
-            let textSummary = self.imported.text.map { "Text · \($0.count) Zeichen" }
-            let imageSummary = self.imported.imageCount > 0 ? "\(self.imported.imageCount) Bild(er) · \(ByteCountFormatter.string(fromByteCount: Int64(self.imported.totalBytes), countStyle: .file))" : nil
-            self.contentLabel.text = [textSummary, imageSummary].compactMap { $0 }.joined(separator: "\n")
-            self.statusLabel.text = "Inhalt bereit. Wähle ein gefundenes Ecosys-Gerät aus."
-            self.sendButton.isEnabled = false
-            self.sendButton.alpha = 0.48
-            UIView.transition(with: self.contentLabel, duration: 0.3, options: .transitionCrossDissolve) { }
+            let result = Result<ShareHandoffItem, Error> {
+                guard Int64(data.count) <= ShareHandoffConstants.maxFileBytes else {
+                    throw ShareHandoffError.itemTooLarge
+                }
+                let type = UTType(dataType)
+                let fallbackExt = type?.preferredFilenameExtension ?? "bin"
+                let fallbackName = type?.conforms(to: .image) == true
+                    ? "Bild-\(index + 1).\(fallbackExt)"
+                    : "Datei-\(index + 1).\(fallbackExt)"
+                let rawName = provider.suggestedName ?? fallbackName
+                let name = ShareHandoffValidator.sanitizeFileName(rawName, fallbackExtension: fallbackExt)
+                let mime = type?.preferredMIMEType ?? mimeTypeForFileName(name)
+                let contentType = ShareHandoffValidator.isValidContentType(mime) ? mime : "application/octet-stream"
+                let itemID = UUID().uuidString.lowercased()
+                let destination = try store.stagedItemURL(in: staging, itemID: itemID)
+                let written = try ShareHandoffFileIO.writeBounded(
+                    data,
+                    to: destination,
+                    maxBytes: ShareHandoffConstants.maxFileBytes
+                )
+                return ShareHandoffItem(
+                    id: itemID,
+                    fileName: name,
+                    contentType: contentType,
+                    byteCount: written.byteCount,
+                    sha256: written.sha256,
+                    kind: .file
+                )
+            }
+            DispatchQueue.main.async { completion(result) }
         }
     }
 
-    private func showImportError(_ message: String) {
-        DispatchQueue.main.async {
-            self.spinner.stopAnimating()
-            self.statusLabel.text = message
-            self.contentLabel.text = "Es wurde nichts gesendet."
+    nonisolated private static func isFileLikeType(_ identifier: String) -> Bool {
+        guard let type = UTType(identifier) else { return false }
+        if type.conforms(to: .url) { return false }
+        return type.conforms(to: .data)
+            || type.conforms(to: .content)
+            || type.conforms(to: .image)
+            || type.conforms(to: .movie)
+            || type.conforms(to: .audio)
+            || type.conforms(to: .text)
+            || type.conforms(to: .pdf)
+    }
+
+    nonisolated private static func mimeTypeForFileName(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension
+        guard !ext.isEmpty, let type = UTType(filenameExtension: ext), let mime = type.preferredMIMEType else {
+            return "application/octet-stream"
+        }
+        return mime
+    }
+
+    nonisolated private static func stageFile(
+        from sourceURL: URL,
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        index: Int,
+        staging: URL,
+        store: ShareInboxStore
+    ) throws -> ShareHandoffItem {
+        let type = UTType(typeIdentifier)
+        let fallbackExt = type?.preferredFilenameExtension
+        let rawName = provider.suggestedName ?? sourceURL.lastPathComponent
+        let name = ShareHandoffValidator.sanitizeFileName(
+            rawName.isEmpty ? "Datei-\(index + 1)" : rawName,
+            fallbackExtension: fallbackExt
+        )
+        let mime = type?.preferredMIMEType ?? mimeTypeForFileName(name)
+        let contentType = ShareHandoffValidator.isValidContentType(mime) ? mime : "application/octet-stream"
+        let itemID = UUID().uuidString.lowercased()
+        let destination = try store.stagedItemURL(in: staging, itemID: itemID)
+        let written = try ShareHandoffFileIO.copyBounded(
+            from: sourceURL,
+            to: destination,
+            maxBytes: ShareHandoffConstants.maxFileBytes
+        )
+        return ShareHandoffItem(
+            id: itemID,
+            fileName: name,
+            contentType: contentType,
+            byteCount: written.byteCount,
+            sha256: written.sha256,
+            kind: .file
+        )
+    }
+
+    // MARK: - Actions
+
+    private func hostAppURL() -> URL? {
+        guard let transferID = pendingTransferID,
+              ShareHandoffValidator.isValidTransferID(transferID) else {
+            return nil
+        }
+        var components = URLComponents()
+        components.scheme = "ecosys"
+        components.host = "transfer"
+        components.path = "/\(transferID)"
+        return components.url
+    }
+
+    private func attemptOpenHostAppIfNeeded() {
+        guard !hasAttemptedAutoOpen else { return }
+        hasAttemptedAutoOpen = true
+        guard let url = hostAppURL() else { return }
+        // Best effort only. iOS does not guarantee that a Share Extension may
+        // open its containing app; the App Group job remains pending either way
+        // and is picked up the next time the main app becomes active.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, !self.isCancelled else { return }
+            self.extensionContext?.open(url, completionHandler: { _ in })
         }
     }
 
-    @objc private func sendUnavailable() {
-        let alert = UIAlertController(title: "Noch nicht verfügbar", message: "Ecosys aktiviert das Senden erst, wenn die Geräteverbindung authentifiziert und verschlüsselt ist.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
+    @objc private func openHostApp() {
+        guard let url = hostAppURL() else { return }
+        extensionContext?.open(url, completionHandler: { [weak self] success in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !success {
+                    self.hintLabel.text = "iOS hat das automatische Öffnen nicht erlaubt. Öffne die Ecosys-App manuell; der Auftrag wartet dort sicher."
+                }
+            }
+        })
     }
 
     @objc private func closeShare() {
         isCancelled = true
-        if let directory = imported.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
+        // Closing must keep a finalized pending job. Only an unfinished staging
+        // directory is cleaned up here.
+        if pendingTransferID == nil, let store = inboxStore, let staging = stagingDirectory {
+            store.discardStagingDirectory(staging)
+        }
+        stagingDirectory = nil
         extensionContext?.completeRequest(returningItems: nil)
     }
 
     @objc private func panic() {
         isCancelled = true
-        central.stopScan()
-        temporaryFiles.forEach { try? FileManager.default.removeItem(at: $0) }
-        if let directory = imported.temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
-        imported.text = nil
-        imported.imageCount = 0
-        imported.totalBytes = 0
+        if let store = inboxStore {
+            if let staging = stagingDirectory {
+                store.discardStagingDirectory(staging)
+            }
+            if let transferID = pendingTransferID {
+                // Only delete a job that is still pending. A job already claimed
+                // by the main app belongs to the main app's transfer coordinator.
+                store.deletePendingJob(transferId: transferID)
+            }
+        }
+        stagingDirectory = nil
+        pendingTransferID = nil
+        importedItems = []
+        totalImportedBytes = 0
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         extensionContext?.cancelRequest(withError: NSError(domain: "EcosysShare", code: NSUserCancelledError))
-    }
-}
-
-extension ShareViewController: CBCentralManagerDelegate {
-    func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        bluetoothStatusLabel.text = bluetoothUnavailableMessage(for: central.state)
-        if central.state == .poweredOn {
-            scanForEcosysDevices()
-        } else {
-            central.stopScan()
-            scanButton.isEnabled = false
-            scanButton.alpha = 0.5
-        }
-    }
-
-    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
-                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
-        let hasEcosysService = advertisedServices.contains(ecosysServiceUUID)
-        let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        let advertisedName = localName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = advertisedName?.isEmpty == false ? advertisedName! : (peripheral.name ?? "Ecosys device")
-        let hasEcosysName = advertisedName?.localizedCaseInsensitiveCompare("Ecosys") == .orderedSame
-        guard hasEcosysService || hasEcosysName else { return }
-        guard discoveredDevices[peripheral.identifier] == nil else { return }
-        discoveredDevices[peripheral.identifier] = (name, peripheral)
-        renderDiscoveredDevices()
-        bluetoothStatusLabel.text = "\(discoveredDevices.count) Ecosys-Gerät(e) gefunden"
     }
 }

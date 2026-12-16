@@ -3,7 +3,7 @@
 A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
 other over Bluetooth and talk to each other; no cloud, no account, no relay server.
 
-Current status (4 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core now contains a bounded `ecosys/1` envelope validator; platform FFI validation, authenticated-peer sender binding and UI dispatch for validated hello/text/receipt messages are integrated. User-initiated encrypted text sending and automatic delivery receipts are integrated on Android, Windows and iOS. Clipboard and file transfer remain disabled pending their separate consent and end-to-end gates. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
+Current status (15 December 2026): all native clients discover/connect over Bluetooth and now have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core contains a bounded `ecosys/1` envelope validator; platform FFI validation, authenticated-peer sender binding and UI dispatch for validated hello/text/receipt messages are integrated. User-initiated encrypted text sending and automatic delivery receipts are integrated on Android, Windows and iOS. iPhone-to-iPhone Share-Sheet file transfer is implemented in source on iOS (Share Extension App Group handoff, device selection/SAS, authenticated `file.*` protocol, Rust quarantine validation, BLE fragmentation, Live Activity/widget and background state restoration). Android/Windows file transfer and clipboard remain disabled. The iOS file-transfer changes are pending Xcode/CI compilation and physical-device validation; no real iPhone-to-iPhone BLE transfer has been tested. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
 pairing/trust logic, encrypted sessions and bounded frame decoder. Android has a JNI binding,
 Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow and an authenticated Rust frame reader/writer on RFCOMM. Validated receive-side UI routing and outbound encrypted text messaging with automatic delivery receipts are integrated; clipboard and file transfer remain disabled. iOS has a
 Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
@@ -16,7 +16,7 @@ Share Extension and Web Bluetooth bridge remain local-only.
 |------|------|-------|
 | Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; clipboard/files disabled |
 | Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and authenticated encrypted frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; clipboard/files disabled |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; Share Extension sending disabled |
+| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; iPhone-to-iPhone Share-Sheet file transfer and Live Activity implemented (source/unit tests; Xcode/CI and physical-device validation pending) |
 | Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
 | Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API and bounded stream framing; authenticated frame I/O, bounded `ecosys/1` validation, peer binding, native UI routing and secure text/receipt send path integrated on Android, Windows and iOS; clipboard/files pending |
 | Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
@@ -37,7 +37,8 @@ Share Extension and Web Bluetooth bridge remain local-only.
 - [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
 - [x] Sichere Textnachrichten mit automatischen Zustellbestätigungen über Noise-Frames
 - [ ] Zwischenablage mit expliziter Peer-Freigabe
-- [ ] Sichere Dateiübertragung
+- [x] iOS-zu-iOS-Dateiübertragung über das Share Sheet (geschützter App-Group-Handoff, Quarantäne, Noise-XX/SAS, BLE-Fragmentierung, Live Activity; Quellcode und Unit-Tests, Xcode/CI- und physische Gerätevalidierung ausstehend)
+- [ ] Sichere Dateiübertragung für Android/Windows und physische iOS-Interoperabilität
 - [x] Seeded Fuzzing für Nachrichtenparser, Peer-Bindung, Replay-Schutz, Frame-Decoder und Receipt-Ledger mit PR-Smoke-Tests und wöchentlichen 10-Minuten-Kampagnen
 - [ ] Multi-Stunden-/Multi-Tage-Fuzzing und unabhängige kryptografische Prüfung
 
@@ -97,6 +98,7 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 - [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
 - [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
 - [docs/ios-noise-core.md](docs/ios-noise-core.md) — iOS Rust C ABI, Swift ownership and Keychain identity/trust storage
+- [docs/ios-share-sheet-file-transfer.md](docs/ios-share-sheet-file-transfer.md) — iOS Share-Sheet file handoff, protocol, security, background/Live Activity limits and tests
 - [docs/windows-noise-core.md](docs/windows-noise-core.md) — Windows Rust C ABI, .NET ownership and DPAPI identity/trust storage
 - [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
 - [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
@@ -110,5 +112,4 @@ Current release action:
 
 ### iOS Share Extension
 
-The iOS Share Extension presents a standalone, animated share surface for content selected in the system share sheet. It processes supported text and images inside its own extension sandbox and does not require an App Group entitlement. The panic action cancels the current share and removes temporary imported data. Device transmission remains disabled until authenticated application framing is wired into both
-platform receive/send loops and verified end to end.
+The iOS Share Extension imports selected files, images, movies and text into the protected App Group `group.com.tomologaming.ecosys` with a validated manifest and SHA-256 hashes, then hands the job to the Ecosys main app. It does not use Bluetooth, Noise or perform the transfer itself. Closing the Share Sheet keeps a finalized pending job; the panic action deletes staging or a still-pending job. The main app claims the job once, selects the target iPhone, performs Noise-XX/SAS verification and transfers files only over the authenticated session with quarantine validation and a Live Activity. The extension attempts to open the main app with `ecosys://transfer/<id>` as a best-effort convenience; iOS does not guarantee extension-to-host launching, so the main app also picks up pending jobs on launch/foreground. Background and Live Activity behavior are best effort within iOS limits; see [docs/ios-share-sheet-file-transfer.md](docs/ios-share-sheet-file-transfer.md). Windows file transfer is not part of this iOS task.

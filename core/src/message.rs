@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 
-use crate::CoreError;
+use crate::{
+    file_transfer::{MAX_FILE_CHUNKS, MAX_FILE_NAME_BYTES},
+    CoreError,
+};
 
 pub const PROTOCOL_V1: &str = "ecosys/1";
 pub const MAX_ENVELOPE_BYTES: usize = 60 * 1024;
@@ -47,7 +50,11 @@ pub enum MessageKind {
     FileAccept,
     FileReject,
     FileChunk,
+    FileAck,
+    FileFinish,
     FileComplete,
+    FileCancel,
+    FileError,
 }
 
 impl MessageKind {
@@ -59,11 +66,17 @@ impl MessageKind {
             "pong" => Ok(Self::Pong),
             "text" => Ok(Self::Text),
             "receipt" => Ok(Self::Receipt),
-            "file.start" => Ok(Self::FileOffer),
+            // `file.start` is the legacy name for `file.offer`; new senders
+            // always emit `file.offer`, while older peers stay readable.
+            "file.start" | "file.offer" => Ok(Self::FileOffer),
             "file.accept" => Ok(Self::FileAccept),
             "file.reject" => Ok(Self::FileReject),
             "file.chunk" => Ok(Self::FileChunk),
+            "file.ack" => Ok(Self::FileAck),
+            "file.finish" => Ok(Self::FileFinish),
             "file.complete" => Ok(Self::FileComplete),
+            "file.cancel" => Ok(Self::FileCancel),
+            "file.error" => Ok(Self::FileError),
             _ => Err(CoreError::InvalidMessage),
         }
     }
@@ -198,10 +211,38 @@ fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
 }
 
 fn valid_file_name(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 255 && value != "." && value != ".."
+    !value.is_empty() && value.len() <= MAX_FILE_NAME_BYTES && value != "." && value != ".."
         && !value.starts_with('.')
         && !value.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
         && !value.trim().is_empty()
+}
+
+pub const FILE_ERROR_CODES: &[&str] = &[
+    "busy",
+    "declined",
+    "cancelled",
+    "no_space",
+    "io_failure",
+    "invalid_transfer",
+    "invalid_chunk",
+    "hash_mismatch",
+    "size_mismatch",
+    "timeout",
+    "protocol_error",
+    "unsupported",
+];
+
+fn valid_file_digest(value: &str) -> bool {
+    value.len() == 64
+        && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_transfer_id_field(payload: &Value) -> Result<&str, CoreError> {
+    let transfer_id = required_string(payload, "transferId", MAX_IDENTIFIER_BYTES)?;
+    if !valid_identifier(transfer_id) {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(transfer_id)
 }
 
 fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError> {
@@ -226,41 +267,64 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
             }
         }
         MessageKind::FileOffer => {
-            let transfer_id = required_string(payload, "transferId", 128)?;
-            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
-            let name = required_string(payload, "fileName", 255)?;
+            valid_transfer_id_field(payload)?;
+            let name = required_string(payload, "fileName", MAX_FILE_NAME_BYTES)?;
             if !valid_file_name(name) { return Err(CoreError::InvalidMessage); }
             let size = payload.get("size").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
             let chunks = payload.get("chunks").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
             let digest = required_string(payload, "sha256", 64)?;
-            if size > 100 * 1024 * 1024 || digest.len() != 64
-                || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || chunks != size.saturating_add(32 * 1024 - 1) / (32 * 1024) {
+            let expected_chunks = size
+                .checked_add(32 * 1024 - 1)
+                .ok_or(CoreError::InvalidMessage)?
+                / (32 * 1024);
+            if size > 100 * 1024 * 1024
+                || chunks > MAX_FILE_CHUNKS as u64
+                || chunks != expected_chunks
+                || !valid_file_digest(digest) {
                 return Err(CoreError::InvalidMessage);
             }
         }
-        MessageKind::FileAccept | MessageKind::FileReject => {
-            let transfer_id = required_string(payload, "transferId", 128)?;
-            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
+        MessageKind::FileAccept | MessageKind::FileReject | MessageKind::FileCancel => {
+            valid_transfer_id_field(payload)?;
         }
         MessageKind::FileChunk => {
-            let transfer_id = required_string(payload, "transferId", 128)?;
-            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
+            valid_transfer_id_field(payload)?;
             let index = payload.get("index").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
             let data = required_string(payload, "data", 44 * 1024)?;
-            if index > 4096 || data.is_empty() || data.len() > 44 * 1024
+            if index >= MAX_FILE_CHUNKS as u64 || data.is_empty() || data.len() > 44 * 1024
                 || data.len() % 4 != 0
                 || !data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
                 return Err(CoreError::InvalidMessage);
             }
         }
-        MessageKind::FileComplete => {
-            let transfer_id = required_string(payload, "transferId", 128)?;
-            if !valid_identifier(transfer_id) { return Err(CoreError::InvalidMessage); }
-            let digest = required_string(payload, "sha256", 64)?;
-            if digest.len() != 64
-                || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        MessageKind::FileAck => {
+            valid_transfer_id_field(payload)?;
+            let index = payload.get("index").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            if index >= MAX_FILE_CHUNKS as u64 {
                 return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::FileFinish | MessageKind::FileComplete => {
+            valid_transfer_id_field(payload)?;
+            let digest = required_string(payload, "sha256", 64)?;
+            if !valid_file_digest(digest) {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::FileError => {
+            valid_transfer_id_field(payload)?;
+            let code = required_string(payload, "code", 32)?;
+            if !FILE_ERROR_CODES.contains(&code) {
+                return Err(CoreError::InvalidMessage);
+            }
+            if let Some(message) = payload.get("message") {
+                let message = message.as_str().ok_or(CoreError::InvalidMessage)?;
+                if message.is_empty()
+                    || message.len() > 200
+                    || message.chars().any(char::is_control)
+                {
+                    return Err(CoreError::InvalidMessage);
+                }
             }
         }
     }
@@ -305,6 +369,35 @@ pub fn encode_delivery_receipt(
             "status": "delivered"
         }),
     )
+}
+
+/// Serialize one bounded `file.*` control or data envelope for an
+/// authenticated sender. The sender ID is derived from the local Noise static
+/// public key and the payload is validated with the same rules as inbound
+/// messages before it can be encrypted.
+pub fn encode_file_message(
+    message_type: &str,
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    payload: Value,
+) -> Result<Vec<u8>, CoreError> {
+    if !matches!(
+        message_type,
+        "file.offer"
+            | "file.accept"
+            | "file.reject"
+            | "file.chunk"
+            | "file.ack"
+            | "file.finish"
+            | "file.complete"
+            | "file.cancel"
+            | "file.error"
+    ) {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(message_type, message_id, &sender, timestamp, payload)
 }
 
 fn encode_envelope(
@@ -454,5 +547,104 @@ mod tests {
         assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"line one\nline two\tindented"}"#)).is_ok());
         assert!(ValidatedMessage::parse(&envelope("text", r#"{"text":"bad\rtext"}"#)).is_err());
         assert!(ValidatedMessage::parse(&envelope("receipt", r#"{"receivedMessageId":"m","status":"read"}"#)).is_err());
+    }
+
+    #[test]
+    fn validates_new_file_protocol_messages_and_legacy_aliases() {
+        let offer = envelope(
+            "file.offer",
+            r#"{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        assert_eq!(ValidatedMessage::parse(&offer).unwrap().kind, MessageKind::FileOffer);
+        let legacy_start = envelope(
+            "file.start",
+            r#"{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        assert_eq!(ValidatedMessage::parse(&legacy_start).unwrap().kind, MessageKind::FileOffer);
+
+        let accept = envelope("file.accept", r#"{"transferId":"transfer-1"}"#);
+        assert_eq!(ValidatedMessage::parse(&accept).unwrap().kind, MessageKind::FileAccept);
+        let ack = envelope("file.ack", r#"{"transferId":"transfer-1","index":0}"#);
+        assert_eq!(ValidatedMessage::parse(&ack).unwrap().kind, MessageKind::FileAck);
+        let finish = envelope(
+            "file.finish",
+            r#"{"transferId":"transfer-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        assert_eq!(ValidatedMessage::parse(&finish).unwrap().kind, MessageKind::FileFinish);
+        let complete = envelope(
+            "file.complete",
+            r#"{"transferId":"transfer-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        assert_eq!(ValidatedMessage::parse(&complete).unwrap().kind, MessageKind::FileComplete);
+        let cancel = envelope("file.cancel", r#"{"transferId":"transfer-1"}"#);
+        assert_eq!(ValidatedMessage::parse(&cancel).unwrap().kind, MessageKind::FileCancel);
+        let reject = envelope("file.reject", r#"{"transferId":"transfer-1"}"#);
+        assert_eq!(ValidatedMessage::parse(&reject).unwrap().kind, MessageKind::FileReject);
+        let error = envelope("file.error", r#"{"transferId":"transfer-1","code":"hash_mismatch","message":"digest mismatch"}"#);
+        assert_eq!(ValidatedMessage::parse(&error).unwrap().kind, MessageKind::FileError);
+    }
+
+    #[test]
+    fn rejects_malformed_file_control_messages() {
+        assert!(ValidatedMessage::parse(&envelope("file.ack", r#"{"transferId":"transfer-1"}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("file.ack", r#"{"transferId":"transfer-1","index":3200}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("file.error", r#"{"transferId":"transfer-1","code":"unknown"}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("file.error", r#"{"transferId":"transfer-1","code":"busy","message":7}"#)).is_err());
+        let bad_control = format!(r#"{{"transferId":"transfer-1","code":"busy","message":"bad\u0007"}}"#);
+        assert!(ValidatedMessage::parse(&envelope("file.error", &bad_control)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("file.cancel", r#"{"transferId":"../bad"}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("file.finish", r#"{"transferId":"transfer-1","sha256":"nothex"}"#)).is_err());
+        let too_many_chunks = envelope(
+            "file.offer",
+            r#"{"transferId":"transfer-1","fileName":"photo.jpg","size":104857600,"chunks":3201,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        assert!(ValidatedMessage::parse(&too_many_chunks).is_err());
+    }
+
+    #[test]
+    fn outbound_file_encoder_derives_sender_and_round_trips_through_validator() {
+        let local_key = [9u8; 32];
+        let expected_sender = device_id_from_static_key(&local_key);
+        let offer = encode_file_message(
+            "file.offer",
+            "f-1",
+            &local_key,
+            1770000000000,
+            serde_json::json!({
+                "transferId": "transfer-1",
+                "fileName": "photo.jpg",
+                "size": 32768,
+                "chunks": 1,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }),
+        )
+        .unwrap();
+        let parsed = ValidatedMessage::parse(&offer).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileOffer);
+        assert_eq!(parsed.sender, expected_sender);
+
+        let chunk = encode_file_message(
+            "file.chunk",
+            "f-2",
+            &local_key,
+            1770000000001,
+            serde_json::json!({"transferId": "transfer-1", "index": 0, "data": "AQID"}),
+        )
+        .unwrap();
+        assert_eq!(ValidatedMessage::parse(&chunk).unwrap().kind, MessageKind::FileChunk);
+
+        let reject = encode_file_message(
+            "file.reject",
+            "f-6",
+            &local_key,
+            1770000000002,
+            serde_json::json!({"transferId": "transfer-1"}),
+        )
+        .unwrap();
+        assert_eq!(ValidatedMessage::parse(&reject).unwrap().kind, MessageKind::FileReject);
+
+        assert!(encode_file_message("file.unknown", "f-3", &local_key, 1, serde_json::json!({})).is_err());
+        assert!(encode_file_message("file.error", "f-4", &local_key, 1, serde_json::json!({"transferId": "transfer-1", "code": "nope"})).is_err());
+        assert!(encode_text_message("f-5", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
     }
 }

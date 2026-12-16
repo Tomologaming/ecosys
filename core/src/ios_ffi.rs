@@ -12,9 +12,9 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    file_transfer::{FileOffer, FileTransferReceiver},
+    file_transfer::{ChunkDisposition, FileOffer, FileTransferReceiver},
     generate_static_keypair,
-    message::{encode_delivery_receipt, encode_text_message},
+    message::{encode_delivery_receipt, encode_file_message, encode_text_message},
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
     CoreError, InMemoryTrustStore,
@@ -501,6 +501,8 @@ pub unsafe extern "C" fn ecosys_ios_file_receiver_accept(handle: *mut EcosysIOSF
 }
 
 /// Validate and hash the next plaintext chunk before the platform writes it to quarantine.
+/// Kept for ABI compatibility; new callers use the `_ex` variant to distinguish a safe
+/// duplicate retransmission from a newly accepted chunk.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk(
     handle: *mut EcosysIOSFileReceiver,
@@ -512,6 +514,66 @@ pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk(
         if handle.is_null() { return Err(INVALID_ARGUMENT); }
         let data = input(data, data_len)?;
         core_status((*handle).inner.accept_chunk(index, data))?;
+        Ok(())
+    })
+}
+
+/// Validate a chunk and report whether it is new (0, write to quarantine) or an
+/// exact retransmission of the previous chunk (1, acknowledge again without writing).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk_ex(
+    handle: *mut EcosysIOSFileReceiver,
+    index: u32,
+    data: *const u8,
+    data_len: usize,
+    disposition_out: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || disposition_out.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *disposition_out = 0;
+        let data = input(data, data_len)?;
+        let disposition = core_status((*handle).inner.accept_chunk(index, data))?;
+        *disposition_out = match disposition {
+            ChunkDisposition::Accepted => 0,
+            ChunkDisposition::Duplicate => 1,
+        };
+        Ok(())
+    })
+}
+
+/// Encode one bounded `file.*` envelope from a local Noise static public key,
+/// a whitelisted file message type and a JSON payload object. The sender field
+/// is derived inside Rust and the payload is validated with the inbound parser.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_message(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    message_type: *const u8,
+    message_type_len: usize,
+    payload_json: *const u8,
+    payload_json_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() || payload_json_len > 60 * 1024 {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32)
+            .try_into()
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let kind = std::str::from_utf8(input(message_type, message_type_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let payload: serde_json::Value = serde_json::from_slice(input(payload_json, payload_json_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_message(kind, id, key, timestamp_ms, payload))?;
+        *output = into_buffer(encoded);
         Ok(())
     })
 }
@@ -539,5 +601,110 @@ pub unsafe extern "C" fn ecosys_ios_buffer_free(buffer: EcosysIOSBuffer) {
         let raw = ptr::slice_from_raw_parts_mut(buffer.data, buffer.len);
         let mut boxed = Box::from_raw(raw);
         boxed.as_mut().zeroize();
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_transfer::MAX_FILE_CHUNK_BYTES;
+
+    fn digest_hex(data: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    unsafe fn buffer_bytes(buffer: EcosysIOSBuffer) -> Vec<u8> {
+        let result = if buffer.len == 0 {
+            Vec::new()
+        } else {
+            slice::from_raw_parts(buffer.data, buffer.len).to_vec()
+        };
+        ecosys_ios_buffer_free(buffer);
+        result
+    }
+
+    #[test]
+    fn ffi_file_encoder_derives_sender_and_validates_payload() {
+        let key = [3u8; 32];
+        let id = b"file-1";
+        let kind = b"file.offer";
+        let payload = br#"{"transferId":"transfer-1","fileName":"foto.jpg","size":0,"chunks":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#;
+        let mut output = EcosysIOSBuffer::default();
+        unsafe {
+            let result = ecosys_ios_encode_file_message(
+                key.as_ptr(), id.as_ptr(), id.len(), 1,
+                kind.as_ptr(), kind.len(), payload.as_ptr(), payload.len(), &mut output,
+            );
+            assert_eq!(result, 0);
+            let encoded = buffer_bytes(output);
+            let parsed = crate::ValidatedMessage::parse(&encoded).unwrap();
+            assert_eq!(parsed.kind, crate::MessageKind::FileOffer);
+            assert!(parsed.message_id == "file-1");
+        }
+
+        let bad = br#"{"transferId":"transfer-1","code":"not-allowed"}"#;
+        let mut output = EcosysIOSBuffer::default();
+        unsafe {
+            let result = ecosys_ios_encode_file_message(
+                key.as_ptr(), id.as_ptr(), id.len(), 1,
+                b"file.error".as_ptr(), 10, bad.as_ptr(), bad.len(), &mut output,
+            );
+            assert_ne!(result, 0);
+        }
+    }
+
+    #[test]
+    fn ffi_receiver_reports_duplicate_and_verifies_hash() {
+        let data = b"hello file";
+        let digest = digest_hex(data);
+        let transfer = b"transfer-1";
+        let name = b"hello.txt";
+        unsafe {
+            let receiver = ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 1, digest.as_ptr(), digest.len(),
+            );
+            assert!(!receiver.is_null());
+            assert_eq!(ecosys_ios_file_receiver_accept(receiver), 0);
+            let mut disposition: u8 = 9;
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                receiver, 0, data.as_ptr(), data.len(), &mut disposition
+            ), 0);
+            assert_eq!(disposition, 0);
+            disposition = 9;
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                receiver, 0, data.as_ptr(), data.len(), &mut disposition
+            ), 0);
+            assert_eq!(disposition, 1);
+            assert_eq!(ecosys_ios_file_receiver_finish(receiver), 0);
+            ecosys_ios_file_receiver_free(receiver);
+        }
+    }
+
+    #[test]
+    fn ffi_receiver_rejects_tampered_last_chunk() {
+        let data = vec![1u8; MAX_FILE_CHUNK_BYTES + 1];
+        let digest = digest_hex(&data);
+        let transfer = b"transfer-1";
+        let name = b"large.bin";
+        unsafe {
+            let receiver = ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 2, digest.as_ptr(), digest.len(),
+            );
+            assert!(!receiver.is_null());
+            assert_eq!(ecosys_ios_file_receiver_accept(receiver), 0);
+            let mut disposition: u8 = 0;
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                receiver, 0, data.as_ptr(), MAX_FILE_CHUNK_BYTES, &mut disposition
+            ), 0);
+            let tampered = [2u8; 1];
+            assert_ne!(ecosys_ios_file_receiver_accept_chunk_ex(
+                receiver, 0, tampered.as_ptr(), tampered.len(), &mut disposition
+            ), 0);
+            ecosys_ios_file_receiver_free(receiver);
+        }
     }
 }
