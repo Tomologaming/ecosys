@@ -6,12 +6,45 @@ using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
 using Ecosys.Windows.Transport;
+using Ecosys.Windows.UI;
 
 // Behavioural checks for the pieces of the Windows client that do not need a
 // Bluetooth peer: clipboard rules, envelope shape and payload parsing.
 // Exits non-zero when a check fails so CI and local runs can gate on it.
 
 var failures = 0;
+
+// ---------------------------------------------------------- design tokens
+Check("primary text meets AA contrast on the page",
+    Theme.ContrastRatio(Theme.Ink, Theme.Page) >= 4.5);
+Check("primary text meets AA contrast on cards",
+    Theme.ContrastRatio(Theme.Ink, Theme.Card) >= 4.5);
+Check("secondary text meets AA contrast on cards",
+    Theme.ContrastRatio(Theme.Muted, Theme.Card) >= 4.5);
+Check("tertiary text meets AA contrast on the page",
+    Theme.ContrastRatio(Theme.Faint, Theme.Page) >= 4.5);
+Check("accent button text meets AA contrast",
+    Theme.ContrastRatio(Theme.AccentText, Theme.Accent) >= 4.5);
+Check("success pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Accent, Theme.AccentSoft) >= 4.5);
+Check("warning pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Warning, Theme.WarningSurface) >= 4.5);
+Check("error pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Danger, Theme.DangerSurface) >= 4.5);
+
+// ------------------------------------------------------- friendly messages
+var scanError = UserMessages.ForScan(new InvalidOperationException("raw transport detail"));
+Check("scan errors get a human heading", scanError.Title == "Bluetooth-Suche nicht möglich");
+Check("scan errors keep technical detail out of the main message",
+    !scanError.Message.Contains("raw transport detail", StringComparison.Ordinal) &&
+    scanError.Detail == "raw transport detail");
+var throttled = UserMessages.ForConnect(new InvalidOperationException(
+    "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."));
+Check("pairing throttling gets a wait message", throttled.Title == "Zu viele Versuche");
+var timeout = UserMessages.ForConnect(new TimeoutException("connect timed out"));
+Check("connection timeouts get a reachability message", timeout.Title == "Gerät antwortet nicht");
+var tooLong = UserMessages.ForSend(new InvalidDataException("payload too large"));
+Check("oversized messages get a length message", tooLong.Title == "Nachricht zu lang");
 
 // ------------------------------------------------------- pairing rate limit
 var rateLimitPeer = "selftest-" + Guid.NewGuid().ToString("N");

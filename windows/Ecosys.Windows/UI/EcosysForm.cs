@@ -1,7 +1,7 @@
-using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
@@ -12,46 +12,103 @@ namespace Ecosys.Windows.UI;
 
 internal sealed class EcosysForm : Form
 {
-    private const int DefaultCardWidth = 560;
-    private const int TitleBarHeight = 46;
-    private const int HeroHeight = 190;
+    private enum PageId
+    {
+        Dashboard,
+        Devices,
+        Files,
+        Security,
+        Settings
+    }
+
+    private sealed record NavItem(PageId Id, string Label, Glyph Glyph, Keys Shortcut);
+
+    private static readonly NavItem[] Navigation =
+    [
+        new(PageId.Dashboard, "Übersicht", Glyph.Dashboard, Keys.D1),
+        new(PageId.Devices, "Geräte", Glyph.Devices, Keys.D2),
+        new(PageId.Files, "Dateien", Glyph.Folder, Keys.D3),
+        new(PageId.Security, "Sicherheit", Glyph.ShieldCheck, Keys.D4),
+        new(PageId.Settings, "Einstellungen", Glyph.Settings, Keys.D5)
+    ];
 
     private readonly BluetoothTransport transport = new();
-    private readonly CardStack content = new();
     private readonly Panel titleBar = new();
-    private readonly Panel hero = new GradientHeader();
-    private readonly Panel statusRule = new();
+    private readonly Panel sidebar = new SidebarPanel();
+    private readonly Panel statusBar = new();
+    private readonly Panel pageHost = new();
+    private readonly Dictionary<PageId, ScrollPage> pages = new();
+    private readonly Dictionary<PageId, SidebarNavButton> navButtons = new();
+    private readonly SidebarFooter sidebarFooter = new();
+    private readonly Label sidebarSection = new();
+    private readonly Label titleCaption = new();
+    private readonly StatusPill privacyPill = new();
+    private readonly RoundedButton minimizeButton = RoundedButton.Window(Glyph.Minimize, "Minimieren");
+    private readonly RoundedButton maximizeButton = RoundedButton.Window(Glyph.Maximize, "Maximieren");
+    private readonly RoundedButton closeButton = RoundedButton.Window(Glyph.Close, "Schließen", true);
+    private readonly PulseDot statusDot = new();
     private readonly Label statusLabel = new();
-    private readonly Dot statusDot = new();
-    private readonly Label countLabel = new();
+    private readonly StatusPill channelPill = new();
+    private readonly ToolTip toolTip = new();
+
+    private readonly HeroPanel hero = new();
+    private readonly DeviceSyncArt heroArt = new();
+    private readonly RoundedButton heroScanButton = RoundedButton.Primary("Geräte suchen", Glyph.Search);
+    private readonly RoundedButton heroDevicesButton = RoundedButton.Secondary("Geräteübersicht", Glyph.Devices);
+    private readonly MetricTile metricConnection = new();
+    private readonly MetricTile metricDevices = new();
+    private readonly MetricTile metricChannel = new();
     private readonly Label connectionTitle = new();
     private readonly Label connectionDetail = new();
-    private readonly Label activityLabel = new();
-    private readonly DeviceListPanel deviceList = new();
-    private readonly RoundedButton scanButton = new();
-    private readonly RoundedButton sendButton = new();
-    private readonly RoundedButton disconnectButton = new();
+    private readonly RoundedButton sendButton = RoundedButton.Primary("Text senden", Glyph.Message);
+    private readonly RoundedButton disconnectButton = RoundedButton.Secondary("Trennen", Glyph.Close);
+    private readonly RoundedButton browseDevicesButton = RoundedButton.Secondary("Geräte anzeigen", Glyph.Devices);
+    private readonly ActivityList activityList = new();
     private readonly List<string> activity = new();
-    private readonly Label localIdLabel = new();
-    private readonly Label clipboardDetail = new();
-    private readonly RoundedButton clipboardToggle = new();
-    private readonly RoundedButton clipboardSendButton = new();
+
+    private readonly NearbyDevicesCard nearbyCard = new();
     private readonly KnownPeersCard peersCard = new();
+    private readonly CalloutCard bluetoothHint = new();
+
+    private readonly InfoRow fileConnectionRow = new();
+    private readonly InfoRow fileNoiseRow = new();
+    private readonly InfoRow fileFramesRow = new();
+    private readonly InfoRow fileTransferRow = new();
+    private readonly InfoRow clipboardRow = new();
+    private readonly RoundedButton fileDevicesButton = RoundedButton.Secondary("Geräte auswählen", Glyph.Devices);
+
+    private readonly Label securityTitle = new();
+    private readonly Label securityDetail = new();
+    private readonly StatusPill securityPill = new();
     private readonly Label noiseSecurityDetail = new();
+    private readonly InfoRow settingsNoiseRow = new();
+    private readonly InfoRow settingsMotionRow = new();
+
+    private readonly Label localIdLabel = new();
+    private readonly RoundedButton settingsButton = RoundedButton.Secondary("Bluetooth-Einstellungen", Glyph.Settings);
+    private readonly Label versionLabel = new();
 
     private KnownPeers peers = new();
     private DeviceIdentity? identity;
     private NativeNoise? nativeNoise;
     private NoiseIdentityStore? noiseIdentityStore;
     private NoiseIdentityMaterial? noiseIdentity;
+    private bool noiseAvailable;
+    private bool scanning;
+    private bool hasScanned;
+    private int deviceCount;
+    private string? connectedName;
+    private PageId activePage = PageId.Dashboard;
+    private bool compactSidebar;
+    private bool disposed;
 
     public EcosysForm()
     {
         Text = "Ecosys";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(700, 840);
-        MinimumSize = new Size(560, 620);
+        ClientSize = new Size(1140, 760);
+        MinimumSize = new Size(900, 640);
         BackColor = Theme.Page;
         DoubleBuffered = true;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -62,6 +119,8 @@ internal sealed class EcosysForm : Form
         BuildUi();
         WireEvents();
         InitializeNoiseIdentity();
+        ShowPage(PageId.Dashboard);
+        UpdateAllState();
 
         AddLog("Ecosys gestartet");
         Shown += async (_, _) =>
@@ -70,283 +129,727 @@ internal sealed class EcosysForm : Form
             LayoutChrome();
             await ScanAsync();
         };
-        Resize += (_, _) => LayoutChrome();
+        Resize += (_, _) =>
+        {
+            LayoutChrome();
+            UpdateMaximizeGlyph();
+        };
         FormClosed += async (_, _) =>
         {
+            disposed = true;
             identity?.Dispose();
             noiseIdentity?.Dispose();
             await transport.DisposeAsync();
+            toolTip.Dispose();
         };
     }
 
+    // ------------------------------------------------------------------ shell
+
     private void BuildUi()
     {
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 3,
-            BackColor = Theme.Page
-        };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, TitleBarHeight));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, HeroHeight));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        Controls.Add(root);
-
         BuildTitleBar();
-        BuildHero();
-        root.Controls.Add(titleBar, 0, 0);
-        root.Controls.Add(hero, 0, 1);
-        root.Controls.Add(content, 0, 2);
+        BuildSidebar();
+        BuildStatusBar();
+        BuildPages();
 
-        content.Dock = DockStyle.Fill;
-        content.Padding = new Padding(26, 16, 26, 24);
-        BuildContent();
-        content.Resize += (_, _) => content.Relayout();
+        pageHost.BackColor = Theme.Page;
+        Controls.Add(pageHost);
+        Controls.Add(statusBar);
+        Controls.Add(sidebar);
+        Controls.Add(titleBar);
+
+        LayoutChrome();
+        RefreshPeers();
     }
 
     private void BuildTitleBar()
     {
-        titleBar.Dock = DockStyle.Fill;
-        titleBar.BackColor = Theme.Page;
+        titleBar.BackColor = Theme.PageDeep;
 
         var mark = new PictureBox
         {
             Image = LogoArt.Image,
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(22, 22),
-            Location = new Point(24, 12),
-            BackColor = Theme.Page
+            Size = new Size(24, 24),
+            Location = new Point(18, 12),
+            BackColor = Theme.PageDeep
         };
         var wordmark = new Label
         {
             Text = "Ecosys",
-            Font = Theme.Semibold,
+            Font = Theme.CardTitle,
             ForeColor = Theme.Ink,
             AutoSize = true,
-            Location = new Point(54, 13),
-            BackColor = Theme.Page
+            Location = new Point(50, 12),
+            BackColor = Theme.PageDeep
         };
-        var border = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Line };
+        titleCaption.Text = "Direkte Geräteverbindung";
+        titleCaption.Font = Theme.BodySmall;
+        titleCaption.ForeColor = Theme.Faint;
+        titleCaption.AutoSize = true;
+        titleCaption.Location = new Point(118, 15);
+        titleCaption.BackColor = Theme.PageDeep;
 
+        privacyPill.ShowDot = true;
+        privacyPill.SetState("Lokal & privat", StatusTone.Success);
+        privacyPill.AccessibleDescription = "Ecosys verbindet Geräte direkt, ohne Cloud und ohne Konto.";
+
+        minimizeButton.AccessibleDescription = "Minimiert das Ecosys-Fenster.";
+        maximizeButton.AccessibleDescription = "Maximiert oder stellt das Ecosys-Fenster wieder her.";
+        closeButton.AccessibleDescription = "Schließt Ecosys.";
+        minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
+        maximizeButton.Click += (_, _) => ToggleMaximize();
+        closeButton.Click += (_, _) => Close();
+
+        var border = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Line };
         titleBar.Controls.Add(mark);
         titleBar.Controls.Add(wordmark);
+        titleBar.Controls.Add(titleCaption);
+        titleBar.Controls.Add(privacyPill);
+        titleBar.Controls.Add(minimizeButton);
+        titleBar.Controls.Add(maximizeButton);
+        titleBar.Controls.Add(closeButton);
         titleBar.Controls.Add(border);
 
-        mark.MouseDown += DragWindow;
-        mark.MouseDoubleClick += (_, _) => ToggleMaximize();
-        wordmark.MouseDown += DragWindow;
-        wordmark.MouseDoubleClick += (_, _) => ToggleMaximize();
-        titleBar.MouseDown += DragWindow;
-        titleBar.MouseDoubleClick += (_, _) => ToggleMaximize();
-
-        titleBar.Controls.Add(ChromeButton("—", false, () => WindowState = FormWindowState.Minimized));
-        titleBar.Controls.Add(ChromeButton("▢", false, ToggleMaximize));
-        titleBar.Controls.Add(ChromeButton("✕", true, Close));
+        foreach (var control in new Control[] { titleBar, mark, wordmark, titleCaption, privacyPill })
+        {
+            control.MouseDown += DragWindow;
+            control.MouseDoubleClick += (_, _) => ToggleMaximize();
+        }
     }
 
-    private Button ChromeButton(string text, bool close, Action action)
+    private void BuildSidebar()
     {
-        var button = new RoundedButton
+        sidebarSection.Text = "NAVIGATION";
+        sidebarSection.Font = Theme.Section;
+        sidebarSection.ForeColor = Theme.Faint;
+        sidebarSection.BackColor = Color.Transparent;
+        sidebarSection.AutoSize = true;
+        sidebarSection.Location = new Point(22, 16);
+        sidebar.Controls.Add(sidebarSection);
+
+        foreach (var item in Navigation)
         {
-            Text = text,
-            Size = new Size(42, 30),
-            Radius = 8,
-            FillColor = Theme.Page,
-            HoverColor = close ? Color.FromArgb(232, 74, 78) : Color.FromArgb(226, 232, 236),
-            PressedColor = close ? Color.FromArgb(208, 58, 62) : Color.FromArgb(214, 222, 227),
-            TextColor = close ? Theme.Muted : Theme.Muted,
-            HoverTextColor = close ? Color.White : Theme.Ink,
-            Font = new Font("Segoe UI", 9.5f),
-            BackColor = Theme.Page,
-            TabStop = false
-        };
-        button.Click += (_, _) => action();
-        return button;
+            var button = new SidebarNavButton
+            {
+                Text = item.Label,
+                Glyph = item.Glyph,
+                AccessibleName = item.Label,
+                AccessibleDescription = $"Öffnet den Bereich {item.Label}. Tastenkürzel Strg+{(int)item.Shortcut - (int)Keys.D0}."
+            };
+            button.Click += (_, _) => ShowPage(item.Id);
+            toolTip.SetToolTip(button, $"{item.Label} (Strg+{(int)item.Shortcut - (int)Keys.D0})");
+            navButtons[item.Id] = button;
+            sidebar.Controls.Add(button);
+        }
+
+        sidebar.Controls.Add(sidebarFooter);
+        sidebar.Resize += (_, _) => LayoutSidebar();
+    }
+
+    private void BuildStatusBar()
+    {
+        statusBar.BackColor = Theme.Page;
+
+        statusDot.Fill = Theme.Faint;
+        statusDot.Location = new Point(28, 14);
+        statusDot.Size = new Size(12, 12);
+
+        statusLabel.Text = "Bluetooth wird geprüft …";
+        statusLabel.Font = Theme.BodySmall;
+        statusLabel.ForeColor = Theme.Muted;
+        statusLabel.BackColor = Theme.Page;
+        statusLabel.AutoSize = false;
+        statusLabel.AutoEllipsis = true;
+        statusLabel.Location = new Point(48, 9);
+        statusLabel.Size = new Size(500, 22);
+
+        channelPill.SetState("Nicht verbunden", StatusTone.Neutral);
+        channelPill.AccessibleDescription = "Zeigt den Zustand des authentifizierten Noise-XX-Kanals.";
+
+        var border = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Theme.Line };
+        statusBar.Controls.Add(statusDot);
+        statusBar.Controls.Add(statusLabel);
+        statusBar.Controls.Add(channelPill);
+        statusBar.Controls.Add(border);
+        statusBar.Resize += (_, _) => LayoutStatusBar();
+    }
+
+    private void BuildPages()
+    {
+        pages[PageId.Dashboard] = BuildDashboardPage();
+        pages[PageId.Devices] = BuildDevicesPage();
+        pages[PageId.Files] = BuildFilesPage();
+        pages[PageId.Security] = BuildSecurityPage();
+        pages[PageId.Settings] = BuildSettingsPage();
+
+        foreach (var page in pages.Values)
+        {
+            page.Dock = DockStyle.Fill;
+            page.Visible = false;
+            pageHost.Controls.Add(page);
+        }
+    }
+
+    private ScrollPage BuildDashboardPage()
+    {
+        var page = new ScrollPage();
+        BuildHero();
+        page.AddItem(hero, 16);
+
+        var metrics = new MetricRow(metricConnection, metricDevices, metricChannel);
+        page.AddItem(metrics, 16);
+        page.AddItem(BuildConnectionCard(), 16);
+        page.AddItem(BuildActivityCard(), 0);
+        return page;
     }
 
     private void BuildHero()
     {
-        hero.Dock = DockStyle.Fill;
+        hero.Height = 280;
 
-        var logo = new PictureBox
+        var eyebrow = new Label
         {
-            Image = LogoArt.Image,
-            SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(64, 64),
-            Location = new Point(26, 24),
-            BackColor = Color.Transparent
+            Text = "PRIVAT · DIREKT · VERBUNDEN",
+            Font = Theme.Section,
+            ForeColor = Theme.Accent,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(32, 28)
         };
         var title = new Label
         {
-            Text = "Ecosys",
-            Font = Theme.Hero,
-            ForeColor = Color.White,
+            Text = "Deine Geräte.\nDirekt verbunden.",
+            Font = Theme.Display,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
             AutoSize = true,
-            Location = new Point(104, 22),
-            BackColor = Color.Transparent
-        };
-        var tagline = new Label
-        {
-            Text = "P R I V A T .   D I R E K T .   D E I N S .",
-            Font = Theme.Section,
-            ForeColor = Color.FromArgb(158, 214, 195),
-            AutoSize = true,
-            Location = new Point(106, 66),
-            BackColor = Color.Transparent
+            Location = new Point(30, 52)
         };
         var subtitle = new Label
         {
-            Text = "Geräte verbinden sich direkt – ohne Cloud, ohne Konto.",
-            Font = Theme.HeroSub,
-            ForeColor = Color.FromArgb(206, 222, 228),
-            AutoSize = true,
-            Location = new Point(106, 88),
-            BackColor = Color.Transparent
-        };
-
-        statusRule.BackColor = Color.FromArgb(52, 84, 96);
-        statusRule.Size = new Size(DefaultCardWidth, 1);
-        statusRule.Location = new Point(26, 134);
-        statusRule.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-
-        statusDot.Size = new Size(9, 9);
-        statusDot.Fill = Color.FromArgb(132, 150, 160);
-        statusDot.BackColor = Color.Transparent;
-        statusDot.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-
-        statusLabel.Text = "Bluetooth wird geprüft …";
-        statusLabel.Font = Theme.Semibold;
-        statusLabel.ForeColor = Color.FromArgb(214, 228, 233);
-        statusLabel.AutoSize = false;
-        statusLabel.AutoEllipsis = true;
-        statusLabel.BackColor = Color.Transparent;
-        statusLabel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-
-        hero.Controls.Add(logo);
-        hero.Controls.Add(title);
-        hero.Controls.Add(tagline);
-        hero.Controls.Add(subtitle);
-        hero.Controls.Add(statusRule);
-        hero.Controls.Add(statusDot);
-        hero.Controls.Add(statusLabel);
-    }
-
-    private void BuildContent()
-    {
-        var identityCard = BuildIdentityCard();
-        content.AddItem(identityCard, 12);
-        content.AddItem(BuildNoiseSecurityCard(), 16);
-
-        content.AddItem(BuildNearbyHeader(), 6);
-
-        deviceList.EmptyTitle = "Noch nicht gesucht";
-        deviceList.EmptyDetail = "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.";
-        content.AddItem(deviceList, 12);
-
-        var hint = BuildHintCard();
-        content.AddItem(hint, 20);
-
-        content.AddItem(Section("VERBINDUNG"), 6);
-        content.AddItem(BuildConnectionCard(), 18);
-
-        content.AddItem(Section("ZWISCHENABLAGE"), 6);
-        content.AddItem(BuildClipboardCard(), 18);
-
-        content.AddItem(Section("BEKANNTE GERÄTE"), 6);
-        content.AddItem(peersCard, 18);
-
-        content.AddItem(Section("AKTIVITÄT"), 6);
-        activityLabel.Font = Theme.Mono;
-        activityLabel.ForeColor = Theme.Muted;
-        activityLabel.BackColor = Color.Transparent;
-        activityLabel.Dock = DockStyle.Fill;
-        activityLabel.TextAlign = ContentAlignment.TopLeft;
-        activityLabel.AutoSize = false;
-
-        var activityCard = CreateCard(112);
-        activityCard.Padding = new Padding(16, 12, 16, 12);
-        activityCard.Controls.Add(activityLabel);
-        content.AddItem(activityCard, 12);
-
-        var footer = new Label
-        {
-            Text = "Direkt zwischen deinen Geräten · keine Cloud · keine Server",
-            Font = Theme.BodyTiny,
-            ForeColor = Theme.Faint,
-            TextAlign = ContentAlignment.MiddleCenter,
+            Text = "Sicherer Austausch zwischen Smartphone, Tablet und Computer – direkt über Bluetooth, ohne Cloud und ohne Konto.",
+            Font = Theme.Body,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
             AutoSize = false,
-            Height = 26,
-            BackColor = Theme.Page
+            Location = new Point(32, 140),
+            Size = new Size(500, 44)
         };
-        content.AddItem(footer, 12);
 
-        RefreshActivity();
-        RefreshPeers();
+        heroArt.BackColor = Color.Transparent;
+        heroScanButton.Size = new Size(178, 42);
+        heroScanButton.AccessibleName = "Geräte suchen";
+        heroScanButton.AccessibleDescription = "Öffnet die Geräteübersicht und sucht nach Ecosys-Geräten in der Nähe.";
+        heroDevicesButton.Size = new Size(178, 42);
+        heroDevicesButton.AccessibleName = "Geräteübersicht öffnen";
+
+        hero.Controls.Add(heroArt);
+        hero.Controls.Add(eyebrow);
+        hero.Controls.Add(title);
+        hero.Controls.Add(subtitle);
+        hero.Controls.Add(heroScanButton);
+        hero.Controls.Add(heroDevicesButton);
+
+        void LayoutHero()
+        {
+            var width = Math.Max(320, hero.ClientSize.Width);
+            heroArt.Size = new Size(300, 214);
+            heroArt.Location = new Point(width - heroArt.Width - 18, (hero.ClientSize.Height - heroArt.Height) / 2);
+            heroArt.Visible = width >= 700;
+
+            eyebrow.Location = new Point(32, 28);
+            title.Location = new Point(30, 52);
+            subtitle.Location = new Point(32, title.Bottom + 8);
+            subtitle.Width = Math.Max(260, (heroArt.Visible ? heroArt.Left - 32 : width - 64));
+            subtitle.Height = 44;
+            var buttonsTop = Math.Min(hero.ClientSize.Height - 64, subtitle.Bottom + 18);
+            heroScanButton.Location = new Point(32, buttonsTop);
+            heroDevicesButton.Location = new Point(heroScanButton.Right + 10, buttonsTop);
+        }
+
+        hero.Resize += (_, _) => LayoutHero();
+        LayoutHero();
     }
 
-    private RoundedPanel BuildIdentityCard()
+    private GlassPanel BuildConnectionCard()
     {
-        var card = CreateCard(80);
-        card.Controls.Add(new IconTile(40, 12) { Location = new Point(16, 20) });
+        var card = new GlassPanel { Height = 176 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Bluetooth,
+            Size = new Size(40, 40),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Neutral);
+
+        connectionTitle.Text = "Kein Gerät verbunden";
+        connectionTitle.Font = Theme.CardTitle;
+        connectionTitle.ForeColor = Theme.Ink;
+        connectionTitle.BackColor = Color.Transparent;
+        connectionTitle.AutoSize = false;
+        connectionTitle.AutoEllipsis = true;
+        connectionTitle.Location = new Point(78, 22);
+        connectionTitle.Size = new Size(500, 26);
+
+        connectionDetail.Text = "Wähle in der Geräteübersicht ein Gerät aus, um eine Verbindung aufzubauen.";
+        connectionDetail.Font = Theme.BodySmall;
+        connectionDetail.ForeColor = Theme.Muted;
+        connectionDetail.BackColor = Color.Transparent;
+        connectionDetail.AutoSize = false;
+        connectionDetail.AutoEllipsis = true;
+        connectionDetail.Location = new Point(78, 48);
+        connectionDetail.Size = new Size(500, 38);
+
+        sendButton.Size = new Size(156, 38);
+        sendButton.Location = new Point(24, 116);
+        sendButton.Enabled = false;
+        sendButton.AccessibleDescription = "Öffnet den sicheren Nachrichteneditor.";
+
+        disconnectButton.Size = new Size(128, 38);
+        disconnectButton.Location = new Point(sendButton.Right + 10, 116);
+        disconnectButton.Enabled = false;
+        disconnectButton.AccessibleDescription = "Trennt die aktuelle Bluetooth- und Noise-Sitzung.";
+
+        browseDevicesButton.Size = new Size(170, 38);
+        browseDevicesButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        browseDevicesButton.Location = new Point(card.Width - 24 - browseDevicesButton.Width, 116);
+
+        card.Controls.Add(badge);
+        card.Controls.Add(connectionTitle);
+        card.Controls.Add(connectionDetail);
+        card.Controls.Add(sendButton);
+        card.Controls.Add(disconnectButton);
+        card.Controls.Add(browseDevicesButton);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            connectionTitle.Width = Math.Max(160, width - 78 - 24);
+            connectionDetail.Width = Math.Max(160, width - 78 - 24);
+            browseDevicesButton.Location = new Point(Math.Max(24, width - 24 - browseDevicesButton.Width), 116);
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
+    }
+
+    private GlassPanel BuildActivityCard()
+    {
+        var card = new GlassPanel { Height = 256 };
+
+        var title = new Label
+        {
+            Text = "Aktuelle Aktivität",
+            Font = Theme.CardTitle,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(24, 18)
+        };
+        var subtitle = new Label
+        {
+            Text = "Die letzten sechs Ereignisse auf diesem Gerät.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(24, 44)
+        };
+
+        activityList.Location = new Point(24, 74);
+        activityList.Size = new Size(600, 162);
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(activityList);
+        card.Resize += (_, _) =>
+        {
+            activityList.SetBounds(24, 74, Math.Max(200, card.ClientSize.Width - 48), 162);
+        };
+        return card;
+    }
+
+    private ScrollPage BuildDevicesPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "GERÄTE",
+            "In der Nähe & bekannt.",
+            "Ecosys findet Geräte direkt über Bluetooth. Verbinde ein Gerät und bestätige beim ersten Mal den Sicherheitscode."), 16);
+
+        nearbyCard.SetEmptyText("Noch nicht gesucht", "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.");
+        nearbyCard.SetCount("Noch nicht gesucht");
+        page.AddItem(nearbyCard, 16);
+        page.AddItem(peersCard, 16);
+
+        bluetoothHint.SetContent(
+            Glyph.Bluetooth,
+            "Beide Geräte brauchen Bluetooth",
+            "Aktiviere Bluetooth auf beiden Geräten. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
+        page.AddItem(bluetoothHint, 0);
+        return page;
+    }
+
+    private ScrollPage BuildFilesPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "DATEIEN & TEILEN",
+            "Raum für alles, was du teilst.",
+            "Datei- und Zwischenablage-Übertragung sind noch nicht freigeschaltet. Hier siehst du den echten Stand deiner sicheren Verbindung."), 16);
+
+        var stateCard = new GlassPanel { Height = 210 };
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Lock,
+            Size = new Size(48, 48),
+            Location = new Point(24, 24)
+        };
+        badge.SetTone(StatusTone.Warning);
+
+        var title = new Label
+        {
+            Text = "Noch nicht verfügbar",
+            Font = Theme.CardTitle,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(88, 28),
+            Size = new Size(420, 26)
+        };
+        var statePill = new StatusPill();
+        statePill.SetState("GESPERRT", StatusTone.Warning);
+        statePill.Location = new Point(stateCard.Width - 24 - statePill.Width, 28);
+
+        var detail = new Label
+        {
+            Text = "Dateiübertragung ist in Ecosys noch nicht aktiv. Es werden keine Dateien übertragen und keine Fortschritte angezeigt. Verschlüsselte Textnachrichten funktionieren bereits über den sicheren Kanal.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(24, 96),
+            Size = new Size(600, 44)
+        };
+
+        fileDevicesButton.Size = new Size(180, 38);
+        fileDevicesButton.Location = new Point(24, 150);
+        fileDevicesButton.AccessibleDescription = "Wechselt zur Geräteübersicht, um eine sichere Verbindung aufzubauen.";
+
+        stateCard.Controls.Add(badge);
+        stateCard.Controls.Add(title);
+        stateCard.Controls.Add(statePill);
+        stateCard.Controls.Add(detail);
+        stateCard.Controls.Add(fileDevicesButton);
+        stateCard.Resize += (_, _) =>
+        {
+            var width = Math.Max(320, stateCard.ClientSize.Width);
+            title.Width = Math.Max(160, width - 88 - 24 - statePill.Width - 12);
+            detail.Width = Math.Max(200, width - 48);
+            statePill.Location = new Point(Math.Max(24, width - 24 - statePill.Width), 28);
+        };
+        page.AddItem(stateCard, 16);
+
+        var channelCard = BuildInfoCard(
+            "Dein sicherer Kanal",
+            "Live aus der aktuellen Verbindung – ohne erfundene Fortschritte.",
+            fileConnectionRow,
+            fileNoiseRow,
+            fileFramesRow,
+            fileTransferRow,
+            clipboardRow);
+        page.AddItem(channelCard, 16);
+
+        var note = new CalloutCard();
+        note.SetContent(
+            Glyph.ShieldCheck,
+            "Erst prüfen, dann freigeben",
+            "Ecosys aktiviert Datei- und Zwischenablage-Übertragung erst nach vollständiger Sicherheits- und Zustimmungsprüfung.");
+        page.AddItem(note, 0);
+        return page;
+    }
+
+    private ScrollPage BuildSecurityPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "SICHERHEIT",
+            "Sicher verbunden. Ohne Umwege.",
+            "Ecosys authentifiziert jedes Gerät, bevor Daten fließen – direkt zwischen deinen Geräten."), 16);
+
+        var stateCard = new GlassPanel { Height = 190 };
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.ShieldCheck,
+            Size = new Size(52, 52),
+            Location = new Point(24, 24)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        securityTitle.Text = "Noch keine sichere Sitzung";
+        securityTitle.Font = Theme.CardTitle;
+        securityTitle.ForeColor = Theme.Ink;
+        securityTitle.BackColor = Color.Transparent;
+        securityTitle.AutoSize = false;
+        securityTitle.AutoEllipsis = true;
+        securityTitle.Location = new Point(92, 28);
+        securityTitle.Size = new Size(420, 26);
+
+        var coreCaption = new Label
+        {
+            Text = "NOISE XX · RUST-SICHERHEITSKERN",
+            Font = Theme.Section,
+            ForeColor = Theme.Faint,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(92, 56)
+        };
+
+        securityPill.SetState("NICHT VERBUNDEN", StatusTone.Neutral);
+        securityPill.Location = new Point(stateCard.Width - 24 - securityPill.Width, 28);
+
+        securityDetail.Text = "Verbinde ein Gerät, um den authentifizierten Noise-XX-Kanal aufzubauen.";
+        securityDetail.Font = Theme.BodySmall;
+        securityDetail.ForeColor = Theme.Muted;
+        securityDetail.BackColor = Color.Transparent;
+        securityDetail.AutoSize = false;
+        securityDetail.AutoEllipsis = true;
+        securityDetail.Location = new Point(24, 100);
+        securityDetail.Size = new Size(600, 56);
+
+        stateCard.Controls.Add(badge);
+        stateCard.Controls.Add(securityTitle);
+        stateCard.Controls.Add(coreCaption);
+        stateCard.Controls.Add(securityPill);
+        stateCard.Controls.Add(securityDetail);
+        stateCard.Resize += (_, _) =>
+        {
+            var width = Math.Max(320, stateCard.ClientSize.Width);
+            securityTitle.Width = Math.Max(160, width - 92 - 24 - securityPill.Width - 12);
+            securityDetail.Width = Math.Max(200, width - 48);
+            securityPill.Location = new Point(Math.Max(24, width - 24 - securityPill.Width), 28);
+        };
+        page.AddItem(stateCard, 16);
+
+        var protection = new InfoRow();
+        protection.SetContent(
+            "Noise XX",
+            Glyph.ShieldCheck,
+            "Jede Sitzung wird gegenseitig authentifiziert und verschlüsselt.",
+            "",
+            StatusTone.Success,
+            false);
+        var sas = new InfoRow();
+        sas.SetContent(
+            "SAS-Abgleich",
+            Glyph.Key,
+            "Beim ersten Kontakt bestätigst du einen Code auf beiden Geräten.",
+            "",
+            StatusTone.Warning,
+            false);
+        var dpapi = new InfoRow();
+        dpapi.SetContent(
+            "DPAPI-Schutz",
+            Glyph.Lock,
+            "Der private Geräteschlüssel bleibt lokal und ist an dein Windows-Konto gebunden.",
+            "",
+            StatusTone.Neutral,
+            false);
+        var noCloud = new InfoRow();
+        noCloud.SetContent(
+            "Ohne Cloud",
+            Glyph.Devices,
+            "Keine Konten, keine Server, keine Weitergabe an Dritte.",
+            "",
+            StatusTone.Success,
+            false);
+
+        page.AddItem(BuildInfoCard(
+            "So schützt dich Ecosys",
+            "Vier Schichten, ein direkter Weg.",
+            protection,
+            sas,
+            dpapi,
+            noCloud), 16);
+
+        var coreCard = new GlassPanel { Height = 118 };
+        var coreTitle = new Label
+        {
+            Text = "Sicherheitskern",
+            Font = Theme.CardTitle,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(24, 18)
+        };
+        noiseSecurityDetail.Text = "Rust-Sicherheitskern wird initialisiert …";
+        noiseSecurityDetail.Font = Theme.BodySmall;
+        noiseSecurityDetail.ForeColor = Theme.Muted;
+        noiseSecurityDetail.BackColor = Color.Transparent;
+        noiseSecurityDetail.AutoSize = false;
+        noiseSecurityDetail.AutoEllipsis = true;
+        noiseSecurityDetail.Location = new Point(24, 46);
+        noiseSecurityDetail.Size = new Size(600, 52);
+        coreCard.Controls.Add(coreTitle);
+        coreCard.Controls.Add(noiseSecurityDetail);
+        coreCard.Resize += (_, _) =>
+        {
+            noiseSecurityDetail.Width = Math.Max(200, coreCard.ClientSize.Width - 48);
+        };
+        page.AddItem(coreCard, 0);
+        return page;
+    }
+
+    private ScrollPage BuildSettingsPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "EINSTELLUNGEN",
+            "Alles übersichtlich an einem Ort.",
+            "Gerät, Sicherheit und Darstellung – klar gruppiert und ohne versteckte Schalter."), 16);
+
+        page.AddItem(BuildIdentityCard(), 16);
+
+        var keyRow = new InfoRow();
+        keyRow.SetContent(
+            "SAS-Bestätigung",
+            Glyph.Key,
+            "Beim ersten Kontakt vergleichst du einen Code auf beiden Geräten.",
+            "Erforderlich",
+            StatusTone.Neutral,
+            false);
+        var dpapiRow = new InfoRow();
+        dpapiRow.SetContent(
+            "Lokaler Schlüsselschutz",
+            Glyph.Lock,
+            "Der private Geräteschlüssel ist mit Windows DPAPI geschützt.",
+            "DPAPI",
+            StatusTone.Neutral,
+            false);
+        var fileRow = new InfoRow();
+        fileRow.SetContent(
+            "Dateien & Zwischenablage",
+            Glyph.Folder,
+            "Beide Funktionen sind noch nicht freigeschaltet.",
+            "Gesperrt",
+            StatusTone.Warning,
+            false);
+
+        page.AddItem(BuildInfoCard(
+            "Sicherheit & Datenschutz",
+            "Was Ecosys lokal schützt.",
+            settingsNoiseRow,
+            keyRow,
+            dpapiRow,
+            fileRow), 16);
+
+        var contrastRow = new InfoRow();
+        contrastRow.SetContent(
+            "Hoher Kontrast",
+            Glyph.Info,
+            "Windows-Farben und Kontraste werden respektiert.",
+            SystemInformation.HighContrast ? "Aktiv" : "Standard",
+            StatusTone.Neutral,
+            false);
+        var keyboardRow = new InfoRow();
+        keyboardRow.SetContent(
+            "Tastaturbedienung",
+            Glyph.Key,
+            "Tab, Pfeiltasten, Enter und Esc bedienen die Oberfläche.",
+            "Unterstützt",
+            StatusTone.Neutral,
+            false);
+
+        page.AddItem(BuildInfoCard(
+            "Darstellung & System",
+            "Ecosys folgt den Windows-Einstellungen.",
+            settingsMotionRow,
+            contrastRow,
+            keyboardRow), 16);
+
+        versionLabel.Text = $"Ecosys {typeof(EcosysForm).Assembly.GetName().Version?.ToString(3) ?? "0.1.0"} · Windows";
+        versionLabel.Font = Theme.Tiny;
+        versionLabel.ForeColor = Theme.Faint;
+        versionLabel.BackColor = Theme.Page;
+        versionLabel.AutoSize = false;
+        versionLabel.TextAlign = ContentAlignment.MiddleCenter;
+        versionLabel.Height = 24;
+        page.AddItem(versionLabel, 0);
+        return page;
+    }
+
+    private GlassPanel BuildIdentityCard()
+    {
+        var card = new GlassPanel { Height = 166 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Computer,
+            Size = new Size(44, 44),
+            Location = new Point(24, 24)
+        };
+        badge.SetTone(StatusTone.Neutral);
 
         var name = new Label
         {
             Text = Environment.MachineName,
             Font = Theme.CardTitle,
             ForeColor = Theme.Ink,
-            AutoSize = true,
-            Location = new Point(68, 18),
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(84, 24),
+            Size = new Size(360, 26)
         };
         var platform = new Label
         {
             Text = "Windows · Ecosys Bluetooth",
             Font = Theme.BodySmall,
             ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
             AutoSize = true,
-            Location = new Point(68, 40),
-            BackColor = Color.Transparent
+            Location = new Point(84, 50)
         };
-
         var idCaption = new Label
         {
             Text = "GERÄTE-ID · LEGACY",
             Font = Theme.Section,
             ForeColor = Theme.Faint,
+            BackColor = Color.Transparent,
             AutoSize = true,
-            Location = new Point(236, 18),
-            BackColor = Color.Transparent
+            Location = new Point(24, 96)
         };
         localIdLabel.Text = "wird geladen";
         localIdLabel.Font = Theme.Mono;
         localIdLabel.ForeColor = Theme.Muted;
-        localIdLabel.AutoSize = true;
-        localIdLabel.Location = new Point(236, 36);
         localIdLabel.BackColor = Color.Transparent;
+        localIdLabel.AutoSize = false;
+        localIdLabel.AutoEllipsis = true;
+        localIdLabel.Location = new Point(24, 114);
+        localIdLabel.Size = new Size(360, 22);
 
-        var settings = new RoundedButton
-        {
-            Text = "Bluetooth-Einstellungen",
-            Size = new Size(176, 34),
-            Location = new Point(DefaultCardWidth - 176 - 16, 23),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            FillColor = Color.FromArgb(232, 238, 242),
-            HoverColor = Color.FromArgb(219, 229, 235),
-            PressedColor = Color.FromArgb(208, 219, 226),
-            TextColor = Theme.Ink,
-            HoverTextColor = Theme.Ink,
-            Radius = 9,
-            Font = Theme.Semibold
-        };
-        settings.Click += (_, _) => OpenSettings("ms-settings:bluetooth");
+        settingsButton.Size = new Size(210, 38);
+        settingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        settingsButton.Location = new Point(card.Width - 24 - settingsButton.Width, 24);
+        settingsButton.AccessibleDescription = "Öffnet die Bluetooth-Einstellungen von Windows.";
 
+        card.Controls.Add(badge);
         card.Controls.Add(name);
         card.Controls.Add(platform);
         card.Controls.Add(idCaption);
         card.Controls.Add(localIdLabel);
-        card.Controls.Add(settings);
+        card.Controls.Add(settingsButton);
+        card.Resize += (_, _) =>
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            settingsButton.Location = new Point(Math.Max(24, width - 24 - settingsButton.Width), 24);
+            name.Width = Math.Max(120, width - 84 - settingsButton.Width - 48);
+            localIdLabel.Width = Math.Max(120, width - 48);
+        };
 
         try
         {
@@ -365,342 +868,168 @@ internal sealed class EcosysForm : Form
         return card;
     }
 
-    private RoundedPanel BuildNoiseSecurityCard()
+    private static GlassPanel BuildInfoCard(string titleText, string subtitleText, params InfoRow[] rows)
     {
-        var card = CreateCard(76);
-        var title = new Label
+        const int headerHeight = 76;
+        var card = new GlassPanel
         {
-            Text = "RUST NOISE XX · WINDOWS",
-            Font = Theme.Section,
-            ForeColor = Theme.Faint,
-            AutoSize = true,
-            Location = new Point(16, 12),
-            BackColor = Color.Transparent
+            Height = headerHeight + rows.Length * InfoRow.RowHeight + 16
         };
-        noiseSecurityDetail.Text = "Rust-Sicherheitskern wird initialisiert …";
-        noiseSecurityDetail.Font = Theme.BodySmall;
-        noiseSecurityDetail.ForeColor = Theme.Muted;
-        noiseSecurityDetail.AutoSize = false;
-        noiseSecurityDetail.AutoEllipsis = true;
-        noiseSecurityDetail.Location = new Point(16, 34);
-        noiseSecurityDetail.Size = new Size(DefaultCardWidth - 32, 30);
-        noiseSecurityDetail.BackColor = Color.Transparent;
-        card.Controls.Add(title);
-        card.Controls.Add(noiseSecurityDetail);
-        return card;
-    }
-
-    private void InitializeNoiseIdentity()
-    {
-        try
-        {
-            nativeNoise = new NativeNoise();
-            noiseIdentityStore = new NoiseIdentityStore();
-            noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
-            transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
-            noiseSecurityDetail.Text =
-                "Noise-Identität mit Windows DPAPI geschützt. Live-RFCOMM- und BLE-Pairing mit SAS-Bestätigung verfügbar; App-Frames bleiben gesperrt.";
-        }
-        catch (Exception ex)
-        {
-            noiseSecurityDetail.Text =
-                "Rust Noise oder DPAPI-Identität nicht verfügbar. Sichere Sitzung bleibt gesperrt.";
-            AddLog($"Noise-Identität nicht verfügbar: {ex.Message}");
-        }
-    }
-
-    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
-    {
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void ShowPrompt()
-        {
-            if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
-            {
-                completion.TrySetResult(false);
-                return;
-            }
-
-            using var dialog = new Form
-            {
-                Text = "Sicheres Gerät koppeln",
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent,
-                MinimizeBox = false,
-                MaximizeBox = false,
-                ShowInTaskbar = false,
-                ClientSize = new Size(440, 250),
-                BackColor = Theme.Page,
-                Font = Theme.Body
-            };
-
-            var explanation = new Label
-            {
-                Text = "Vergleiche den folgenden Sicherheitscode mit dem anderen Gerät. Nur fortfahren, wenn beide Geräte exakt denselben Code anzeigen.",
-                Location = new Point(22, 20),
-                Size = new Size(396, 58),
-                ForeColor = Theme.Ink,
-                BackColor = Theme.Page
-            };
-            var code = new Label
-            {
-                Text = pairingCode,
-                Location = new Point(22, 92),
-                Size = new Size(396, 48),
-                TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Consolas", 24, FontStyle.Bold),
-                ForeColor = Theme.Blue,
-                BackColor = Theme.Page
-            };
-            var reject = new Button
-            {
-                Text = "Ablehnen",
-                DialogResult = DialogResult.No,
-                Location = new Point(214, 174),
-                Size = new Size(96, 38)
-            };
-            var approve = new Button
-            {
-                Text = "Code stimmt überein",
-                DialogResult = DialogResult.Yes,
-                Location = new Point(316, 174),
-                Size = new Size(108, 38)
-            };
-            dialog.Controls.AddRange([explanation, code, reject, approve]);
-            dialog.CancelButton = reject;
-            dialog.AcceptButton = reject;
-
-            _ = dialog.Handle; // Ensure cancellation can close the modal prompt immediately.
-            using var registration = cancellationToken.Register(() =>
-            {
-                if (!dialog.IsDisposed && dialog.IsHandleCreated)
-                {
-                    try { dialog.BeginInvoke((Action)dialog.Close); }
-                    catch (InvalidOperationException) { }
-                }
-            });
-
-            var result = dialog.ShowDialog(this);
-            completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
-        }
-
-        if (IsDisposed || Disposing)
-            completion.TrySetResult(false);
-        else if (InvokeRequired)
-            BeginInvoke((Action)ShowPrompt);
-        else
-            ShowPrompt();
-
-        return completion.Task;
-    }
-
-    private Control BuildNearbyHeader()
-    {
-        var host = new Panel { Height = 46, Width = DefaultCardWidth, BackColor = Theme.Page };
 
         var title = new Label
         {
-            Text = "ECOSYS-GERÄTE IN DER NÄHE",
-            Font = Theme.Section,
-            ForeColor = Theme.Ink,
-            AutoSize = true,
-            Location = new Point(2, 2),
-            BackColor = Theme.Page
-        };
-
-        countLabel.Text = "Noch nicht gesucht";
-        countLabel.Font = Theme.BodySmall;
-        countLabel.ForeColor = Theme.Muted;
-        countLabel.AutoSize = true;
-        countLabel.Location = new Point(2, 21);
-        countLabel.BackColor = Theme.Page;
-
-        scanButton.Text = "Suchen";
-        scanButton.Size = new Size(104, 32);
-        scanButton.FillColor = Theme.Blue;
-        scanButton.HoverColor = Theme.BlueHover;
-        scanButton.PressedColor = Theme.BlueHover;
-        scanButton.TextColor = Color.White;
-        scanButton.Font = Theme.Semibold;
-        scanButton.BackColor = Theme.Page;
-        scanButton.Radius = 9;
-        scanButton.Location = new Point(DefaultCardWidth - 104, 3);
-        scanButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        scanButton.Click += async (_, _) => await ScanAsync();
-
-        host.Controls.Add(title);
-        host.Controls.Add(countLabel);
-        host.Controls.Add(scanButton);
-        host.Resize += (_, _) => scanButton.Location = new Point(host.Width - scanButton.Width, 3);
-        return host;
-    }
-
-    private static Panel Section(string text, Control? right = null)
-    {
-        var host = new Panel { Height = right is null ? 24 : 32, Width = DefaultCardWidth, BackColor = Theme.Page };
-        var label = new Label
-        {
-            Text = text,
-            Font = Theme.Section,
-            ForeColor = Theme.Ink,
-            AutoSize = true,
-            BackColor = Theme.Page
-        };
-        label.Location = new Point(2, right is null ? 6 : 10);
-        host.Controls.Add(label);
-
-        if (right is not null)
-        {
-            right.Dock = DockStyle.None;
-            right.Location = new Point(DefaultCardWidth - right.Width, 0);
-            right.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            host.Controls.Add(right);
-        }
-
-        return host;
-    }
-
-    private RoundedPanel BuildHintCard()
-    {
-        var card = new RoundedPanel
-        {
-            Height = 62,
-            Fill = Theme.MintTint,
-            BorderColor = Theme.MintLine,
-            Radius = 12
-        };
-        var title = new Label
-        {
-            Text = "Beide Geräte brauchen Bluetooth",
-            Font = Theme.Semibold,
-            ForeColor = Color.FromArgb(32, 78, 62),
-            AutoSize = true,
-            Location = new Point(16, 10),
-            BackColor = Color.Transparent
-        };
-        var detail = new Label
-        {
-            Text = "Beim ersten Verbinden kann Windows eine Kopplung bestätigen lassen.",
-            Font = Theme.BodySmall,
-            ForeColor = Color.FromArgb(72, 108, 92),
-            AutoSize = true,
-            Location = new Point(16, 32),
-            BackColor = Color.Transparent
-        };
-        card.Controls.Add(title);
-        card.Controls.Add(detail);
-        return card;
-    }
-
-    private RoundedPanel BuildConnectionCard()
-    {
-        var card = CreateCard(112);
-
-        connectionTitle.Text = "Kein Gerät verbunden";
-        connectionTitle.Font = Theme.CardTitle;
-        connectionTitle.ForeColor = Theme.Ink;
-        connectionTitle.AutoSize = true;
-        connectionTitle.Location = new Point(16, 14);
-        connectionTitle.BackColor = Color.Transparent;
-
-        connectionDetail.Text = "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen.";
-        connectionDetail.Font = Theme.BodySmall;
-        connectionDetail.ForeColor = Theme.Muted;
-        connectionDetail.AutoSize = true;
-        connectionDetail.Location = new Point(16, 38);
-        connectionDetail.BackColor = Color.Transparent;
-
-        sendButton.Text = "Text senden";
-        sendButton.Size = new Size(132, 36);
-        sendButton.Location = new Point(16, 62);
-        sendButton.FillColor = Theme.Green;
-        sendButton.HoverColor = Theme.GreenHover;
-        sendButton.PressedColor = Theme.GreenHover;
-        sendButton.TextColor = Color.White;
-        sendButton.Radius = 9;
-        sendButton.Enabled = false;
-        sendButton.Click += async (_, _) => await SendHelloAsync();
-
-        disconnectButton.Text = "Trennen";
-        disconnectButton.Size = new Size(96, 36);
-        disconnectButton.Location = new Point(156, 62);
-        disconnectButton.FillColor = Theme.Card;
-        disconnectButton.HoverColor = Color.FromArgb(246, 248, 249);
-        disconnectButton.PressedColor = Color.FromArgb(238, 242, 244);
-        disconnectButton.TextColor = Theme.Muted;
-        disconnectButton.HoverTextColor = Theme.Ink;
-        disconnectButton.OutlineColor = Theme.Line;
-        disconnectButton.Radius = 9;
-        disconnectButton.Enabled = false;
-        disconnectButton.Click += async (_, _) => await DisconnectAsync();
-
-        card.Controls.Add(connectionTitle);
-        card.Controls.Add(connectionDetail);
-        card.Controls.Add(sendButton);
-        card.Controls.Add(disconnectButton);
-        return card;
-    }
-
-    private RoundedPanel BuildClipboardCard()
-    {
-        var card = CreateCard(126);
-
-        var title = new Label
-        {
-            Text = "Text zwischen den Geräten teilen",
+            Text = titleText,
             Font = Theme.CardTitle,
             ForeColor = Theme.Ink,
-            AutoSize = true,
-            Location = new Point(16, 14),
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(24, 18),
+            Size = new Size(400, 26)
         };
-
-        clipboardDetail.Text = "Verbinde zuerst ein Gerät.";
-        clipboardDetail.Font = Theme.BodySmall;
-        clipboardDetail.ForeColor = Theme.Muted;
-        clipboardDetail.AutoSize = false;
-        clipboardDetail.AutoEllipsis = true;
-        clipboardDetail.Location = new Point(16, 38);
-        clipboardDetail.Size = new Size(DefaultCardWidth - 32, 30);
-        clipboardDetail.BackColor = Color.Transparent;
-
-        clipboardToggle.Text = "Sicheres Teilen";
-        clipboardToggle.Size = new Size(150, 34);
-        clipboardToggle.Location = new Point(16, 78);
-        clipboardToggle.FillColor = Color.FromArgb(232, 238, 242);
-        clipboardToggle.HoverColor = Color.FromArgb(219, 229, 235);
-        clipboardToggle.PressedColor = Color.FromArgb(208, 219, 226);
-        clipboardToggle.TextColor = Theme.Ink;
-        clipboardToggle.HoverTextColor = Theme.Ink;
-        clipboardToggle.Radius = 9;
-        clipboardToggle.Font = Theme.Semibold;
-        clipboardToggle.Enabled = false;
-        clipboardToggle.Click += async (_, _) => await ToggleClipboardSharingAsync();
-
-        clipboardSendButton.Text = "Noch nicht verfügbar";
-        clipboardSendButton.Size = new Size(112, 34);
-        clipboardSendButton.Location = new Point(176, 78);
-        clipboardSendButton.FillColor = Theme.Green;
-        clipboardSendButton.HoverColor = Theme.GreenHover;
-        clipboardSendButton.PressedColor = Theme.GreenHover;
-        clipboardSendButton.TextColor = Color.White;
-        clipboardSendButton.Radius = 9;
-        clipboardSendButton.Enabled = false;
-        clipboardSendButton.Click += async (_, _) => await ShareClipboardAsync(force: true);
-
+        var subtitle = new Label
+        {
+            Text = subtitleText,
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(24, 44),
+            Size = new Size(400, 20)
+        };
         card.Controls.Add(title);
-        card.Controls.Add(clipboardDetail);
-        card.Controls.Add(clipboardToggle);
-        card.Controls.Add(clipboardSendButton);
+        card.Controls.Add(subtitle);
+
+        for (var index = 0; index < rows.Length; index++)
+        {
+            rows[index].ShowSeparator = index < rows.Length - 1;
+            card.Controls.Add(rows[index]);
+        }
+
+        void LayoutCard()
+        {
+            var width = Math.Max(200, card.ClientSize.Width - 48);
+            title.Width = width;
+            subtitle.Width = width;
+            for (var index = 0; index < rows.Length; index++)
+            {
+                rows[index].SetBounds(24, headerHeight + index * InfoRow.RowHeight, width, InfoRow.RowHeight);
+            }
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
         return card;
     }
 
-    private static RoundedPanel CreateCard(int height) => new()
+    // ------------------------------------------------------------------ layout
+
+    private void LayoutChrome()
     {
-        Height = height,
-        Width = DefaultCardWidth,
-        Radius = 14
-    };
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0)
+            return;
+
+        var width = ClientSize.Width;
+        var height = ClientSize.Height;
+        titleBar.SetBounds(0, 0, width, Theme.TitleBarHeight);
+
+        compactSidebar = width < Theme.SidebarCollapseBelow;
+        var sidebarWidth = compactSidebar ? Theme.SidebarCompactWidth : Theme.SidebarWidth;
+        sidebar.SetBounds(0, Theme.TitleBarHeight, sidebarWidth, height - Theme.TitleBarHeight);
+        statusBar.SetBounds(sidebarWidth, Theme.TitleBarHeight, width - sidebarWidth, Theme.StatusBarHeight);
+        pageHost.SetBounds(
+            sidebarWidth,
+            Theme.TitleBarHeight + Theme.StatusBarHeight,
+            width - sidebarWidth,
+            height - Theme.TitleBarHeight - Theme.StatusBarHeight);
+
+        LayoutTitleBar();
+        LayoutSidebar();
+        LayoutStatusBar();
+    }
+
+    private void LayoutTitleBar()
+    {
+        var width = titleBar.ClientSize.Width;
+        if (width <= 0)
+            return;
+
+        closeButton.Location = new Point(width - 12 - closeButton.Width, 8);
+        maximizeButton.Location = new Point(closeButton.Left - 4 - maximizeButton.Width, 8);
+        minimizeButton.Location = new Point(maximizeButton.Left - 4 - minimizeButton.Width, 8);
+        privacyPill.Location = new Point(
+            Math.Max(120, minimizeButton.Left - 14 - privacyPill.Width),
+            (Theme.TitleBarHeight - privacyPill.Height) / 2);
+        titleCaption.Visible = width >= 980;
+        privacyPill.Visible = width >= 760;
+        UpdateMaximizeGlyph();
+    }
+
+    private void LayoutSidebar()
+    {
+        var width = sidebar.ClientSize.Width;
+        sidebarSection.Visible = !compactSidebar;
+        sidebarSection.Location = new Point(22, 16);
+
+        var top = compactSidebar ? 16 : 44;
+        var left = compactSidebar ? 10 : 12;
+        var navWidth = Math.Max(44, width - left * 2);
+        foreach (var item in Navigation)
+        {
+            var button = navButtons[item.Id];
+            button.Compact = compactSidebar;
+            button.SetBounds(left, top, navWidth, 46);
+            top += 52;
+        }
+
+        sidebarFooter.Compact = compactSidebar;
+        if (compactSidebar)
+            sidebarFooter.SetBounds(10, Math.Max(0, sidebar.ClientSize.Height - 58), Math.Max(44, width - 20), 46);
+        else
+            sidebarFooter.SetBounds(12, Math.Max(0, sidebar.ClientSize.Height - 82), Math.Max(44, width - 24), 66);
+    }
+
+    private void LayoutStatusBar()
+    {
+        var width = statusBar.ClientSize.Width;
+        if (width <= 0)
+            return;
+
+        channelPill.Location = new Point(
+            Math.Max(12, width - 24 - channelPill.Width),
+            (Theme.StatusBarHeight - channelPill.Height) / 2);
+        statusDot.Location = new Point(28, (Theme.StatusBarHeight - statusDot.Height) / 2);
+        var labelWidth = Math.Max(120, channelPill.Left - 48 - 16);
+        statusLabel.SetBounds(48, 9, labelWidth, 22);
+    }
+
+    private void UpdateMaximizeGlyph()
+    {
+        var maximized = WindowState == FormWindowState.Maximized;
+        maximizeButton.Icon = maximized ? Glyph.Restore : Glyph.Maximize;
+        maximizeButton.AccessibleName = maximized ? "Wiederherstellen" : "Maximieren";
+    }
+
+    private void ShowPage(PageId page)
+    {
+        if (!pages.TryGetValue(page, out var target))
+            return;
+
+        activePage = page;
+        foreach (var (id, view) in pages)
+            view.Visible = id == page;
+
+        target.Visible = true;
+        target.BringToFront();
+        target.AutoScrollPosition = Point.Empty;
+        target.Relayout();
+
+        foreach (var (id, button) in navButtons)
+            button.Selected = id == page;
+    }
+
+    // ------------------------------------------------------------------ events
 
     private void WireEvents()
     {
@@ -708,32 +1037,67 @@ internal sealed class EcosysForm : Form
         transport.DevicesChanged += (_, devices) => ShowDevices(devices);
         transport.MessageReceived += (_, message) => OnMessage(message);
 
-        deviceList.ConnectRequested += async (_, device) => await ConnectAsync(device);
+        nearbyCard.ScanRequested += async (_, _) => await ScanAsync();
+        nearbyCard.ConnectRequested += async (_, device) => await ConnectAsync(device);
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
         peersCard.ClearRequested += (_, _) => ClearPeerHistory();
+
+        heroScanButton.Click += async (_, _) =>
+        {
+            ShowPage(PageId.Devices);
+            await ScanAsync();
+        };
+        heroDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
+        browseDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
+        fileDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
+        settingsButton.Click += (_, _) => OpenSettings("ms-settings:bluetooth");
+        sendButton.Click += async (_, _) => await SendHelloAsync();
+        disconnectButton.Click += async (_, _) => await DisconnectAsync();
     }
 
     private async Task ScanAsync()
     {
-        scanButton.Enabled = false;
-        scanButton.Text = "Suche …";
+        if (scanning)
+            return;
+
+        scanning = true;
+        hasScanned = true;
+        SetScanningUi(true);
+        AddLog("Suche nach Ecosys-Geräten");
         try
         {
-            AddLog("Suche nach Ecosys-Geräten");
             await transport.ScanAsync();
         }
         catch (Exception ex)
         {
             SetStatus("Bluetooth-Suche fehlgeschlagen");
             AddLog($"Suche fehlgeschlagen: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "Ecosys Bluetooth",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            var friendly = UserMessages.ForScan(ex);
+            NoticeDialog.Show(
+                this,
+                "Bluetooth-Suche",
+                friendly.Title,
+                friendly.Message,
+                friendly.Detail,
+                NoticeKind.Warning);
         }
         finally
         {
-            scanButton.Enabled = true;
-            scanButton.Text = "Suchen";
+            scanning = false;
+            SetScanningUi(false);
+            UpdateAllState();
         }
+    }
+
+    private void SetScanningUi(bool isScanning)
+    {
+        nearbyCard.SetScanning(isScanning);
+        heroScanButton.Enabled = !isScanning;
+        heroScanButton.Text = isScanning ? "Suche läuft …" : "Geräte suchen";
+        statusDot.Active = isScanning;
+        if (isScanning)
+            statusDot.Fill = Theme.Warning;
+        UpdateAllState();
     }
 
     private void ShowDevices(IReadOnlyList<BluetoothDeviceInfo> devices)
@@ -744,35 +1108,338 @@ internal sealed class EcosysForm : Form
             return;
         }
 
-        deviceList.EmptyTitle = devices.Count == 0
+        deviceCount = devices.Count;
+        hasScanned = true;
+        var emptyTitle = devices.Count == 0 ? "Keine Ecosys-Geräte gefunden" : "Noch nicht gesucht";
+        var emptyDetail = devices.Count == 0
+            ? "Aktiviere Bluetooth auf dem anderen Gerät und öffne dort Ecosys."
+            : "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.";
+        nearbyCard.SetDevices(devices, emptyTitle, emptyDetail);
+        nearbyCard.SetCount(devices.Count == 0
             ? "Keine Ecosys-Geräte gefunden"
-            : "Noch nicht gesucht";
-        deviceList.EmptyDetail = "Aktiviere Bluetooth auf dem anderen Gerät und öffne dort Ecosys.";
-        deviceList.SetDevices(devices);
-        content.Relayout();
-        countLabel.Text = devices.Count == 0
-            ? "Keine Ecosys-Geräte gefunden"
-            : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} gefunden";
+            : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} gefunden");
+        pages[PageId.Devices].Relayout();
+        UpdateAllState();
     }
 
     private async Task ConnectAsync(BluetoothDeviceInfo device)
     {
         SetConnection(device.Name, "Verbindung wird aufgebaut …");
+        AddLog($"Verbinde mit {device.Name}");
         try
         {
-            AddLog($"Verbinde mit {device.Name}");
             await transport.ConnectAsync(device);
-            SetConnection(device.Name, $"Bluetooth verbunden über {device.Detail} · Nutzdaten bis zum Live-Noise-Handshake und zur Frame-Integration gesperrt");
+            SetConnection(
+                device.Name,
+                $"Bluetooth verbunden über {device.Detail} · Noise-XX-Authentifizierung läuft …");
             AddLog($"Verbunden mit {device.Name}");
         }
         catch (Exception ex)
         {
             SetConnection(null, "Verbindung fehlgeschlagen");
             AddLog($"Verbindung fehlgeschlagen: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "Ecosys Bluetooth",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            var friendly = UserMessages.ForConnect(ex);
+            NoticeDialog.Show(
+                this,
+                "Bluetooth-Verbindung",
+                friendly.Title,
+                friendly.Message,
+                friendly.Detail,
+                NoticeKind.Warning);
+        }
+        finally
+        {
+            UpdateAllState();
         }
     }
+
+    private void SetStatus(string message)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => SetStatus(message));
+            return;
+        }
+        if (disposed)
+            return;
+
+        statusLabel.Text = message;
+        toolTip.SetToolTip(statusLabel, message);
+        statusDot.Fill = transport.IsConnected
+            ? Theme.Accent
+            : scanning
+                ? Theme.Warning
+                : Theme.Faint;
+        sendButton.Enabled = transport.CanSendSecurePayload;
+        disconnectButton.Enabled = transport.IsConnected;
+        UpdateAllState();
+    }
+
+    private void SetConnection(string? deviceName, string detail)
+    {
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => SetConnection(deviceName, detail));
+            return;
+        }
+        if (disposed)
+            return;
+
+        connectedName = deviceName;
+        connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
+        connectionDetail.Text = detail;
+        sendButton.Enabled = transport.CanSendSecurePayload;
+        disconnectButton.Enabled = transport.IsConnected;
+        statusDot.Fill = transport.IsConnected ? Theme.Accent : Theme.Faint;
+
+        if (!transport.IsConnected)
+            RefreshPeers();
+
+        UpdateAllState();
+    }
+
+    private void UpdateAllState()
+    {
+        if (disposed)
+            return;
+
+        UpdateDashboardMetrics();
+        UpdateSecurityUi();
+        UpdateFeatureUi();
+        UpdateChannelPill();
+        LayoutStatusBar();
+    }
+
+    private void UpdateDashboardMetrics()
+    {
+        var connected = transport.IsConnected;
+        metricConnection.SetContent(
+            "Verbindung",
+            Glyph.Bluetooth,
+            connected ? "Verbunden" : "Nicht verbunden",
+            connected ? connectedName ?? "Bluetooth-Verbindung aktiv" : "Noch kein Gerät ausgewählt.",
+            connected ? StatusTone.Success : StatusTone.Neutral);
+
+        var deviceValue = deviceCount == 0
+            ? hasScanned ? "0 gefunden" : "Noch keine"
+            : $"{deviceCount} gefunden";
+        var deviceDetail = scanning
+            ? "Suche läuft …"
+            : hasScanned
+                ? "Ecosys-Geräte in der Nähe"
+                : "Noch nicht gesucht";
+        metricDevices.SetContent(
+            "In der Nähe",
+            Glyph.Search,
+            deviceValue,
+            deviceDetail,
+            deviceCount > 0 ? StatusTone.Success : scanning ? StatusTone.Warning : StatusTone.Neutral);
+
+        var state = transport.SecurityState;
+        var channelValue = transport.CanExchangeApplicationData
+            ? "Bereit"
+            : state == SecureSessionGate.SessionState.Authenticated
+                ? "Authentifiziert"
+                : "Gesperrt";
+        var channelDetail = transport.CanExchangeApplicationData
+            ? "Verschlüsselte App-Frames"
+            : state == SecureSessionGate.SessionState.Authenticated
+                ? "Frames noch nicht bereit"
+                : "Noise-XX-Authentifizierung fehlt";
+        metricChannel.SetContent(
+            "Sicherer Kanal",
+            Glyph.ShieldCheck,
+            channelValue,
+            channelDetail,
+            transport.CanExchangeApplicationData
+                ? StatusTone.Success
+                : state == SecureSessionGate.SessionState.Authenticated
+                    ? StatusTone.Warning
+                    : StatusTone.Neutral);
+    }
+
+    private void UpdateSecurityUi()
+    {
+        var state = transport.SecurityState;
+        var canExchange = transport.CanExchangeApplicationData;
+        string title;
+        string detail;
+        string pill;
+        StatusTone tone;
+
+        if (!noiseAvailable)
+        {
+            title = "Sicherheitskern nicht verfügbar";
+            detail = "Der Rust-Noise-Kern oder die geschützte Geräteidentität konnte nicht geladen werden. Verbindungen bleiben blockiert.";
+            pill = "GESPERRT";
+            tone = StatusTone.Error;
+        }
+        else
+        {
+            switch (state)
+            {
+                case SecureSessionGate.SessionState.TransportConnected:
+                    title = "Bluetooth verbunden";
+                    detail = "Der sichere Handshake startet, sobald das andere Gerät antwortet.";
+                    pill = "HANDSHAKE";
+                    tone = StatusTone.Warning;
+                    break;
+                case SecureSessionGate.SessionState.Handshaking:
+                    title = "Sicherheitscode wird ausgehandelt";
+                    detail = "Ecosys baut einen verschlüsselten Noise-XX-Kanal auf.";
+                    pill = "PRÜFUNG";
+                    tone = StatusTone.Warning;
+                    break;
+                case SecureSessionGate.SessionState.PairingPending:
+                    title = "Bestätigung erforderlich";
+                    detail = "Vergleiche den Sicherheitscode auf beiden Geräten.";
+                    pill = "BESTÄTIGEN";
+                    tone = StatusTone.Warning;
+                    break;
+                case SecureSessionGate.SessionState.AuthorizationGranted:
+                    title = "Gerät autorisiert";
+                    detail = "Die verschlüsselte Sitzung wird vorbereitet.";
+                    pill = "FAST BEREIT";
+                    tone = StatusTone.Warning;
+                    break;
+                case SecureSessionGate.SessionState.Authenticated:
+                    if (canExchange)
+                    {
+                        title = "Sicher verbunden";
+                        detail = "Noise XX authentifiziert. Verschlüsselte App-Frames sind bereit.";
+                        pill = "GESCHÜTZT";
+                        tone = StatusTone.Success;
+                    }
+                    else
+                    {
+                        title = "Authentifiziert";
+                        detail = SecureSessionGate.FramesNotReadyReason;
+                        pill = "FRAMES AUSSTEHEND";
+                        tone = StatusTone.Warning;
+                    }
+                    break;
+                default:
+                    title = "Noch keine sichere Sitzung";
+                    detail = "Verbinde ein Gerät, um den authentifizierten Noise-XX-Kanal aufzubauen.";
+                    pill = "NICHT VERBUNDEN";
+                    tone = StatusTone.Neutral;
+                    break;
+            }
+        }
+
+        securityTitle.Text = title;
+        securityDetail.Text = detail;
+        securityPill.SetState(pill, tone);
+
+        settingsNoiseRow.SetContent(
+            "Noise-XX-Sitzungen",
+            Glyph.ShieldCheck,
+            "Jede Verbindung wird gegenseitig authentifiziert und verschlüsselt.",
+            noiseAvailable ? "Bereit" : "Nicht verfügbar",
+            noiseAvailable ? StatusTone.Success : StatusTone.Error,
+            false);
+        settingsMotionRow.SetContent(
+            "Bewegung",
+            Glyph.Activity,
+            "Ecosys beachtet die Windows-Einstellung für reduzierte Animationen.",
+            Theme.AnimationsEnabled ? "System" : "Reduziert",
+            StatusTone.Neutral,
+            false);
+    }
+
+    private void UpdateFeatureUi()
+    {
+        var connected = transport.IsConnected;
+        var state = transport.SecurityState;
+        var canExchange = transport.CanExchangeApplicationData;
+
+        fileConnectionRow.SetContent(
+            "Bluetooth-Verbindung",
+            Glyph.Bluetooth,
+            connected ? "Ein Gerät ist verbunden." : scanning ? "Die Suche läuft." : "Noch kein Gerät verbunden.",
+            connected ? "Verbunden" : scanning ? "Suche" : "Nicht verbunden",
+            connected ? StatusTone.Success : scanning ? StatusTone.Warning : StatusTone.Neutral,
+            true);
+
+        var (noiseDetail, noisePill, noiseTone) = state switch
+        {
+            SecureSessionGate.SessionState.TransportConnected =>
+                ("Wartet auf den Noise-XX-Handshake.", "Wartet", StatusTone.Warning),
+            SecureSessionGate.SessionState.Handshaking =>
+                ("Handshake läuft.", "Läuft", StatusTone.Warning),
+            SecureSessionGate.SessionState.PairingPending =>
+                ("Sicherheitscode auf beiden Geräten vergleichen.", "Bestätigen", StatusTone.Warning),
+            SecureSessionGate.SessionState.AuthorizationGranted =>
+                ("Sitzung wird vorbereitet.", "Autorisiert", StatusTone.Warning),
+            SecureSessionGate.SessionState.Authenticated =>
+                ("Noise XX hat das Gerät authentifiziert.", "Authentifiziert", StatusTone.Success),
+            _ => ("Noch keine sichere Sitzung.", "Nicht gestartet", StatusTone.Neutral)
+        };
+        fileNoiseRow.SetContent(
+            "Noise-XX-Authentifizierung",
+            Glyph.ShieldCheck,
+            noiseDetail,
+            noisePill,
+            noiseTone,
+            true);
+
+        fileFramesRow.SetContent(
+            "Verschlüsselte App-Frames",
+            Glyph.Lock,
+            canExchange
+                ? "Verschlüsselte App-Frames sind bereit."
+                : state == SecureSessionGate.SessionState.Authenticated
+                    ? "Authentifiziert, Frames noch nicht bereit."
+                    : "Erst nach authentifizierter Verbindung verfügbar.",
+            canExchange ? "Bereit" : state == SecureSessionGate.SessionState.Authenticated ? "Ausstehend" : "Gesperrt",
+            canExchange ? StatusTone.Success : state == SecureSessionGate.SessionState.Authenticated ? StatusTone.Warning : StatusTone.Neutral,
+            true);
+
+        fileTransferRow.SetContent(
+            "Dateiübertragung",
+            Glyph.Folder,
+            "In Ecosys noch nicht freigeschaltet.",
+            "Nicht verfügbar",
+            StatusTone.Neutral,
+            true);
+
+        clipboardRow.SetContent(
+            "Zwischenablage",
+            Glyph.Clipboard,
+            canExchange
+                ? "Sicherer Kanal bereit · Freigabe noch nicht aktiv."
+                : connected
+                    ? "Erst nach sicherer Verbindung und Freigabe verfügbar."
+                    : "Verbinde zuerst ein Gerät.",
+            "Nicht verfügbar",
+            StatusTone.Neutral,
+            true);
+    }
+
+    private void UpdateChannelPill()
+    {
+        var state = transport.SecurityState;
+        if (transport.CanExchangeApplicationData)
+        {
+            channelPill.SetState("Sicherer Kanal aktiv", StatusTone.Success);
+            return;
+        }
+
+        if (state is SecureSessionGate.SessionState.TransportConnected
+            or SecureSessionGate.SessionState.Handshaking
+            or SecureSessionGate.SessionState.PairingPending
+            or SecureSessionGate.SessionState.AuthorizationGranted)
+        {
+            channelPill.SetState("Sicherheit wird geprüft", StatusTone.Warning);
+            return;
+        }
+
+        channelPill.SetState(
+            transport.IsConnected ? "Sicherer Kanal gesperrt" : "Nicht verbunden",
+            transport.IsConnected ? StatusTone.Warning : StatusTone.Neutral);
+    }
+
+    // ------------------------------------------------------------- secure text
 
     private async Task SendHelloAsync()
     {
@@ -782,40 +1449,23 @@ internal sealed class EcosysForm : Form
             return;
         }
 
-        using var prompt = new Form
-        {
-            Text = "Sichere Textnachricht",
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MinimizeBox = false,
-            MaximizeBox = false,
-            ClientSize = new Size(420, 190)
-        };
-        var editor = new TextBox
-        {
-            Multiline = true,
-            AcceptsReturn = true,
-            ScrollBars = ScrollBars.Vertical,
-            MaxLength = 16 * 1024,
-            Location = new Point(14, 14),
-            Size = new Size(392, 112),
-            PlaceholderText = "Nachricht eingeben …"
-        };
-        var send = new Button { Text = "Verschlüsselt senden", DialogResult = DialogResult.OK, Location = new Point(250, 145), Size = new Size(156, 32) };
-        var cancel = new Button { Text = "Abbrechen", DialogResult = DialogResult.Cancel, Location = new Point(150, 145), Size = new Size(90, 32) };
-        prompt.Controls.AddRange([editor, cancel, send]);
-        prompt.AcceptButton = send;
-        prompt.CancelButton = cancel;
-        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+        using var prompt = new MessageComposerDialog();
+        if (prompt.ShowDialog(this) != DialogResult.OK)
+            return;
 
-        var body = editor.Text.Trim();
-        if (string.IsNullOrEmpty(body)) return;
+        var body = prompt.MessageText;
+        if (string.IsNullOrEmpty(body))
+            return;
+
         var messageId = Guid.NewGuid().ToString("N");
         byte[]? envelope = null;
         try
         {
             envelope = NativeNoise.EncodeTextMessage(
-                noiseIdentity.PublicKey, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), body);
+                noiseIdentity.PublicKey,
+                messageId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                body);
             if (envelope.Length + 18 > transport.MaximumSecurePayloadBytes)
                 throw new InvalidDataException("Die Nachricht überschreitet das sichere Nutzdatenlimit des aktuellen Bluetooth-Transports.");
             await transport.SendSecureTextAsync(envelope, messageId);
@@ -826,10 +1476,19 @@ internal sealed class EcosysForm : Form
         {
             AddLog($"Sicherer Versand fehlgeschlagen: {ex.Message}");
             SetStatus("Sicherer Versand fehlgeschlagen");
+            var friendly = UserMessages.ForSend(ex);
+            NoticeDialog.Show(
+                this,
+                "Sichere Nachricht",
+                friendly.Title,
+                friendly.Message,
+                friendly.Detail,
+                NoticeKind.Warning);
         }
         finally
         {
-            if (envelope is not null) CryptographicOperations.ZeroMemory(envelope);
+            if (envelope is not null)
+                CryptographicOperations.ZeroMemory(envelope);
         }
     }
 
@@ -837,12 +1496,16 @@ internal sealed class EcosysForm : Form
     {
         if (string.IsNullOrWhiteSpace(receivedId) || !transport.CanSendSecurePayload || noiseIdentity is null)
             return;
+
         byte[]? envelope = null;
         try
         {
             var receiptId = Guid.NewGuid().ToString("N");
             envelope = NativeNoise.EncodeDeliveryReceipt(
-                noiseIdentity.PublicKey, receiptId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), receivedId);
+                noiseIdentity.PublicKey,
+                receiptId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                receivedId);
             await transport.SendSecurePayloadAsync(envelope);
         }
         catch (Exception ex)
@@ -851,7 +1514,8 @@ internal sealed class EcosysForm : Form
         }
         finally
         {
-            if (envelope is not null) CryptographicOperations.ZeroMemory(envelope);
+            if (envelope is not null)
+                CryptographicOperations.ZeroMemory(envelope);
         }
     }
 
@@ -891,17 +1555,20 @@ internal sealed class EcosysForm : Form
                 {
                     var name = payload.GetProperty("deviceName").GetString() ?? "Ecosys-Gerät";
                     var platform = payload.GetProperty("platform").GetString() ?? "unbekannte Plattform";
+                    connectedName = name;
                     connectionTitle.Text = name;
                     connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
                     AddLog($"Sicheres Hello von {name} ({platform})");
                     SetStatus($"{name} ist sicher verbunden");
+                    UpdateAllState();
                     break;
                 }
                 case "text":
                 {
                     AddLog($"Sichere Nachricht: {payload.GetProperty("text").GetString()}");
                     var receivedId = root.GetProperty("messageId").GetString();
-                    if (!string.IsNullOrWhiteSpace(receivedId)) _ = SendDeliveryReceiptAsync(receivedId);
+                    if (!string.IsNullOrWhiteSpace(receivedId))
+                        _ = SendDeliveryReceiptAsync(receivedId);
                     break;
                 }
                 case "receipt":
@@ -922,78 +1589,58 @@ internal sealed class EcosysForm : Form
         }
     }
 
-    private void SetStatus(string message)
+    // --------------------------------------------------------------- pairing
+
+    private void InitializeNoiseIdentity()
     {
-        if (InvokeRequired)
+        try
         {
-            BeginInvoke(() => SetStatus(message));
-            return;
+            nativeNoise = new NativeNoise();
+            noiseIdentityStore = new NoiseIdentityStore();
+            noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
+            transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
+            noiseAvailable = true;
+            noiseSecurityDetail.Text =
+                "Noise-XX-Identität ist mit Windows DPAPI geschützt. Live-RFCOMM- und BLE-Pairing mit SAS-Bestätigung sind verfügbar. App-Frames bleiben gesperrt, bis die Sitzung authentifiziert ist.";
+        }
+        catch (Exception ex)
+        {
+            noiseAvailable = false;
+            noiseSecurityDetail.Text =
+                "Rust Noise oder DPAPI-Identität nicht verfügbar. Sichere Sitzungen bleiben gesperrt.";
+            AddLog($"Noise-Identität nicht verfügbar: {ex.Message}");
+        }
+        UpdateAllState();
+    }
+
+    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void ShowPrompt()
+        {
+            if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetResult(false);
+                return;
+            }
+
+            using var dialog = new PairingDialog(pairingCode, cancellationToken);
+            var result = dialog.ShowDialog(this);
+            completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
         }
 
-        statusLabel.Text = message;
-        var connected = transport.IsConnected;
-        statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
-        sendButton.Enabled = transport.CanSendSecurePayload;
-        disconnectButton.Enabled = connected;
-        UpdateClipboardUi();
+        if (IsDisposed || Disposing)
+            completion.TrySetResult(false);
+        else if (InvokeRequired)
+            BeginInvoke((Action)ShowPrompt);
+        else
+            ShowPrompt();
+
+        return completion.Task;
     }
 
-    private void SetConnection(string? deviceName, string detail)
-    {
-        if (InvokeRequired)
-        {
-            BeginInvoke(() => SetConnection(deviceName, detail));
-            return;
-        }
-
-        var connected = transport.IsConnected;
-        connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
-        connectionDetail.Text = detail;
-        sendButton.Enabled = transport.CanSendSecurePayload;
-        disconnectButton.Enabled = connected;
-        statusDot.Fill = connected ? Theme.Green : Color.FromArgb(120, 138, 148);
-
-        if (!connected)
-        {
-            RefreshPeers();
-        }
-
-        UpdateClipboardUi();
-    }
-
-    // ---------------------------------------------------------- clipboard
-
-    private void UpdateClipboardUi()
-    {
-        var connected = transport.IsConnected;
-        clipboardToggle.Text = "Sicheres Teilen (in Vorbereitung)";
-        clipboardToggle.Enabled = false;
-        clipboardSendButton.Enabled = false;
-        clipboardDetail.Text = !connected
-            ? "Verbinde zuerst ein Gerät."
-            : transport.SecurityState == SecureSessionGate.SessionState.Authenticated
-                ? SecureSessionGate.FramesNotReadyReason
-                : SecureSessionGate.BlockedReason;
-    }
-
-    private Task ShareClipboardAsync(bool force = false)
-    {
-        if (force)
-        {
-            SetStatus(SecureSessionGate.BlockedReason);
-            AddLog("Zwischenablage blockiert: kein authentifizierter Noise-XX-Kanal");
-        }
-        return Task.CompletedTask;
-    }
-
-    private Task ToggleClipboardSharingAsync()
-    {
-        SetStatus(SecureSessionGate.BlockedReason);
-        AddLog("Zwischenablage kann erst nach sicherer Kopplung aktiviert werden");
-        return Task.CompletedTask;
-    }
-
-    // ------------------------------------------------------- known peers
+    // ------------------------------------------------------------ known peers
 
     private static string PeerStorePath() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -1009,7 +1656,8 @@ internal sealed class EcosysForm : Form
     private void RefreshPeers()
     {
         peersCard.Refresh(peers.List, null);
-        content.Relayout();
+        if (pages.TryGetValue(PageId.Devices, out var devicesPage))
+            devicesPage.Relayout();
     }
 
     private void TogglePeerTrust(string id)
@@ -1031,7 +1679,6 @@ internal sealed class EcosysForm : Form
             : $"Lokale Freigabe für {peer.Name} entzogen");
 
         RefreshPeers();
-        UpdateClipboardUi();
     }
 
     private void ClearPeerHistory()
@@ -1066,14 +1713,8 @@ internal sealed class EcosysForm : Form
             BeginInvoke(RefreshActivity);
             return;
         }
-
-        activityLabel.Text = activity.Count == 0
-            ? "Noch keine Aktivität."
-            : string.Join(Environment.NewLine, activity);
+        activityList.SetEntries(activity);
     }
-
-    private static string Truncate(string value, int length) =>
-        value.Length <= length ? value : value[..(length - 1)] + "…";
 
     private static void OpenSettings(string uri)
     {
@@ -1087,27 +1728,43 @@ internal sealed class EcosysForm : Form
         }
     }
 
-    private void LayoutChrome()
-    {
-        if (titleBar.Controls.Count < 3)
-            return;
+    // --------------------------------------------------------------- keyboard
 
-        // Window buttons were added in minimize, maximize, close order.
-        var order = titleBar.Controls.OfType<RoundedButton>().ToList();
-        var x = titleBar.ClientSize.Width - 12;
-        for (var index = order.Count - 1; index >= 0; index--)
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        foreach (var item in Navigation)
         {
-            var button = order[index];
-            x -= button.Width;
-            button.Location = new Point(x, 8);
-            x -= 4;
+            if (keyData == (Keys.Control | item.Shortcut))
+            {
+                ShowPage(item.Id);
+                navButtons[item.Id].Focus();
+                return true;
+            }
         }
 
-        var ruleWidth = Math.Max(200, hero.ClientSize.Width - 52);
-        statusRule.SetBounds(26, hero.ClientSize.Height - 58, ruleWidth, 1);
-        statusDot.Location = new Point(28, hero.ClientSize.Height - 38);
-        statusLabel.SetBounds(48, hero.ClientSize.Height - 46, Math.Max(120, ruleWidth - 30), 20);
+        if (keyData == Keys.F5)
+        {
+            _ = ScanAsync();
+            return true;
+        }
+
+        if (keyData is Keys.Up or Keys.Down && ActiveControl is SidebarNavButton current)
+        {
+            var index = Array.FindIndex(Navigation, item => navButtons[item.Id] == current);
+            if (index >= 0)
+            {
+                var next = keyData == Keys.Down
+                    ? (index + 1) % Navigation.Length
+                    : (index - 1 + Navigation.Length) % Navigation.Length;
+                navButtons[Navigation[next].Id].Focus();
+                return true;
+            }
+        }
+
+        return base.ProcessCmdKey(ref msg, keyData);
     }
+
+    // ---------------------------------------------------------------- window
 
     private void UpdateMaximizedBounds()
     {
@@ -1163,12 +1820,12 @@ internal sealed class EcosysForm : Form
 
     protected override void WndProc(ref Message m)
     {
-        const int WM_NCHITTEST = 0x0084;
-        const int HTCLIENT = 1;
+        const int WmNcHitTest = 0x0084;
+        const int HtClient = 1;
 
         base.WndProc(ref m);
 
-        if (m.Msg != WM_NCHITTEST || (int)m.Result != HTCLIENT || WindowState != FormWindowState.Normal)
+        if (m.Msg != WmNcHitTest || (int)m.Result != HtClient || WindowState != FormWindowState.Normal)
             return;
 
         var cursor = PointToClient(Cursor.Position);
