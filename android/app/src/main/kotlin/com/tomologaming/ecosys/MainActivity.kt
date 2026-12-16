@@ -673,7 +673,7 @@ class MainActivity : ComponentActivity() {
         }
 
     private fun appMark(sizeDp: Int): ImageView = ImageView(this).apply {
-        setImageResource(R.mipmap.ic_launcher_round)
+        setImageResource(R.mipmap.ic_launcher)
         scaleType = ImageView.ScaleType.FIT_CENTER
         contentDescription = getString(R.string.brand_mark_description)
         clipToOutline = true
