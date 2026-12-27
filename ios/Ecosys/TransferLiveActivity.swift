@@ -31,7 +31,12 @@ final class TransferLiveActivityManager {
                 return
             }
             let old = activity
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+            Task {
+                await old.end(
+                    nil as ActivityContent<TransferActivityAttributes.ContentState>?,
+                    dismissalPolicy: .immediate
+                )
+            }
             self.activity = nil
         }
         endOrphanedActivities(except: jobID)
@@ -85,13 +90,23 @@ final class TransferLiveActivityManager {
         activity = nil
         lastState = nil
         for item in activities {
-            Task { await item.end(nil, dismissalPolicy: .immediate) }
+            Task {
+                await item.end(
+                    nil as ActivityContent<TransferActivityAttributes.ContentState>?,
+                    dismissalPolicy: .immediate
+                )
+            }
         }
     }
 
     private func endOrphanedActivities(except jobID: String) {
         for item in Activity<TransferActivityAttributes>.activities where item.attributes.jobID != jobID {
-            Task { await item.end(nil, dismissalPolicy: .immediate) }
+            Task {
+                await item.end(
+                    nil as ActivityContent<TransferActivityAttributes.ContentState>?,
+                    dismissalPolicy: .immediate
+                )
+            }
         }
     }
 }

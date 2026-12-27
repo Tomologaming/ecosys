@@ -61,7 +61,7 @@ final class TransferSecurityBoundaryTests: XCTestCase {
     func testTamperedConfirmationIsRejectedAndDoesNotAuthorize() throws {
         let pair = try makePendingPair()
         let initiatorConfirmation = try pair.initiator.sendConfirmation(localUserConfirmed: true)
-        let responderConfirmation = try pair.responder.sendConfirmation(localUserConfirmed: true)
+        _ = try pair.responder.sendConfirmation(localUserConfirmed: true)
 
         var tampered = initiatorConfirmation
         tampered[tampered.count / 2] ^= 0x01

@@ -639,7 +639,7 @@ final class ShareTransferCoordinator: ObservableObject {
     }
 
     private func executeSenderEffect(_ effect: IOSFileSenderEffect) throws {
-        guard let offer = outgoingOffer, var machine = outgoingMachine else {
+        guard let offer = outgoingOffer, let machine = outgoingMachine else {
             if case .succeeded = effect {
                 completeJob()
             }
@@ -1571,7 +1571,7 @@ final class ShareTransferCoordinator: ObservableObject {
     }
 
     private func updateIncomingLiveActivity(status: TransferActivityStatus, detail: String?) {
-        guard let jobID = liveJobID else { return }
+        guard liveJobID != nil else { return }
         let offer = incomingOffer
         let content = TransferActivityAttributes.ContentState(
             status: status,

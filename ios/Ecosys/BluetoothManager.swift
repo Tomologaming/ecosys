@@ -979,7 +979,9 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         // the private Ecosys service UUID as the discovery filter. The
         // advertised local name is bounded to fit the advertising payload; the
         // service UUID remains the authoritative discovery signal.
-        let rawName = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // CoreBluetooth delivers these callbacks on the main queue configured in init.
+        let rawName = MainActor.assumeIsolated { UIDevice.current.name }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         var localName = ""
         for character in rawName {
             let piece = String(character)
