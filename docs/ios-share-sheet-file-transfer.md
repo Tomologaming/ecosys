@@ -1,7 +1,7 @@
-# iOS Share-Sheet File Transfer (iPhone to iPhone)
+# iOS Share-Sheet File Transfer (iPhone/iPad and Windows over BLE)
 
-**Scope:** iPhone/iPad to iPhone/iPad over the existing Ecosys iOS Share Sheet.
-**Out of scope:** Windows and other platforms. Windows remains unchanged.
+**Scope:** iPhone/iPad to iPhone/iPad and to the Windows client over the existing Ecosys iOS Share Sheet (BLE).
+**Out of scope:** Android: it has no BLE transport, so there is no common transport with iOS.
 
 ## Implemented flow
 
@@ -14,7 +14,8 @@ There are two entry points. Neither uses an App Group.
    staging → pending → processing store layout, and validates manifest, item list,
    regular files (no symlinks), sizes and SHA-256 digests.
 2. The extension embeds a compact SwiftUI transfer view and runs the whole transfer
-   itself in the foreground: it scans for Ecosys iPhones, lets the user select a device,
+   itself in the foreground: it scans for Ecosys devices (iPhones and Windows clients
+   advertising the Ecosys BLE service), lets the user select a device,
    runs the CoreBluetooth Noise-XX handshake, shows the SAS code only for an unknown or
    not-recently-verified device, and waits for the big „Jetzt teilen“ button.
 3. SAS policy (`IOSNoiseTrustPolicy`): the code is skipped only when the remote Noise
@@ -27,8 +28,11 @@ There are two entry points. Neither uses an App Group.
    an active authenticated session are all true does the transfer model send
    `file.offer`. Files are transferred per file with explicit `file.accept`,
    application-level `file.ack`, bounded retries and authenticated `file.complete`
-   confirmation. The progress view warns the user not to close the sheet, switch apps or
-   lock the device.
+   confirmation. The Windows client shares the BLE framing and the acknowledgement flow
+   (its receiver sends `file.ack` after each persisted chunk and answers `file.finish`
+   with `file.complete`); when Windows is the sender, its legacy `file.complete` is
+   accepted by the iOS receiver as completion after the same verification. The progress
+   view warns the user not to close the sheet, switch apps or lock the device.
 5. Closing or cancelling the sheet aborts the active transfer (with `file.cancel` when
    the session is usable), deletes the private session directory and completes without
    handing anything to the main app. The main app is not opened and not required.
@@ -128,48 +132,55 @@ Receiver rules:
   stream receipt; only when both succeed is the file moved into Received Files and
   `file.complete` sent. Duplicate
   `file.finish` after success is answered with `file.complete` from a bounded recent
-  completion cache without rewriting the file.
+  completion cache without rewriting the file. A legacy sender (Windows/Android
+  streaming flow) ends with `file.complete` instead; the authenticated message with a
+  matching transfer ID is accepted as the completion signal for the active incoming
+  offer, runs the same Rust verification and promotion, and sends no extra reply.
 - Incoming transfers while another job/transfer is active are answered with `file.error`
   code `busy`. Invalid transfer IDs are rejected; inconsistent messages fail the active
   transfer and discard quarantine data.
 
 ## BLE transport, fragmentation, and buffering
 
-Every Noise message on the iOS BLE path (handshake control messages and encrypted
-application frames) is split into GATT-sized packets:
+Every Noise message on the iOS and Windows BLE paths (handshake control messages and
+encrypted application frames) uses the shared Rust framing (`core/src/ble_fragment.rs`):
 
 ```
-[flags: 1][fragment index: 2][payload: n]
+0x01: single packet, complete message follows
+0x02: first fragment, 2-byte big-endian total length, message bytes
+0x03: middle fragment, message bytes
+0x04: last fragment, message bytes, completes the message
 ```
 
-- `flags` bit 0 = start, bit 1 = last; bits 2–7 must be zero.
-- Fragment index is big-endian and must be strictly sequential.
-- `n` is at most the currently negotiated ATT write limit (central role, with-response) or
-  notification limit (peripheral role) minus the 3-byte header. No BLE write or
-  notification is ever larger than the negotiated limit. A limit below 4 bytes fails the
-  session closed.
+- Maximum message size 65535 bytes, minimum complete message 3 bytes; packet size
+  4..4096 bytes and never above the negotiated ATT limit (central write payload or
+  peripheral notification limit). A limit below 4 bytes fails the session closed.
 - Logical file chunks are 32 KiB to remain compatible with the shared Rust receiver and
   the `ecosys/1` envelope limit. Fragmentation ensures that each BLE packet respects the
   negotiated ATT payload limit; the logical chunk is never sent in plaintext or over a
   fallback transport.
-- The reassembler rejects reserved flags, gaps, duplicates, stale fragments, unexpected
-  starts, invalid packet lengths and messages over 65 537 bytes, resets its buffer and
-  fails the Noise session. Framing is not a security boundary; the reassembled message
-  still passes Noise authentication and Rust envelope validation.
+- The reassembler rejects unknown kinds, gaps, duplicates, missing starts, non-canonical
+  lengths, empty fragments, packets over 4096 bytes and messages over 65 535 bytes, resets
+  its buffer and fails the Noise session. Framing is not a security boundary; the
+  reassembled message still passes Noise authentication and Rust envelope validation.
 - Outbound buffering is bounded: one Noise message is fragmented at a time and at most
-  eight messages wait in the queue. The central path sends with response and advances in
-  `didWriteValueFor`; the peripheral path respects `peripheralManagerIsReady` and yields
-  back to the run loop. BLE ATT write success is never treated as `file.ack`.
+  eight messages wait in the queue. The BLE central prefers Write Without Response when
+  the peer characteristic supports it and checks `canSendWriteWithoutResponse` /
+  `peripheralIsReady(toSendWriteWithoutResponse:)` for flow control (10 ms retry), falling
+  back to Write With Response only for characteristics without write-without-response,
+  where it advances in `didWriteValueFor`. The peripheral role handles batched write
+  requests in order and responds once per callback; it respects `peripheralManagerIsReady`
+  for notifications and yields back to the run loop. BLE ATT write success is never
+  treated as `file.ack`.
 
-Both iPhones must use this build's fragmentation framing. Older iOS builds that exchange
-raw unfragmented Noise messages over BLE fail closed during the handshake; there is no
-unfragmented or plaintext fallback. Windows BLE GATT uses its own Rust application-frame
-framing (`core/src/ble_fragment.rs`, packet kinds `0x01`..`0x04`) and raw handshake/control
-messages, and Windows/Android use the separate `file.start`/`file.accept`/`file.chunk`/
-`file.complete` flow; these are not compatible with the iOS `[flags][index]` framing or the
-iOS Share-Sheet `file.offer`/`file.ack`/`file.finish`/`file.complete` flow, so mixed
-iOS-to-Windows BLE sessions and mixed-platform file transfer fail closed. A future
-cross-platform capability negotiation can restore mixed-platform BLE interoperability.
+Both peers (iPhone or Windows) use this framing. Older builds that exchange raw unfragmented
+Noise messages or a different framing over BLE fail closed during the handshake; there is no
+unfragmented or plaintext fallback. Windows scans for nearby unpaired devices with an active
+BLE advertisement watcher and connects to `ble:<address>` devices by Bluetooth address; the
+iOS central connects to Windows the same way as to another iPhone. The Windows receiver
+sends `file.ack` per persisted chunk and answers `file.finish` with `file.complete`; its
+legacy sender flow ends with `file.complete`, which the iOS receiver accepts as completion.
+Android has no BLE transport and is therefore not reachable from iOS.
 
 ## Background behavior and iOS limits
 
@@ -246,8 +257,8 @@ Added XCTest coverage under `ios/EcosysTests/`:
   transfer ID rejection, tampered manifest/file rejection, local outgoing job builder
   (limits, folder/symlink rejection, cleanup) and standard-defaults cancel-channel
   round-trip.
-- `BLEFragmentationTests`: ATT-sized fragmentation, big-endian indices, reassembly and
-  strict rejection of invalid/stale/out-of-order/overflow fragments.
+- `BLEFragmentationTests`: shared-framing fragmentation (single/first/middle/last),
+  reassembly and strict rejection of invalid/stale/out-of-order/overflow fragments.
 - `IOSFileTransferProtocolTests`: chunk math, protocol wire parser for all `file.*`
   messages and hostile inputs, authorization gate and transfer-ID binding.
 - `IOSFileTransferStateTests`: chunker/SHA-256, chunk source ordering and errors, sender
@@ -262,7 +273,10 @@ Added XCTest coverage under `ios/EcosysTests/`:
   15-minute SAS-skip trust policy and bounded recency store.
 
 Rust core tests (`cargo test --manifest-path core/Cargo.toml --all-targets`) pass with
-62 tests, including file receiver duplicate handling and new file-message validation/FFI.
+63 tests, including file receiver duplicate handling, the Windows `file.ack` encoder and
+duplicate-chunk disposition, and new file-message validation/FFI. The Windows projects
+(`Ecosys.Windows`, `Ecosys.SelfTest`) build on Linux with .NET 8 (`EnableWindowsTargeting`)
+with 0 warnings and 0 errors; the Windows self-test was not executed there.
 
 **Not verified in the implementation environment:** This workspace has no macOS, Xcode,
 Swift compiler, iOS simulator, signing setup or physical iPhones. Therefore the iOS

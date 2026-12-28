@@ -84,15 +84,20 @@ public sealed class WindowsFileReceiver : IDisposable
 
         try
         {
+            bool isNew;
             try
             {
-                handle.AcceptChunk(index, bytes);
+                isNew = handle.AcceptChunk(index, bytes);
             }
             catch (InvalidOperationException error)
             {
                 throw new InvalidDataException("Der Datei-Chunk wurde vom Sicherheitskern abgelehnt.", error);
             }
 
+            // An exact retransmission of the last chunk is acknowledged again by
+            // the caller but must not be appended to the quarantine file twice.
+            if (!isNew)
+                return;
             target.Write(bytes, 0, bytes.Length);
             ReceivedBytes += bytes.Length;
         }

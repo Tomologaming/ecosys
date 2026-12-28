@@ -242,6 +242,10 @@ public sealed class FileTransferManager : IDisposable
         try
         {
             receiver.AppendChunk(index, data);
+            // iOS senders pace chunks on this confirmation; legacy Windows/Android
+            // senders ignore it and keep streaming without waiting.
+            if (canSendControl())
+                _ = SendAckBestEffortAsync(activeOffer.TransferId, index);
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Receiving,
                 activeOffer,
@@ -289,10 +293,64 @@ public sealed class FileTransferManager : IDisposable
             return;
         }
 
-        var received = receiver.ReceivedBytes;
+        CompleteIncomingTransfer(activeOffer, acknowledge: false);
+    }
+
+    /// <summary>
+    /// iOS senders end a verified transfer with `file.finish` and require an authenticated
+    /// `file.complete` before they mark the file as sent. Legacy Windows/Android senders
+    /// end with `file.complete` directly and expect no confirmation.
+    /// </summary>
+    public void HandleIncomingFinish(string transferId, string sha256)
+    {
+        if (disposed)
+            return;
+        if (incoming.Stage == FileReceiveStage.Completed &&
+            incoming.Offer?.TransferId == transferId &&
+            incoming.Offer?.Sha256 == sha256)
+        {
+            // Duplicate finish after a lost confirmation: resend without rewriting the file.
+            if (canSendControl())
+                _ = SendCompleteBestEffortAsync(transferId, sha256, "Abschlussbestätigung");
+            return;
+        }
+        if (incoming.Stage != FileReceiveStage.Receiving || incoming.Offer?.TransferId != transferId || receiver is null)
+        {
+            if (incoming.Stage == FileReceiveStage.Receiving && receiver is not null)
+            {
+                AbortIncoming(
+                    FileReceiveStage.Failed,
+                    "Unerwartetes Datei-Ende für einen anderen Transfer. Empfang abgebrochen, Teil-Datei gelöscht.");
+            }
+            else
+            {
+                Notify("Unerwartetes Datei-Ende ohne aktiven Empfang verworfen.");
+            }
+            return;
+        }
+
+        var activeOffer = incoming.Offer!;
+        if (!string.Equals(sha256, activeOffer.Sha256, StringComparison.Ordinal))
+        {
+            AbortIncoming(
+                FileReceiveStage.Failed,
+                "SHA-256-Prüfung fehlgeschlagen. Die unvollständige Datei wurde gelöscht und nicht gespeichert.");
+            Notify("Dateiende mit abweichendem SHA-256 verworfen.");
+            return;
+        }
+
+        CompleteIncomingTransfer(activeOffer, acknowledge: true);
+    }
+
+    private void CompleteIncomingTransfer(IncomingFileOffer activeOffer, bool acknowledge)
+    {
+        var activeReceiver = receiver;
+        if (activeReceiver is null)
+            return;
+        var received = activeReceiver.ReceivedBytes;
         try
         {
-            var savedPath = receiver.CompleteAndPublish();
+            var savedPath = activeReceiver.CompleteAndPublish();
             receiver = null;
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Completed,
@@ -300,6 +358,8 @@ public sealed class FileTransferManager : IDisposable
                 activeOffer.Size,
                 savedPath,
                 "Datei empfangen und per SHA-256 geprüft."));
+            if (acknowledge && canSendControl())
+                _ = SendCompleteBestEffortAsync(activeOffer.TransferId, activeOffer.Sha256, "Abschlussbestätigung");
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -312,6 +372,47 @@ public sealed class FileTransferManager : IDisposable
                 DescribeFileError(error, "Die Datei konnte nicht sicher gespeichert werden.")));
             Notify($"Dateiempfang fehlgeschlagen: {error.Message}");
         }
+    }
+
+    public void HandleIncomingCancel(string transferId)
+    {
+        if (disposed)
+            return;
+        if (incoming.Offer?.TransferId == transferId &&
+            (incoming.Stage is FileReceiveStage.OfferPending or FileReceiveStage.Receiving))
+        {
+            AbortIncoming(
+                FileReceiveStage.Aborted,
+                "Vom anderen Gerät abgebrochen – Empfang abgebrochen, Teil-Datei gelöscht.");
+            return;
+        }
+        if (outgoing.TransferId == transferId &&
+            (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
+        {
+            AbortOutgoing(FileSendStage.Aborted, "Vom anderen Gerät abgebrochen – Senden abgebrochen.");
+            return;
+        }
+        Notify("Datei-Abbruch ohne aktiven Transfer verworfen.");
+    }
+
+    public void HandleIncomingError(string transferId, string? message)
+    {
+        if (disposed)
+            return;
+        var reason = string.IsNullOrWhiteSpace(message) ? "Das andere Gerät hat einen Fehler gemeldet." : message!;
+        if (incoming.Offer?.TransferId == transferId &&
+            (incoming.Stage is FileReceiveStage.OfferPending or FileReceiveStage.Receiving))
+        {
+            AbortIncoming(FileReceiveStage.Failed, $"Vom anderen Gerät abgebrochen: {reason}");
+            return;
+        }
+        if (outgoing.TransferId == transferId &&
+            (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
+        {
+            AbortOutgoing(FileSendStage.Failed, $"Der Empfänger hat abgelehnt: {reason}");
+            return;
+        }
+        Notify($"Datei-Fehlermeldung ohne aktiven Transfer: {reason}");
     }
 
     private void AbortIncoming(FileReceiveStage stage, string statusText, long? receivedOverride = null)
@@ -564,6 +665,32 @@ public sealed class FileTransferManager : IDisposable
         try
         {
             await SendControlAsync(kind, transferId).ConfigureAwait(true);
+        }
+        catch (Exception error)
+        {
+            Notify($"{description} konnte nicht gesendet werden: {error.Message}");
+        }
+    }
+
+    private async Task SendAckBestEffortAsync(string transferId, uint index)
+    {
+        try
+        {
+            var envelope = NativeNoise.EncodeFileAck(RequireKey(), NewMessageId(), Now(), transferId, index);
+            await SendEnvelopeAsync(envelope).ConfigureAwait(true);
+        }
+        catch (Exception error)
+        {
+            Notify($"Chunk-Bestätigung konnte nicht gesendet werden: {error.Message}");
+        }
+    }
+
+    private async Task SendCompleteBestEffortAsync(string transferId, string sha256, string description)
+    {
+        try
+        {
+            var envelope = NativeNoise.EncodeFileComplete(RequireKey(), NewMessageId(), Now(), transferId, sha256);
+            await SendEnvelopeAsync(envelope).ConfigureAwait(true);
         }
         catch (Exception error)
         {

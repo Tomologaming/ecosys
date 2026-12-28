@@ -5,10 +5,11 @@ final class BLEFragmentationTests: XCTestCase {
         let message = Data((0..<5000).map { UInt8($0 % 251) })
         for limit in [4, 20, 185, 244, 517] {
             let fragments = try BLEFragmentCodec.fragment(message, maxPacketBytes: limit)
-            XCTAssertFalse(fragments.isEmpty)
+            XCTAssertGreaterThan(fragments.count, 1)
             XCTAssertTrue(fragments.allSatisfy { $0.count <= limit }, "limit \(limit)")
-            XCTAssertEqual(fragments.first![0] & BLEFragmentCodec.startFlag, BLEFragmentCodec.startFlag)
-            XCTAssertEqual(fragments.last![0] & BLEFragmentCodec.endFlag, BLEFragmentCodec.endFlag)
+            XCTAssertEqual(fragments.first![0], BLEFragmentCodec.firstKind)
+            XCTAssertEqual(fragments.last![0], BLEFragmentCodec.lastKind)
+            XCTAssertTrue(fragments.dropFirst().dropLast().allSatisfy { $0[0] == BLEFragmentCodec.continuationKind })
 
             var reassembler = BLEFragmentCodec.Reassembler()
             var result = Data()
@@ -19,22 +20,22 @@ final class BLEFragmentationTests: XCTestCase {
             }
             XCTAssertEqual(result, message, "limit \(limit)")
             XCTAssertFalse(reassembler.isAssembling)
+            XCTAssertEqual(reassembler.bufferedBytes, 0)
         }
     }
 
-    func testFragmentIndexIsBigEndianAndSupportsManyFragments() throws {
+    func testFirstFragmentCarriesBigEndianTotalLengthAndReassemblesManyFragments() throws {
         let message = Data(repeating: 0x7E, count: 300)
         let fragments = try BLEFragmentCodec.fragment(message, maxPacketBytes: 4)
-        XCTAssertEqual(fragments.count, 300)
-        XCTAssertEqual(fragments[0][1], 0x00)
-        XCTAssertEqual(fragments[0][2], 0x00)
-        XCTAssertEqual(fragments[1][2], 0x01)
-        XCTAssertEqual(fragments[255][1], 0x00)
-        XCTAssertEqual(fragments[255][2], 0xFF)
-        XCTAssertEqual(fragments[256][1], 0x01)
-        XCTAssertEqual(fragments[256][2], 0x00)
-        XCTAssertEqual(fragments[299][1], 0x01)
-        XCTAssertEqual(fragments[299][2], 0x2B)
+        XCTAssertEqual(fragments[0][0], BLEFragmentCodec.firstKind)
+        XCTAssertEqual(fragments[0][1], 0x01)
+        XCTAssertEqual(fragments[0][2], 0x2C)
+        XCTAssertEqual(fragments[0].count, 4)
+        XCTAssertEqual(fragments[1][0], BLEFragmentCodec.continuationKind)
+        XCTAssertEqual(fragments[1].count, 4)
+        XCTAssertEqual(fragments.last![0], BLEFragmentCodec.lastKind)
+        XCTAssertLessThanOrEqual(fragments.last!.count, 4)
+        XCTAssertEqual(fragments.count, 101)
 
         var reassembler = BLEFragmentCodec.Reassembler()
         var result = Data()
@@ -46,18 +47,24 @@ final class BLEFragmentationTests: XCTestCase {
         XCTAssertEqual(result, message)
     }
 
-    func testSingleFragmentHasStartAndEndFlags() throws {
-        let fragments = try BLEFragmentCodec.fragment(Data("hello".utf8), maxPacketBytes: 64)
+    func testSmallMessageUsesSinglePacket() throws {
+        let message = Data("hello".utf8)
+        let fragments = try BLEFragmentCodec.fragment(message, maxPacketBytes: 64)
         XCTAssertEqual(fragments.count, 1)
-        XCTAssertEqual(fragments[0][0], BLEFragmentCodec.startFlag | BLEFragmentCodec.endFlag)
-        XCTAssertEqual(Array(fragments[0].dropFirst(3)), Array("hello".utf8))
+        XCTAssertEqual(fragments[0][0], BLEFragmentCodec.singleKind)
+        XCTAssertEqual(Array(fragments[0].dropFirst()), Array(message))
+        var reassembler = BLEFragmentCodec.Reassembler()
+        XCTAssertEqual(try reassembler.feed(fragments[0]), message)
     }
 
-    func testFragmentationRejectsEmptyOversizedAndInvalidLimit() {
+    func testFragmentationRejectsEmptyOversizedTinyAndInvalidLimit() {
         XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data(), maxPacketBytes: 20)) { error in
             XCTAssertEqual(error as? BLEFragmentError, .emptyMessage)
         }
-        XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data("x".utf8), maxPacketBytes: 3)) { error in
+        XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data([1, 2]), maxPacketBytes: 20)) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+        XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data(repeating: 1, count: 64), maxPacketBytes: 3)) { error in
             XCTAssertEqual(error as? BLEFragmentError, .invalidLimit)
         }
         let oversized = Data(repeating: 0, count: BLEFragmentCodec.maxMessageBytes + 1)
@@ -69,55 +76,67 @@ final class BLEFragmentationTests: XCTestCase {
     func testReassemblerRejectsInvalidSequencesAndResets() throws {
         var reassembler = BLEFragmentCodec.Reassembler()
 
-        // Too short header.
-        XCTAssertThrowsError(try reassembler.feed(Data([0x01, 0x00]))) { error in
+        // Empty packet.
+        XCTAssertThrowsError(try reassembler.feed(Data())) { error in
             XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
         }
 
-        // Reserved flags.
+        // Unknown packet kind.
         XCTAssertThrowsError(try reassembler.feed(Data([0x05, 0x00, 0x00, 0x41]))) { error in
-            XCTAssertEqual(error as? BLEFragmentError, .reservedFlags)
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
         }
 
-        // Stale fragment without a start.
-        var stale = Data([0x00, 0x00, 0x00])
-        stale.append(Data("x".utf8))
-        XCTAssertThrowsError(try reassembler.feed(stale)) { error in
+        // Single packet must carry at least a 3-byte frame.
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.singleKind, 0x00]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+
+        // Orphan continuation/last without a first fragment.
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.continuationKind, 0x41]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .staleFragment)
+        }
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.lastKind, 0x41]))) { error in
             XCTAssertEqual(error as? BLEFragmentError, .staleFragment)
         }
 
-        // Start at non-zero index.
-        XCTAssertThrowsError(try reassembler.feed(Data([0x01, 0x00, 0x01, 0x41]))) { error in
-            XCTAssertEqual(error as? BLEFragmentError, .unexpectedStart)
+        // First fragment cannot already contain the complete frame.
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.firstKind, 0x00, 0x05, 1, 2, 3, 4, 5]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.firstKind, 0x00, 0x02, 1]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
         }
 
-        // Duplicate start while assembling.
-        let startOnly = Data([0x01, 0x00, 0x00, 0x41])
-        XCTAssertNil(try reassembler.feed(startOnly))
-        XCTAssertThrowsError(try reassembler.feed(startOnly)) { error in
-            XCTAssertEqual(error as? BLEFragmentError, .unexpectedStart)
+        // A fresh first fragment while assembling is rejected.
+        let first = Data([BLEFragmentCodec.firstKind, 0x00, 0x05, 1, 2])
+        XCTAssertNil(try reassembler.feed(first))
+        XCTAssertThrowsError(try reassembler.feed(first)) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .staleFragment)
         }
         XCTAssertFalse(reassembler.isAssembling)
 
-        // Duplicate / out-of-order fragment.
-        let start = Data([0x01, 0x00, 0x00, 0x41])
-        let duplicate = Data([0x00, 0x00, 0x00, 0x42])
-        XCTAssertNil(try reassembler.feed(start))
-        XCTAssertThrowsError(try reassembler.feed(duplicate)) { error in
-            XCTAssertEqual(error as? BLEFragmentError, .duplicateOrOutOfOrder)
+        // Continuation cannot complete the frame; last must reach the exact total.
+        XCTAssertNil(try reassembler.feed(first))
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.continuationKind, 3, 4, 5]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+        XCTAssertFalse(reassembler.isAssembling)
+
+        XCTAssertNil(try reassembler.feed(first))
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.lastKind, 3]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
         }
         XCTAssertFalse(reassembler.isAssembling)
 
         // Buffer overflow is rejected and state resets.
-        var huge = Data([BLEFragmentCodec.startFlag | BLEFragmentCodec.endFlag, 0x00, 0x00])
-        huge.append(Data(repeating: 0x41, count: BLEFragmentCodec.maxMessageBytes + 1))
-        XCTAssertThrowsError(try reassembler.feed(huge)) { error in
+        XCTAssertNil(try reassembler.feed(first))
+        XCTAssertThrowsError(try reassembler.feed(Data([BLEFragmentCodec.lastKind, 3, 4, 5, 6]))) { error in
             XCTAssertEqual(error as? BLEFragmentError, .bufferOverflow)
         }
         XCTAssertFalse(reassembler.isAssembling)
 
         // Reassembler can be reused after an error.
-        let valid = try BLEFragmentCodec.fragment(Data("ok".utf8), maxPacketBytes: 20)
-        XCTAssertEqual(try reassembler.feed(valid[0]), Data("ok".utf8))
+        let valid = try BLEFragmentCodec.fragment(Data("ok!".utf8), maxPacketBytes: 20)
+        XCTAssertEqual(try reassembler.feed(valid[0]), Data("ok!".utf8))
     }
 }

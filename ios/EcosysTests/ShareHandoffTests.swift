@@ -15,6 +15,44 @@ final class ShareHandoffTests: XCTestCase {
         }
     }
 
+    // MARK: - Local path containment
+
+    func testPathContainmentTreatsPrivateVarSpellingConsistentlyForNewChildren() {
+        let stagingRoot = URL(
+            fileURLWithPath: "/private/var/mobile/Containers/Data/Application/ABC/tmp/EcosysShareSessions/session/Inbox/staging",
+            isDirectory: true
+        )
+        let stageDir = stagingRoot.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
+        let notYetCreatedItem = stageDir.appendingPathComponent("item.bin", isDirectory: false)
+        let siblingEscape = URL(
+            fileURLWithPath: "/var/mobile/Containers/Data/Application/ABC/tmp/EcosysShareSessions/session/Inbox/staging-other/item.bin"
+        )
+
+        XCTAssertTrue(ShareHandoffPath.isContained(stageDir, in: stagingRoot))
+        XCTAssertTrue(ShareHandoffPath.isContained(notYetCreatedItem, in: stagingRoot))
+        XCTAssertTrue(ShareHandoffPath.isContained(notYetCreatedItem, in: stageDir))
+        XCTAssertFalse(ShareHandoffPath.isContained(stagingRoot, in: stagingRoot))
+        XCTAssertTrue(ShareHandoffPath.isContained(stagingRoot, in: stagingRoot, allowEqual: true))
+        XCTAssertFalse(ShareHandoffPath.isContained(siblingEscape, in: stagingRoot))
+        XCTAssertFalse(ShareHandoffPath.isContained(stagingRoot, in: stageDir))
+        XCTAssertFalse(ShareHandoffPath.isContained(
+            URL(fileURLWithPath: "/private/var/mobile/other/item.bin"),
+            in: stageDir
+        ))
+        XCTAssertFalse(ShareHandoffPath.isContained(
+            URL(fileURLWithPath: "/private/var/mobile/Containers/Data/Application/ABC/tmp/EcosysShareSessions/session/Inbox/staging/../pending/x"),
+            in: stagingRoot
+        ))
+    }
+
+    func testSafePathComponentsRejectTraversalAndSeparators() {
+        XCTAssertTrue(ShareHandoffPath.isSafeComponent("5B1E5B1E-0000-4000-8000-000000000000"))
+        XCTAssertTrue(ShareHandoffPath.isSafeComponent("item.bin"))
+        for bad in ["", ".", "..", "a/b", "a\\b", "bad\u{0}name"] {
+            XCTAssertFalse(ShareHandoffPath.isSafeComponent(bad), "Expected unsafe component: \(bad)")
+        }
+    }
+
     // MARK: - Manifest validation
 
     func testValidManifestAndItemPassValidation() throws {

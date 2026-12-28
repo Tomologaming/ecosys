@@ -2,7 +2,7 @@
 
 **Scope:** iOS/iPadOS Swift binding and protected identity/trust persistence.
 **Status:** Rust/Swift bridge, device-only Keychain identity/trust storage and live CoreBluetooth Noise XX/SAS pairing are merged on main (PRs #97 and #98). The corrected PR #98 iOS build passed CI; signed physical-device validation remains pending.
-**Current status (28 December 2026):** The live BLE receive path uses Rust authenticated frame decryption, `ecosys/1` validation, sender binding and replay protection, then routes validated hello/text/receipt/file messages into the SwiftUI surface. User-initiated text sending and automatic delivery receipts are integrated. iPhone-to-iPhone Share-Sheet file transfer is implemented in source without an App Group (a compact foreground transfer view inside the Share Extension, in-app file picking with a local outbox and explicit „Jetzt teilen“ button, device selection/SAS with a 15-minute skip rule only for pinned Noise keys, authenticated `file.offer`/`ack`/`finish`/`complete` protocol, quarantine validation, BLE fragmentation, Live Activity/widget, background state restoration); see `docs/ios-share-sheet-file-transfer.md`. Android/Windows file transfer is implemented separately (Android RFCOMM; Windows RFCOMM/BLE with the shared Rust BLE framing) and is not yet protocol-compatible with the iOS Share-Sheet flow. The Swift facade also wraps the shared Rust BLE fragmenter and individual file encoders for `IOSNoiseCoreTests`; the live iOS path uses `BLEFragmentCodec` and `IOSFileMessageEncoder`. Clipboard remains disabled. Physical-device and Xcode/CI verification remain required.
+**Current status (28 December 2026):** The live BLE receive path uses Rust authenticated frame decryption, `ecosys/1` validation, sender binding and replay protection, then routes validated hello/text/receipt/file messages into the SwiftUI surface. User-initiated text sending and automatic delivery receipts are integrated. iPhone-to-iPhone Share-Sheet file transfer is implemented in source without an App Group (a compact foreground transfer view inside the Share Extension, in-app file picking with a local outbox and explicit „Jetzt teilen“ button, device selection/SAS with a 15-minute skip rule only for pinned Noise keys, authenticated `file.offer`/`ack`/`finish`/`complete` protocol, quarantine validation, BLE fragmentation, Live Activity/widget, background state restoration); see `docs/ios-share-sheet-file-transfer.md`. Windows shares the iOS BLE framing (shared Rust `core/src/ble_fragment.rs` for every Noise message) and the Share-Sheet acknowledgement/finish flow, so iOS↔Windows BLE file transfer is implemented in source; Android (RFCOMM only) has no common transport with iOS. Xcode/CI compilation and physical-device validation remain pending. The Swift facade also wraps the shared Rust BLE fragmenter and individual file encoders for `IOSNoiseCoreTests`; the live iOS path uses `BLEFragmentCodec` and `IOSFileMessageEncoder`. Clipboard remains disabled. Physical-device and Xcode/CI verification remain required.
 
 ## Architecture
 
@@ -79,13 +79,16 @@ The Swift simulator tests inject an in-memory implementation of the persistence 
   acknowledgements, three bounded attempts, an idempotent exact duplicate-last-chunk path
   in `IOSFileQuarantineReceiver`/Rust, and SHA-256 verification before promotion to
   `Received Files`.
-- CoreBluetooth BLE transport fragmentation is now implemented for iOS: every Noise message
-  (handshake and encrypted frames) is split into `[flags:1][fragment index:2 BE][payload]`
-  packets no larger than the negotiated ATT write/notification limit minus the 3-byte
-  header. Reassembly is strict and fails the session closed on gaps, duplicates, stale
-  fragments, reserved flags or oversize. Outbound buffering is bounded (one message
-  fragmented at a time; at most eight queued). Both iPhones must use this framing; older
-  unfragmented builds fail closed.
+- CoreBluetooth BLE transport fragmentation is now implemented for iOS with the shared Rust
+  framing (`core/src/ble_fragment.rs`, kinds `0x01` single, `0x02` first with 2-byte total
+  length, `0x03` middle, `0x04` last) for every Noise message (handshake and encrypted
+  frames); packets never exceed the negotiated ATT write/notification limit. Reassembly is
+  strict and fails the session closed on gaps, duplicates, missing starts, non-canonical
+  lengths or oversize. Outbound buffering is bounded (one message fragmented at a time; at
+  most eight queued). The BLE central prefers Write Without Response with
+  `canSendWriteWithoutResponse` / `peripheralIsReady` flow control and falls back to Write
+  With Response only when the peer characteristic does not allow it. iPhone and Windows
+  peers use the same framing; older builds with different framing fail closed.
 - `BluetoothManager` creates CoreBluetooth central/peripheral managers with restoration
   identifiers and implements `willRestoreState`; `Info.plist` declares
   `bluetooth-central` and `bluetooth-peripheral`. Noise keys remain memory-only, so a
@@ -110,11 +113,11 @@ The Swift simulator tests inject an in-memory implementation of the persistence 
 
 The Rust pending-session API derives the same SAS on both sides. A first-time peer sees a confirmation surface and must compare the code locally, then approve. Each side sends the encrypted `CONFIRM_PAIR`; Rust authorizes only after local and remote confirmation and Swift persists the remote static-key pin in Keychain. A previously pinned static key can reconnect without repeating first-pairing confirmation. Handshake and SAS approval each have a bounded timeout, and disconnect/rejection drops the in-memory handshake/session state.
 
-The BLE adapter now fragments every Noise message (handshake control and encrypted application frames) into ATT-sized packets using `[flags:1][fragment index:2 BE][payload]`; `BLEFragmentCodec.Reassembler` validates strict ordering and fails closed on invalid fragments. No BLE write/notification exceeds the negotiated payload limit; outgoing transport buffering is bounded. Peripheral notifications are scoped to the active subscribed central; only one peripheral-side peer can be paired at a time.
+The BLE adapter fragments every Noise message (handshake control and encrypted application frames) into ATT-sized packets using the shared Rust framing (`core/src/ble_fragment.rs`, kinds `0x01`–`0x04`, same as Windows); `BLEFragmentCodec.Reassembler` validates strict ordering and fails closed on invalid fragments. No BLE write/notification exceeds the negotiated payload limit; outgoing transport buffering is bounded. Peripheral notifications are scoped to the active subscribed central; only one peripheral-side peer can be paired at a time.
 
 The iOS BLE central and peripheral receive paths reassemble complete Noise messages, pass encrypted frames to `IOSNoiseSecureSession.decryptFrame`; plaintext reaches only the synchronous `onSecurePayloadReceived` callback and its temporary buffer is cleared on return. `sendSecurePayload` uses `encryptFrame` and queues the resulting frame through the active CoreBluetooth role via bounded fragmentation. The separate `areApplicationFramesReady` state becomes true only after Noise mutual authorization and both BLE directions are present. User-facing `canSend` is enabled only while the authorized encrypted frame path is ready. Text envelopes are encoded by the Rust core and tracked for receipts only after successful writes; `file.*` envelopes are also Rust-encoded/validated and reach the transfer coordinator only after authentication, peer binding and replay checks.
 - The Share Extension runs its own foreground Bluetooth/Noise transfer in a compact view (no App Group); the main app sends files picked inside the app after the explicit „Jetzt teilen“ button.
-- Authenticated frame I/O, user-initiated encrypted text, automatic delivery receipts, iOS Share-Sheet file transfer and Live Activity are implemented; Android/Windows file transfer is implemented separately, cross-platform iOS file transfer is not yet unified and clipboard remains disabled.
+- Authenticated frame I/O, user-initiated encrypted text, automatic delivery receipts, iOS Share-Sheet file transfer and Live Activity are implemented; iOS and Windows share the BLE framing and acknowledgement flow, Android↔iOS is not possible (no common transport), and clipboard remains disabled.
 - CoreBluetooth restoration (`willRestoreState` + restoration identifiers) and background modes are configured for best-effort background handling. Noise keys are memory-only, so restored links require a fresh Noise-XX handshake and interrupted transfers retry from the start of unfinished files.
 - **Verification limitation:** the implementation workspace for this change did not have macOS, Xcode, a Swift compiler/simulator or physical iPhones. Rust core tests pass, but the iOS app/widget/tests could not be compiled or run locally, and no real BLE transfer was executed. The iOS GitHub Actions workflow and physical-device testing must verify the Swift changes, target embedding, Live Activity behavior and real attribute limits before release.
 

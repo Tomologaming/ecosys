@@ -34,13 +34,13 @@ Viele Messenger benötigen Konten, Cloud-Infrastruktur und zentrale Relay-Server
 
 ## Was funktioniert heute?
 
-Pairing, verschlüsselte Frames, validierte Textnachrichten und automatische Zustellbestätigungen sind implementiert. Senderidentitäten werden an authentifizierte Noise-Schlüssel gebunden und Nachrichten-IDs innerhalb einer Sitzung gegen Wiederholungen geprüft. Android (RFCOMM) und Windows (RFCOMM und fragmentiertes BLE) senden und empfangen Dateien erst nach ausdrücklicher Zustimmung, schreiben sie nur in private Quarantäne und prüfen vor der Ablage die SHA-256-Prüfsumme; unvollständige Dateien werden gelöscht. iOS implementiert die iPhone-zu-iPhone-Dateiübertragung über das Share Sheet mit eigenem Protokoll und eigener BLE-Fragmentierung (Quellcode und Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend). Windows und Android sind über RFCOMM kompatibel, die iOS- und Windows/Android-Formate sind noch nicht vereinheitlicht; BLE-Dateitransfer ist langsamer als RFCOMM.
+Pairing, verschlüsselte Frames, validierte Textnachrichten und automatische Zustellbestätigungen sind implementiert. Senderidentitäten werden an authentifizierte Noise-Schlüssel gebunden und Nachrichten-IDs innerhalb einer Sitzung gegen Wiederholungen geprüft. Android (RFCOMM) und Windows (RFCOMM und fragmentiertes BLE) senden und empfangen Dateien erst nach ausdrücklicher Zustimmung, schreiben sie nur in private Quarantäne und prüfen vor der Ablage die SHA-256-Prüfsumme; unvollständige Dateien werden gelöscht. iOS implementiert die Dateiübertragung über das Share Sheet an iPhone und Windows mit derselben BLE-Fragmentierung wie Windows (Quellcode und Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend). Windows und Android sind über RFCOMM kompatibel, iOS und Windows über BLE; Android↔iOS ist mangels gemeinsamen Transports nicht möglich. BLE-Dateitransfer ist langsamer als RFCOMM.
 
 Eine Zustellbestätigung belegt technische Zustellung und Validierung, nicht das Lesen durch einen Menschen.
 
 ## Was ist noch nicht verfügbar?
 
-Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, Wi-Fi/LAN, USB und plattformübergreifende Dateiübertragung mit iOS sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone-zu-iPhone. BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
+Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, Wi-Fi/LAN, USB und Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone und Windows (der Windows-Empfänger bestätigt Chunks per `file.ack` und beantwortet `file.finish` mit `file.complete`). BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
 
 ## Projektlinks
 

@@ -2,67 +2,88 @@ import Foundation
 
 /// Transport-level fragmentation for BLE writes/notifications.
 ///
-/// Every Noise message (handshake control message or encrypted application
-/// frame) is split into packets that fit the negotiated ATT payload limit.
-/// Packet layout (big-endian):
+/// This is the shared wire framing used by both iOS and Windows BLE
+/// (`core/src/ble_fragment.rs`). Every Noise message (handshake control message
+/// or encrypted application frame) is split into packets that fit the
+/// negotiated ATT payload limit. Packet layout:
 ///
-///     [flags: 1][fragment index: 2][payload: n]
+///     kind 0x01: single packet, complete message follows
+///     kind 0x02: first fragment, 2-byte big-endian total length, then bytes
+///     kind 0x03: middle fragment, bytes follow
+///     kind 0x04: last fragment, bytes follow and complete the message
 ///
-/// `flags` bit 0 marks the first fragment and bit 1 marks the last fragment.
-/// The reassembler is strict: gaps, duplicates, stale fragments, reserved flags
-/// and oversized messages are rejected. Noise authentication still protects the
-/// reassembled message; this framing is not a trust boundary.
+/// The reassembler is strict: gaps, duplicates, stale fragments, unknown kinds,
+/// non-canonical lengths and oversized messages are rejected. Noise
+/// authentication still protects the reassembled message; this framing is not a
+/// trust boundary.
 enum BLEFragmentError: Error, Equatable {
     case invalidLimit
     case emptyMessage
     case messageTooLarge
     case invalidPacket
-    case reservedFlags
-    case unexpectedStart
     case staleFragment
-    case duplicateOrOutOfOrder
-    case tooManyFragments
     case bufferOverflow
 }
 
 struct BLEFragmentCodec {
-    static let headerBytes = 3
-    static let startFlag: UInt8 = 0x01
-    static let endFlag: UInt8 = 0x02
-    static let reservedMask: UInt8 = 0xFC
-    static let maxMessageBytes = 65_537
-    static let maxFragments = 65_536
+    static let singleKind: UInt8 = 0x01
+    static let firstKind: UInt8 = 0x02
+    static let continuationKind: UInt8 = 0x03
+    static let lastKind: UInt8 = 0x04
+    static let minPacketBytes = 4
+    static let maxPacketBytes = 4096
+    static let maxMessageBytes = 65_535
 
     static func fragment(_ message: Data, maxPacketBytes: Int) throws -> [Data] {
         guard !message.isEmpty else { throw BLEFragmentError.emptyMessage }
+        guard (minPacketBytes...maxPacketBytes).contains(maxPacketBytes) else {
+            throw BLEFragmentError.invalidLimit
+        }
+        guard message.count >= 3 else { throw BLEFragmentError.invalidPacket }
         guard message.count <= maxMessageBytes else { throw BLEFragmentError.messageTooLarge }
-        let payloadCapacity = maxPacketBytes - headerBytes
-        guard payloadCapacity >= 1 else { throw BLEFragmentError.invalidLimit }
-        let count = (message.count + payloadCapacity - 1) / payloadCapacity
-        guard count <= maxFragments else { throw BLEFragmentError.tooManyFragments }
+
+        if message.count + 1 <= maxPacketBytes {
+            var single = Data()
+            single.reserveCapacity(message.count + 1)
+            single.append(singleKind)
+            single.append(message)
+            return [single]
+        }
+
+        let totalLength = UInt16(message.count)
+        let firstCapacity = maxPacketBytes - 3
+        let continuationCapacity = maxPacketBytes - 1
+        guard firstCapacity >= 1, continuationCapacity >= 1 else {
+            throw BLEFragmentError.invalidLimit
+        }
 
         var fragments: [Data] = []
-        fragments.reserveCapacity(count)
-        try message.withUnsafeBytes { raw in
-            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else {
-                throw BLEFragmentError.emptyMessage
-            }
-            var offset = 0
-            var index = 0
-            while offset < message.count {
-                let payloadLength = min(payloadCapacity, message.count - offset)
-                var flags: UInt8 = 0
-                if index == 0 { flags |= startFlag }
-                if offset + payloadLength == message.count { flags |= endFlag }
+        fragments.reserveCapacity((message.count / continuationCapacity) + 2)
+        let bytes = [UInt8](message)
+        var offset = 0
+        var first = true
+        while offset < bytes.count {
+            let remaining = bytes.count - offset
+            if first {
+                let take = min(remaining, firstCapacity)
                 var fragment = Data()
-                fragment.reserveCapacity(headerBytes + payloadLength)
-                fragment.append(flags)
-                fragment.append(UInt8((index >> 8) & 0xFF))
-                fragment.append(UInt8(index & 0xFF))
-                fragment.append(base.advanced(by: offset), count: payloadLength)
+                fragment.reserveCapacity(3 + take)
+                fragment.append(firstKind)
+                fragment.append(UInt8((totalLength >> 8) & 0xFF))
+                fragment.append(UInt8(totalLength & 0xFF))
+                fragment.append(contentsOf: bytes[offset..<(offset + take)])
                 fragments.append(fragment)
-                offset += payloadLength
-                index += 1
+                offset += take
+                first = false
+            } else {
+                let take = min(remaining, continuationCapacity)
+                let isLast = offset + take == bytes.count
+                var fragment = Data()
+                fragment.reserveCapacity(1 + take)
+                fragment.append(isLast ? lastKind : continuationKind)
+                fragment.append(contentsOf: bytes[offset..<(offset + take)])
+                fragments.append(fragment)
+                offset += take
             }
         }
         return fragments
@@ -70,77 +91,77 @@ struct BLEFragmentCodec {
 
     struct Reassembler {
         private var buffer = Data()
-        private var expectedIndex = 0
-        private var assembling = false
+        private var expectedLength: Int?
 
-        var isAssembling: Bool { assembling }
+        var isAssembling: Bool { expectedLength != nil }
         var bufferedBytes: Int { buffer.count }
 
         mutating func reset() {
             buffer = Data()
-            expectedIndex = 0
-            assembling = false
+            expectedLength = nil
         }
 
-        /// Returns a complete message when the end flag arrives, otherwise nil.
+        /// Returns a complete message when the final fragment arrives, otherwise nil.
         /// On any error the partial state is cleared.
         mutating func feed(_ packet: Data) throws -> Data? {
-            guard packet.count > BLEFragmentCodec.headerBytes else {
+            do {
+                return try feedInner(packet)
+            } catch {
                 reset()
-                throw BLEFragmentError.invalidPacket
+                throw error
             }
-            let header = [UInt8](packet.prefix(BLEFragmentCodec.headerBytes))
-            let flags = header[0]
-            guard flags & BLEFragmentCodec.reservedMask == 0 else {
-                reset()
-                throw BLEFragmentError.reservedFlags
-            }
-            let isStart = flags & BLEFragmentCodec.startFlag != 0
-            let isEnd = flags & BLEFragmentCodec.endFlag != 0
-            let index = Int(header[1]) << 8 | Int(header[2])
+        }
 
-            if isStart {
-                guard !assembling, index == 0 else {
-                    reset()
-                    throw BLEFragmentError.unexpectedStart
-                }
-                assembling = true
-                expectedIndex = 0
-                buffer = Data()
-            } else {
-                guard assembling else {
-                    reset()
-                    throw BLEFragmentError.staleFragment
-                }
-            }
+        private mutating func feedInner(_ packet: Data) throws -> Data? {
+            guard !packet.isEmpty else { throw BLEFragmentError.invalidPacket }
+            let kind = packet[packet.startIndex]
+            let body = packet.dropFirst()
 
-            guard index == expectedIndex else {
-                reset()
-                throw BLEFragmentError.duplicateOrOutOfOrder
-            }
-            guard index < BLEFragmentCodec.maxFragments else {
-                reset()
-                throw BLEFragmentError.tooManyFragments
-            }
-
-            let payload = Data(packet.dropFirst(BLEFragmentCodec.headerBytes))
-            guard buffer.count + payload.count <= BLEFragmentCodec.maxMessageBytes else {
-                reset()
-                throw BLEFragmentError.bufferOverflow
-            }
-            buffer.append(payload)
-            expectedIndex += 1
-
-            if isEnd {
-                guard !buffer.isEmpty else {
-                    reset()
+            switch kind {
+            case BLEFragmentCodec.singleKind:
+                guard expectedLength == nil else { throw BLEFragmentError.invalidPacket }
+                guard body.count >= 3, body.count <= BLEFragmentCodec.maxMessageBytes else {
                     throw BLEFragmentError.invalidPacket
                 }
+                return Data(body)
+
+            case BLEFragmentCodec.firstKind:
+                guard expectedLength == nil else { throw BLEFragmentError.staleFragment }
+                guard body.count >= 3 else { throw BLEFragmentError.invalidPacket }
+                let high = Int(body[body.startIndex])
+                let low = Int(body[body.startIndex + 1])
+                let total = (high << 8) | low
+                guard total >= 3, total <= BLEFragmentCodec.maxMessageBytes else {
+                    throw BLEFragmentError.invalidPacket
+                }
+                let payload = body.dropFirst(2)
+                // A first fragment must leave room for at least one more packet.
+                guard !payload.isEmpty, payload.count < total else {
+                    throw BLEFragmentError.invalidPacket
+                }
+                buffer = Data(payload)
+                expectedLength = total
+                return nil
+
+            case BLEFragmentCodec.continuationKind, BLEFragmentCodec.lastKind:
+                guard let total = expectedLength else { throw BLEFragmentError.staleFragment }
+                guard !body.isEmpty else { throw BLEFragmentError.invalidPacket }
+                let newCount = buffer.count + body.count
+                guard newCount <= total else { throw BLEFragmentError.bufferOverflow }
+                if kind == BLEFragmentCodec.continuationKind {
+                    guard newCount < total else { throw BLEFragmentError.invalidPacket }
+                    buffer.append(contentsOf: body)
+                    return nil
+                }
+                guard newCount == total else { throw BLEFragmentError.invalidPacket }
+                buffer.append(contentsOf: body)
                 let message = buffer
                 reset()
                 return message
+
+            default:
+                throw BLEFragmentError.invalidPacket
             }
-            return nil
         }
     }
 }
