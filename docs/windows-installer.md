@@ -49,6 +49,45 @@ The installer installs per user into `%LOCALAPPDATA%\\Programs\\Ecosys` and does
 administrator rights. SmartScreen cannot be disabled by the application; public distribution
 should use a trusted code-signing identity.
 
+## Wizard flow and visual design
+
+Both installer variants use Inno Setup 7's dark modern style with branded page backgrounds
+generated from the existing Ecosys logo:
+
+1. Welcome page with logo, tagline and device artwork.
+2. Installation options page with folder selection, a desktop-shortcut toggle and a note about
+   local, account-free installation. The tasks and ready pages are skipped; the Next button reads
+   "Install".
+3. Preparing and installation page with progress.
+4. Finish page with the launch option.
+
+`installer/create-wizard-assets.ps1` renders four 1788x1296 PNG backgrounds (150 % of the
+1192x864 design surface so high-DPI screens stay sharp) plus a transparent 110x110 header mark.
+`installer/assets/` is generated output and is ignored by Git. The backgrounds are embedded with
+`dontcopy` and switched per page with `WizardSetBackImage`, so they are never installed into the
+application directory. The custom controls use `ScaleX`/`ScaleY` and remain keyboard reachable
+through Tab order and `FocusControl`.
+
+The online payload download starts when the user leaves the options page. It keeps the existing
+integrity checks: download and parse the SHA-256 file, validate that it has 64 hex digits, pass
+that hash to the archive download, extract the archive with `ExtractArchive`, and verify that
+`Ecosys.Windows.exe` exists. The offline installer keeps the `build/windows-publish` payload.
+
+Silent installs do not run `NextButtonClick`, so the online installer requires the interactive
+wizard. The offline installer supports `/VERYSILENT`.
+
+## Verification status of the Liquid Glass redesign
+
+- The Windows app and the self-test project compile on Linux with .NET SDK 8.0.425 and
+  `EnableWindowsTargeting=true` (0 warnings, 0 errors).
+- The WinForms UI and custom controls could not be started in this Linux environment. Visual
+  layout, DPI scaling, keyboard navigation, pairing, message transfer and the new dialogs still
+  need a manual Windows check.
+- `installer/create-wizard-assets.ps1` and `installer/Ecosys.iss` could not be compiled or run
+  in this environment. The artwork generator ran through an equivalent Python preview to inspect
+  the layout, but the PowerShell script and both installer variants still need a Windows build,
+  then an install, upgrade and uninstall check.
+
 ## Local build
 
 Build the Windows Rust shared library before the .NET app. MSBuild copies `ecosys_core.dll` into
@@ -63,7 +102,8 @@ dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x6
 if (-not (Test-Path "dist/publish/ecosys_core.dll")) { throw "ecosys_core.dll is missing from publish output." }
 ~~~
 
-Generate the branded wizard bitmaps from the repository's Ecosys logo, then build the installers with Inno Setup 7:
+Generate the branded wizard backgrounds from the repository's Ecosys logo with the existing
+Windows PowerShell or PowerShell 7 installation, then build the installers with Inno Setup 7:
 
 ~~~powershell
 ./installer/create-wizard-assets.ps1

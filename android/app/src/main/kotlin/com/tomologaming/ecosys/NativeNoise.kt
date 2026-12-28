@@ -37,6 +37,16 @@ class NativeNoise {
     private external fun nativeSessionValidateMessage(handle: Long, message: ByteArray): Boolean
     private external fun nativeEncodeTextMessage(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray?
     private external fun nativeEncodeDeliveryReceipt(localKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray?
+    private external fun nativeEncodeFileOffer(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, fileName: String, size: Long, chunks: Int, sha256: String): ByteArray?
+    private external fun nativeEncodeFileAccept(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
+    private external fun nativeEncodeFileReject(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
+    private external fun nativeEncodeFileChunk(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, index: Int, data: ByteArray): ByteArray?
+    private external fun nativeEncodeFileComplete(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, sha256: String): ByteArray?
+    private external fun nativeFileReceiverNew(transferId: String, fileName: String, size: Long, chunks: Int, sha256: String): Long
+    private external fun nativeFileReceiverAccept(handle: Long): Boolean
+    private external fun nativeFileReceiverAcceptChunk(handle: Long, index: Int, data: ByteArray): Boolean
+    private external fun nativeFileReceiverFinish(handle: Long): Boolean
+    private external fun nativeFileReceiverFree(handle: Long)
     private external fun nativeSessionTrackOutgoingText(handle: Long, messageId: String): Boolean
     private external fun nativeFreeHandshake(handle: Long)
     private external fun nativeFreePending(handle: Long)
@@ -49,6 +59,37 @@ class NativeNoise {
     fun encodeDeliveryReceipt(localPublicKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray =
         nativeEncodeDeliveryReceipt(localPublicKey, messageId, timestampMs, receivedId)
             ?: error("Rust delivery receipt encoding failed.")
+
+    fun encodeFileOffer(
+        localPublicKey: ByteArray, messageId: String, timestampMs: Long,
+        transferId: String, fileName: String, size: Long, chunks: Int, sha256: String
+    ): ByteArray = nativeEncodeFileOffer(localPublicKey, messageId, timestampMs, transferId, fileName, size, chunks, sha256)
+        ?: error("Rust file offer encoding failed.")
+
+    fun encodeFileAccept(localPublicKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray =
+        nativeEncodeFileAccept(localPublicKey, messageId, timestampMs, transferId)
+            ?: error("Rust file accept encoding failed.")
+
+    fun encodeFileReject(localPublicKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray =
+        nativeEncodeFileReject(localPublicKey, messageId, timestampMs, transferId)
+            ?: error("Rust file reject encoding failed.")
+
+    fun encodeFileChunk(
+        localPublicKey: ByteArray, messageId: String, timestampMs: Long,
+        transferId: String, index: Int, data: ByteArray
+    ): ByteArray = nativeEncodeFileChunk(localPublicKey, messageId, timestampMs, transferId, index, data)
+        ?: error("Rust file chunk encoding failed.")
+
+    fun encodeFileComplete(localPublicKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, sha256: String): ByteArray =
+        nativeEncodeFileComplete(localPublicKey, messageId, timestampMs, transferId, sha256)
+            ?: error("Rust file complete encoding failed.")
+
+    fun createFileReceiver(offer: FileTransferRules.IncomingFileOffer): FileReceiver {
+        check(offer.size >= 0 && offer.chunks >= 0) { "Rust file receiver offer is invalid." }
+        val handle = nativeFileReceiverNew(offer.transferId, offer.fileName, offer.size, offer.chunks, offer.sha256)
+        check(handle != 0L) { "Rust file receiver could not be created." }
+        return FileReceiver(this, handle)
+    }
 
     fun generateIdentity(): ByteArray =
         nativeGenerateIdentity() ?: error("Rust Noise identity generation failed.")
@@ -233,6 +274,53 @@ class NativeNoise {
         override fun close() {
             if (handle != 0L) {
                 owner.nativeFreeSession(handle)
+                handle = 0
+            }
+        }
+    }
+
+    /**
+     * Consent-gated, bounded Rust receiver state. The caller owns quarantine
+     * I/O and must call [accept] only after explicit user approval.
+     */
+    class FileReceiver internal constructor(
+        private val owner: NativeNoise,
+        initialHandle: Long
+    ) : Closeable {
+        private var handle = initialHandle
+
+        @Synchronized
+        fun accept(): Boolean {
+            val current = requireHandle()
+            return owner.nativeFileReceiverAccept(current)
+        }
+
+        @Synchronized
+        fun acceptChunk(index: Int, data: ByteArray): Boolean {
+            if (index < 0 || handle == 0L) return false
+            val accepted = owner.nativeFileReceiverAcceptChunk(handle, index, data)
+            if (!accepted) close()
+            return accepted
+        }
+
+        @Synchronized
+        fun finish(): Boolean {
+            val current = handle
+            if (current == 0L) return false
+            return try {
+                owner.nativeFileReceiverFinish(current)
+            } finally {
+                close()
+            }
+        }
+
+        private fun requireHandle(): Long =
+            handle.takeIf { it != 0L } ?: error("File receiver has already been closed.")
+
+        @Synchronized
+        override fun close() {
+            if (handle != 0L) {
+                owner.nativeFileReceiverFree(handle)
                 handle = 0
             }
         }

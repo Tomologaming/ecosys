@@ -139,12 +139,13 @@ application frames) is split into GATT-sized packets:
 
 Both iPhones must use this build's fragmentation framing. Older iOS builds that exchange
 raw unfragmented Noise messages over BLE fail closed during the handshake; there is no
-unfragmented or plaintext fallback. The existing Windows BLE GATT transport writes raw
-unfragmented Noise frames and was not changed by this iPhone-to-iPhone task, so
-iOS-to-Windows BLE interoperability fails closed with this iOS transport change (Windows
-file transfer remains unimplemented; Android/Windows RFCOMM and other platforms are
-unchanged). A future cross-platform capability negotiation can restore mixed-platform BLE
-text interoperability.
+unfragmented or plaintext fallback. Windows BLE GATT uses its own Rust application-frame
+framing (`core/src/ble_fragment.rs`, packet kinds `0x01`..`0x04`) and raw handshake/control
+messages, and Windows/Android use the separate `file.start`/`file.accept`/`file.chunk`/
+`file.complete` flow; these are not compatible with the iOS `[flags][index]` framing or the
+iOS Share-Sheet `file.offer`/`file.ack`/`file.finish`/`file.complete` flow, so mixed
+iOS-to-Windows BLE sessions and mixed-platform file transfer fail closed. A future
+cross-platform capability negotiation can restore mixed-platform BLE interoperability.
 
 ## Background behavior and iOS limits
 

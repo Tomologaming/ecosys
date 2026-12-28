@@ -29,9 +29,22 @@ static void Report(Exception exception)
         // Logging must never crash the app.
     }
 
-    MessageBox.Show(
-        exception.Message,
-        "Ecosys",
-        MessageBoxButtons.OK,
-        MessageBoxIcon.Error);
+    try
+    {
+        NoticeDialog.Show(
+            null,
+            "Ecosys",
+            "Ecosys konnte nicht fortfahren",
+            "Die Anwendung hat ein unerwartetes Problem festgestellt. Die technischen Details stehen in der Protokolldatei.",
+            exception.Message,
+            NoticeKind.Error);
+    }
+    catch
+    {
+        MessageBox.Show(
+            exception.Message,
+            "Ecosys",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Error);
+    }
 }

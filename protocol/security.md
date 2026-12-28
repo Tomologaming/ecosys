@@ -1,7 +1,7 @@
 # Ecosys Security and Pairing Protocol
 
 **Status:** Normative target design, partially implemented. The implementation snapshot below is
-as of 15 December 2026.
+as of 28 December 2026.
 **Canonical architecture:** `VERSCHLÜSSLUNG.MD` and ADR-001.
 
 ## Security goals
@@ -126,14 +126,14 @@ closes the session. There is no transition from a failed handshake to plaintext 
 
 ## Implementation status (4 December 2026)
 
-The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt encoders and a bounded delivery-receipt ledger.
+The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, BLE fragment framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt/file encoders, the consent-gated `FileTransferReceiver` and a bounded delivery-receipt ledger.
 
-- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. RFCOMM connection attempts are throttled per Bluetooth address.
-- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID.
-- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. RFCOMM and GATT connection attempts are throttled per OS device identifier.
+- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. Consent-gated file transfer runs over RFCOMM with private quarantine, Rust chunk validation, SHA-256 verification and failure cleanup. RFCOMM connection attempts are throttled per Bluetooth address.
+- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID. iPhone-to-iPhone Share-Sheet file transfer (quarantine, Rust receiver state machine, authenticated `file.*` protocol, BLE fragmentation) is implemented in source; Xcode/CI and physical-device validation remain pending.
+- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. Consent-gated file transfer is implemented in both directions over RFCOMM and fragmented BLE: offers need explicit approval, chunks are validated and hashed by Rust before quarantine writes, SHA-256 and byte count are verified before publishing under a safe local name, and partial files are deleted on rejection, protocol error or disconnect. Authenticated BLE application frames are fragmented/reassembled with the shared Rust transport framing; handshake/control messages stay raw. RFCOMM and GATT connection attempts are throttled per OS device identifier.
 - Web Bluetooth: no Noise binding and no secure application-data path.
 
-Only validated receive-side hello, text and delivery-receipt messages are displayed on Android and Windows; Android/Windows file transfer remains disabled. Physical-device validation, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
+Validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) implement consent-gated file transfer between each other (private quarantine, Rust receiver state machine, SHA-256 verification, failure cleanup, `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow); clipboard remains disabled. The iOS Share-Sheet transfer below uses a separate `file.offer`/`file.ack`/`file.finish`/`file.complete` flow and its own BLE framing, so mixed iOS-to-Windows/Android file transfer remains outstanding. Physical-device validation, cross-platform file-transfer interoperability tests, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
 
 ## iOS Share-Sheet file transfer (15 December 2026)
 

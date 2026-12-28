@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.Outline
 import android.graphics.PorterDuff
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -73,6 +74,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var clipboardSendButton: Button
     private lateinit var knownPeersDetail: TextView
     private lateinit var knownPeersContainer: LinearLayout
+    private lateinit var fileDetail: TextView
+    private lateinit var fileProgress: ProgressBar
+    private lateinit var fileSendButton: Button
+    private var fileTransferManager: FileTransferManager? = null
+    private var fileOfferDialog: AlertDialog? = null
+    private var latestIncomingFile = FileTransferManager.IncomingState()
+    private var latestOutgoingFile = FileTransferManager.OutgoingState()
 
     private lateinit var prefs: SharedPreferences
     private var transport: BluetoothTransport? = null
@@ -99,6 +107,11 @@ class MainActivity : ComponentActivity() {
     private val enableBluetoothLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
             startBluetooth()
+        }
+
+    private val openFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri != null) fileTransferManager?.startSend(uri)
         }
 
     private val discoveryReceiver = object : BroadcastReceiver() {
@@ -167,6 +180,32 @@ class MainActivity : ComponentActivity() {
             else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar"
         }
 
+        fileTransferManager = FileTransferManager(
+            context = applicationContext,
+            nativeNoise = nativeNoise,
+            identityProvider = { noiseIdentity },
+            sendPayload = { payload -> transport?.sendSecurePayload(payload) == true },
+            listener = object : FileTransferManager.Listener {
+                override fun onStateChanged(
+                    incoming: FileTransferManager.IncomingState,
+                    outgoing: FileTransferManager.OutgoingState
+                ) {
+                    latestIncomingFile = incoming
+                    latestOutgoingFile = outgoing
+                    renderFileState()
+                }
+
+                override fun onIncomingFileOffer(offer: FileTransferRules.IncomingFileOffer) {
+                    showFileOfferDialog(offer)
+                }
+
+                override fun onNotice(message: String) {
+                    addLog(message)
+                    setStatus(message)
+                }
+            }
+        )
+        renderFileState()
         updateOverview()
         updateClipboardUi()
 
@@ -216,6 +255,9 @@ class MainActivity : ComponentActivity() {
 
         content.addView(sectionLabel("VERBINDUNG"), topMargin(26))
         content.addView(buildConnectionCard(), topMargin(8))
+
+        content.addView(sectionLabel("DATEIEN"), topMargin(26))
+        content.addView(buildFileCard(), topMargin(8))
 
         content.addView(sectionLabel("ZWISCHENABLAGE"), topMargin(26))
         content.addView(buildClipboardCard(), topMargin(8))
@@ -550,6 +592,144 @@ class MainActivity : ComponentActivity() {
         return card
     }
 
+    private fun buildFileCard(): View {
+        val card = cardContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconTile(R.drawable.ic_sync, 36, color(R.color.ecosys_accent), 18))
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        headerTexts.addView(label("Dateien über Bluetooth", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        fileDetail = label(
+            "Verbinde ein Gerät, um Dateien zu senden.",
+            R.dimen.text_caption,
+            color(R.color.ecosys_muted)
+        ).apply {
+            setPadding(0, 3.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        headerTexts.addView(fileDetail)
+        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
+
+        fileProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            visibility = View.GONE
+        }
+        card.addView(fileProgress, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            6.dp
+        ).apply { topMargin = 12.dp })
+
+        fileSendButton = actionButton("Datei senden", primary = true, iconRes = R.drawable.ic_sync).apply {
+            isEnabled = false
+            alpha = 0.45f
+            setOnClickListener { openFileLauncher.launch(arrayOf("*/*")) }
+        }
+        card.addView(fileSendButton, topMargin(14))
+
+        card.addView(
+            label(
+                "Dateien werden erst nach ausdrücklicher Annahme verschlüsselt übertragen, in 32-KiB-Segmenten geprüft und per SHA-256 verifiziert. Protokoll v1 hat keine Zustellbestätigung.",
+                R.dimen.text_caption,
+                color(R.color.ecosys_muted)
+            ).apply {
+                setPadding(0, 8.dp, 0, 0)
+                setLineSpacing(2.dp.toFloat(), 1f)
+            }
+        )
+        return card
+    }
+
+    private fun renderFileState() {
+        if (!::fileDetail.isInitialized) return
+        val lines = ArrayList<String>()
+        val outgoing = latestOutgoingFile
+        if (outgoing.stage != FileTransferManager.Stage.IDLE) {
+            val name = outgoing.fileName.takeIf { it.isNotBlank() }?.let { "$it: " } ?: ""
+            lines.add("Senden: $name${outgoing.statusText}")
+        }
+        val incoming = latestIncomingFile
+        if (incoming.stage != FileTransferManager.Stage.IDLE) {
+            val offer = incoming.offer
+            val progress = if (incoming.stage == FileTransferManager.Stage.RECEIVING && offer != null) {
+                " (${FileTransferRules.formatSize(incoming.receivedBytes)} / ${FileTransferRules.formatSize(offer.size)})"
+            } else ""
+            lines.add("Empfang: ${incoming.statusText}$progress")
+            if (incoming.stage == FileTransferManager.Stage.COMPLETED && incoming.savedPath != null) {
+                lines.add("Gespeichert: ${incoming.savedPath}")
+            }
+        }
+        fileDetail.text = if (lines.isEmpty()) "Verbinde ein Gerät, um Dateien zu senden." else lines.joinToString("\n")
+        if (incoming.stage != FileTransferManager.Stage.OFFER_PENDING) {
+            fileOfferDialog?.dismiss()
+            fileOfferDialog = null
+        }
+        updateFileUi()
+    }
+
+    private fun updateFileUi() {
+        if (!::fileSendButton.isInitialized || !::fileProgress.isInitialized) return
+        val outgoing = latestOutgoingFile
+        val incoming = latestIncomingFile
+        val ready = transport?.canSendSecurePayload == true
+        val busy = incoming.stage == FileTransferManager.Stage.RECEIVING ||
+            incoming.stage == FileTransferManager.Stage.OFFER_PENDING ||
+            outgoing.stage == FileTransferManager.Stage.PREPARING ||
+            outgoing.stage == FileTransferManager.Stage.WAITING_FOR_ACCEPT ||
+            outgoing.stage == FileTransferManager.Stage.SENDING
+        val canSend = ready && !busy
+        fileSendButton.isEnabled = canSend
+        fileSendButton.alpha = if (canSend) 1f else 0.45f
+        fileSendButton.text = when (outgoing.stage) {
+            FileTransferManager.Stage.PREPARING -> "Datei wird vorbereitet …"
+            FileTransferManager.Stage.WAITING_FOR_ACCEPT -> "Warte auf Annahme …"
+            FileTransferManager.Stage.SENDING -> "Datei wird gesendet …"
+            else -> "Datei senden"
+        }
+        val incomingOffer = incoming.offer
+        val fraction: Double? = when {
+            outgoing.stage == FileTransferManager.Stage.SENDING && outgoing.size > 0L ->
+                outgoing.sentBytes.toDouble() / outgoing.size.toDouble()
+            incoming.stage == FileTransferManager.Stage.RECEIVING && incomingOffer != null && incomingOffer.size > 0L ->
+                incoming.receivedBytes.toDouble() / incomingOffer.size.toDouble()
+            else -> null
+        }
+        if (fraction != null) {
+            fileProgress.visibility = View.VISIBLE
+            fileProgress.progress = (fraction.coerceIn(0.0, 1.0) * 1000).toInt()
+        } else {
+            fileProgress.visibility = View.GONE
+        }
+    }
+
+    private fun showFileOfferDialog(offer: FileTransferRules.IncomingFileOffer) {
+        if (isFinishing || isDestroyed) return
+        fileOfferDialog?.dismiss()
+        val dialogContext = ContextThemeWrapper(this, R.style.EcosysDialogTheme)
+        val peer = transport?.peerName ?: "Die Gegenstelle"
+        val message = "$peer möchte ${offer.fileName} (${FileTransferRules.formatSize(offer.size)}) senden.\n\n" +
+            "Erst nach deiner Annahme werden Daten übertragen und in einem geschützten Bereich zwischengespeichert. Es gibt keine Zustellbestätigung."
+        val dialog = AlertDialog.Builder(dialogContext)
+            .setTitle("Dateiangebot empfangen")
+            .setMessage(message)
+            .setPositiveButton("Annehmen") { _, _ -> fileTransferManager?.acceptIncoming(offer.transferId) }
+            .setNegativeButton("Ablehnen") { _, _ -> fileTransferManager?.rejectIncoming(offer.transferId) }
+            .setOnCancelListener { fileTransferManager?.rejectIncoming(offer.transferId) }
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(color(R.color.ecosys_accent))
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(color(R.color.ecosys_muted))
+        }
+        fileOfferDialog = dialog
+        dialog.show()
+    }
+
     private fun buildClipboardCard(): View {
         val card = cardContainer()
 
@@ -673,7 +853,7 @@ class MainActivity : ComponentActivity() {
         }
 
     private fun appMark(sizeDp: Int): ImageView = ImageView(this).apply {
-        setImageResource(R.mipmap.ic_launcher_round)
+        setImageResource(R.mipmap.ic_launcher)
         scaleType = ImageView.ScaleType.FIT_CENTER
         contentDescription = getString(R.string.brand_mark_description)
         clipToOutline = true
@@ -849,6 +1029,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onConnected = { connected ->
                     runOnUiThread {
+                        fileTransferManager?.onSessionEnded()
                         updateConnectionButtons(connected)
                         val now = transport?.peerName
                         connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
@@ -967,6 +1148,38 @@ class MainActivity : ComponentActivity() {
         }
         val kind = envelope.optString("type")
         val payload = envelope.optJSONObject("payload") ?: return
+        // File transfer handlers run on the RFCOMM reader thread; the manager posts UI updates.
+        when (kind) {
+            "file.start" -> {
+                FileTransferRules.parseOffer(payload)?.let { fileTransferManager?.onFileOffer(it) }
+                return
+            }
+            "file.accept" -> {
+                payload.optString("transferId").takeIf { it.isNotEmpty() }?.let { fileTransferManager?.onFileAccept(it) }
+                return
+            }
+            "file.reject" -> {
+                payload.optString("transferId").takeIf { it.isNotEmpty() }?.let { fileTransferManager?.onFileReject(it) }
+                return
+            }
+            "file.chunk" -> {
+                val transferId = payload.optString("transferId")
+                val index = payload.optInt("index", -1)
+                val data = payload.optString("data")
+                if (transferId.isNotEmpty() && index >= 0 && data.isNotEmpty()) {
+                    fileTransferManager?.onFileChunk(transferId, index, data)
+                }
+                return
+            }
+            "file.complete" -> {
+                val transferId = payload.optString("transferId")
+                val sha256 = payload.optString("sha256")
+                if (transferId.isNotEmpty() && sha256.isNotEmpty()) {
+                    fileTransferManager?.onFileComplete(transferId, sha256)
+                }
+                return
+            }
+        }
         val action: () -> Unit = when (kind) {
             "hello" -> {
                 val deviceName = payload.optString("deviceName", "Ecosys-Gerät")
@@ -1197,6 +1410,7 @@ class MainActivity : ComponentActivity() {
         val ready = transport?.canSendSecurePayload == true
         sendButton.isEnabled = ready
         sendButton.alpha = if (ready) 1f else 0.45f
+        updateFileUi()
     }
 
     private fun updateOverview() {
@@ -1396,6 +1610,10 @@ class MainActivity : ComponentActivity() {
             runCatching { unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false
         }
+        fileOfferDialog?.dismiss()
+        fileOfferDialog = null
+        fileTransferManager?.close()
+        fileTransferManager = null
         transport?.close()
         transport = null
         noiseIdentity?.close()

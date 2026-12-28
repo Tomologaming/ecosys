@@ -31,7 +31,7 @@ guessing the field layout from the envelope.
 
 ## Validation implementation boundary
 
-The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text`, `receipt` and the bounded file-transfer control/data messages (`file.offer`, `file.start`, `file.accept`, `file.reject`, `file.chunk`, `file.ack`, `file.finish`, `file.complete`, `file.cancel`, `file.error`); it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes, capability lists to 32 entries and file chunks to 32 KiB of decoded data. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now provide a user-initiated text send path; each outbound envelope is encoded by the shared Rust encoder and encrypted by the authorized Rust session. iOS BLE additionally implements the authenticated iPhone-to-iPhone Share-Sheet file transfer described below; Android and Windows file transfer remain disabled.
+The shared Rust core validates decrypted envelopes before application dispatch. The current validator accepts `hello`, `hello.ack`, `ping`, `pong`, `text`, `receipt` and the bounded file-transfer control/data messages (`file.offer`, `file.start`, `file.accept`, `file.reject`, `file.chunk`, `file.ack`, `file.finish`, `file.complete`, `file.cancel`, `file.error`); it bounds envelope size to 60 KiB, text to 16 KiB, identifiers to 128 ASCII characters, device names to 64 UTF-8 bytes, capability lists to 32 entries and file chunks to 32 KiB of decoded data. Unknown envelope fields are ignored for forward compatibility, but unknown message types are rejected. The platform ABI now validates each decrypted envelope and requires `sender` to equal `noise-` plus the lowercase hexadecimal BLAKE2b-256 digest of the authenticated remote Noise static public key. Bluetooth names, addresses and local history IDs are never used as identity proof. Only schema-valid, peer-bound messages reach the platform callback. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now provide a user-initiated text send path; each outbound envelope is encoded by the shared Rust encoder and encrypted by the authorized Rust session. Android RFCOMM and Windows RFCOMM/BLE GATT implement consent-gated file transfer between each other using the v1 `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow, and iOS BLE implements the authenticated iPhone-to-iPhone Share-Sheet file transfer described below. The iOS BLE framing/protocol and the Windows/Android flow are not yet unified, so mixed iOS-to-Windows/Android file transfer remains outstanding.
 
 ## Core messages
 
@@ -117,9 +117,14 @@ Noise session and `canSend`/application-frame readiness, no offer, chunk or file
 sent. The receiver MUST show a display-only offer and obtain explicit acceptance before
 creating a quarantine file or accepting data. The shared Rust receiver is authoritative for
 offer validation, sequential chunk validation and SHA-256 verification; the Rust envelope
-validator/encoder is authoritative for `file.*` envelopes. The iOS sender state machine
-drives chunking, application acknowledgements and bounded retries. Android and Windows file
-transfer are not part of the current iOS scope.
+validator/encoder is authoritative for `file.*` envelopes. Two wire profiles are implemented:
+Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) exchange `file.start` (legacy alias
+of `file.offer`), `file.accept`/`file.reject`, sequential `file.chunk` messages and a final
+`file.complete` carrying the offered digest, without per-chunk acknowledgements. The iOS
+Share-Sheet transfer (iPhone-to-iPhone) uses `file.offer`, `file.accept`, chunk-by-chunk
+`file.ack`, `file.finish`, `file.complete`, and `file.cancel`/`file.error`, and its sender
+state machine drives chunking, acknowledgements and bounded retries. Mixed iOS-to-Windows/
+Android file transfer is not yet unified.
 
 ### file.offer (legacy alias: file.start)
 
@@ -224,13 +229,23 @@ The Rust `FileTransferReceiver` validates the offer, requires an explicit `accep
 validates sequential chunk sizes, handles an exact duplicate last-chunk retransmission and
 incrementally hashes accepted chunk bytes without buffering the file in memory. The platform
 MUST call `accept_chunk`/`accept_chunk_ex` before writing each chunk to quarantine and call
-`finish` before publishing it. A failed `finish` is terminal. Rust also exposes
-`ecosys_ios_encode_file_message` and bounded `file.*` schema validation; iOS uses these for
-all outbound and inbound file envelopes. The iOS quarantine receiver, Share-Sheet handoff
-manifest validation, sender state machine, BLE fragmentation, Live Activity and UI are
-documented in `docs/ios-share-sheet-file-transfer.md`.
+`finish` before publishing it. A failed `finish` is terminal. Rust also exposes the bounded
+`file.*` schema validator and encoder:
+- iOS uses the generic `ecosys_ios_encode_file_message` plus the `ecosys_ios_file_receiver_*`
+exports; its quarantine receiver, Share-Sheet handoff manifest validation, sender state
+machine, BLE fragmentation, Live Activity and UI are documented in
+`docs/ios-share-sheet-file-transfer.md`.
+- Windows and Android use the validated individual encoders (`encode_file_offer`,
+`encode_file_accept`, `encode_file_reject`, `encode_file_chunk`, `encode_file_complete`,
+exposed through `ecosys_windows_encode_file_*` and Android JNI), the receiver state machine
+(`ecosys_windows_file_receiver_*` and Android `FileReceiver`) and the shared BLE fragment
+writer/reassembler (`ecosys_windows_ble_*`) on Windows. BLE fragmentation is transport-only:
+authenticated application frames are split after Noise encryption and reassembled before
+Rust decryption; handshake/control messages stay raw.
 
-## BLE transport framing (iOS Noise messages)
+## BLE transport framing
+
+### iOS BLE transport (every Noise message)
 
 The following framing applies to the iOS BLE transport for every Noise message (handshake
 control messages and encrypted application frames). It is transport framing, **not**
@@ -260,10 +275,24 @@ encryption, authentication or a trust boundary.
   unfragmented Noise frames over BLE fail closed during the handshake; there is no
   unfragmented or plaintext fallback.
 
+### Windows BLE application-frame framing
+
+Android RFCOMM and Windows RFCOMM use the bounded two-byte big-endian Noise stream framing.
+On Windows BLE GATT, Noise handshake/control messages stay raw and fail closed if one exceeds
+the negotiated ATT payload limit. After Noise authorization, complete encrypted application
+frames are split by the shared Rust fragmenter (`core/src/ble_fragment.rs`) into ordered
+transport-only packets: packet kinds `0x01` single, `0x02` first with a 2-byte big-endian
+total frame length, `0x03` middle and `0x04` last; maximum frame 65535 bytes, packet size
+4..4096 bytes. The receiver reassembles ordered packets before calling Rust decryption;
+missing, reordered, oversized or mixed-kind packets fail closed and clear reassembly state.
+Noise ciphertext and authentication are unchanged by this framing. Windows BLE file transfer
+is implemented for Windows-to-Android over RFCOMM and over Windows fragmented BLE to Windows
+peers; the Windows `0x01`..`0x04` framing differs from the iOS `[flags][index]` framing, so
+mixed iOS-to-Windows BLE sessions fail closed. BLE file transfer is much slower than RFCOMM.
+
 ECS1 describes legacy transport framing and is **not encryption or peer authentication**.
 Do not feed ECS1/JSON bytes into the Noise parser or treat an ECS1 frame boundary as
-authenticated. Android RFCOMM and Windows RFCOMM/BLE GATT retain their existing transport
-paths and are not changed by this iOS file-transfer framing.
+authenticated. Windows BLE uses the Rust framing above and does not use the iOS framing.
 
 ## Sensitive data rule
 

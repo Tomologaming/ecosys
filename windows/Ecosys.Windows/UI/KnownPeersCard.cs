@@ -1,91 +1,47 @@
+using System.Drawing.Drawing2D;
 using Ecosys.Windows.Sync;
 
 namespace Ecosys.Windows.UI;
 
-/// <summary>Card listing remembered peers with their confirmation state.</summary>
-internal sealed class KnownPeersCard : RoundedPanel
+internal sealed class KnownPeerRow : Control
 {
-    private const int RowHeight = 54;
-    private const int RowGap = 6;
-    private const int HeaderHeight = 64;
-    private const int FooterHeight = 44;
-
-    private readonly Label detail = new();
-    private readonly Panel rows = new();
-    private readonly RoundedButton clearButton = new();
-
-    private int rowsHeight;
+    private readonly KnownPeer peer;
+    private readonly bool isConnected;
+    private readonly RoundedButton toggle;
 
     public event EventHandler<string>? TrustToggled;
-    public event EventHandler? ClearRequested;
 
-    public KnownPeersCard()
+    public KnownPeerRow(KnownPeer peer, bool isConnected)
     {
-        Radius = 14;
+        this.peer = peer;
+        this.isConnected = isConnected;
+        SetStyle(
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw,
+            true);
+        BackColor = Theme.Card;
+        Height = 72;
+        TabStop = false;
+        AccessibleRole = AccessibleRole.StaticText;
+        AccessibleName = $"{peer.Name}. {Meta(peer, isConnected)}";
+        AccessibleDescription = "Bekanntes Gerät. Die lokale Freigabe ist keine kryptografische Bestätigung.";
 
-        var title = new Label
-        {
-            Text = "Frühere Verbindungen",
-            Font = Theme.CardTitle,
-            ForeColor = Theme.Ink,
-            AutoSize = true,
-            Location = new Point(16, 14),
-            BackColor = Color.Transparent
-        };
-
-        detail.Text = "Noch keine Geräte bekannt.";
-        detail.Font = Theme.BodySmall;
-        detail.ForeColor = Theme.Muted;
-        detail.AutoSize = false;
-        detail.AutoEllipsis = true;
-        detail.BackColor = Color.Transparent;
-
-        rows.BackColor = Color.Transparent;
-
-        clearButton.Text = "Verlauf leeren";
-        clearButton.Size = new Size(146, 32);
-        clearButton.FillColor = Color.FromArgb(232, 238, 242);
-        clearButton.HoverColor = Color.FromArgb(219, 229, 235);
-        clearButton.PressedColor = Color.FromArgb(208, 219, 226);
-        clearButton.TextColor = Theme.Ink;
-        clearButton.HoverTextColor = Theme.Ink;
-        clearButton.Radius = 9;
-        clearButton.Font = Theme.Semibold;
-        clearButton.Click += (_, _) => ClearRequested?.Invoke(this, EventArgs.Empty);
-
-        Controls.Add(title);
-        Controls.Add(detail);
-        Controls.Add(rows);
-        Controls.Add(clearButton);
-
-        LayoutCard();
+        toggle = peer.Trusted
+            ? RoundedButton.Secondary("Freigabe entziehen")
+            : RoundedButton.Tint("Lokal freigeben", Glyph.Check);
+        toggle.Size = new Size(peer.Trusted ? 166 : 150, 34);
+        toggle.AccessibleName = peer.Trusted
+            ? $"Lokale Freigabe für {peer.Name} entziehen"
+            : $"{peer.Name} lokal freigeben";
+        toggle.AccessibleDescription = "Die lokale Freigabe ist eine UI-Erinnerung und kein kryptografischer Nachweis.";
+        toggle.Click += (_, _) => TrustToggled?.Invoke(this, peer.Id);
+        Controls.Add(toggle);
+        PositionToggle();
     }
 
-    public void Refresh(IReadOnlyList<KnownPeer> peers, string? connectedId)
-    {
-        var locallyApproved = peers.Count(peer => peer.Trusted);
-        detail.Text = peers.Count == 0
-            ? "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung."
-            : $"{peers.Count} Gerät{(peers.Count == 1 ? "" : "e")} im Verlauf · {locallyApproved} lokal freigegeben (kein kryptografischer Nachweis)";
-
-        foreach (Control control in rows.Controls)
-            control.Dispose();
-        rows.Controls.Clear();
-
-        var y = 0;
-        foreach (var peer in peers)
-        {
-            var row = BuildRow(peer, connectedId == peer.Id);
-            row.Location = new Point(0, y);
-            rows.Controls.Add(row);
-            y += RowHeight + RowGap;
-        }
-
-        rowsHeight = peers.Count == 0 ? 0 : peers.Count * (RowHeight + RowGap) - RowGap;
-        LayoutCard();
-    }
-
-    private static string Meta(KnownPeer peer, bool isConnected)
+    public static string Meta(KnownPeer peer, bool connected)
     {
         var platform = peer.Platform switch
         {
@@ -100,78 +56,189 @@ internal sealed class KnownPeersCard : RoundedPanel
         var parts = new List<string> { platform, $"zuletzt {seen}" };
         if (peer.Trusted)
             parts.Add("lokal freigegeben, nicht kryptografisch");
-        if (isConnected)
+        if (connected)
             parts.Add("verbunden");
         return string.Join(" · ", parts);
     }
 
-    private Panel BuildRow(KnownPeer peer, bool isConnected)
+    private static Glyph PlatformGlyph(string platform) => platform switch
     {
-        var row = new Panel { Height = RowHeight, BackColor = Color.Transparent };
+        "android" or "ios" => Glyph.Phone,
+        "macos" => Glyph.Computer,
+        "windows" => Glyph.Computer,
+        _ => Glyph.Devices
+    };
 
-        var name = new Label
+    private void PositionToggle()
+    {
+        toggle.Location = new Point(Math.Max(8, Width - 16 - toggle.Width), (Height - toggle.Height) / 2);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        PositionToggle();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(BackColor);
+        var bounds = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        using (var path = Theme.RoundRect(bounds, Theme.RadiusInner))
+        using (var fill = new SolidBrush(Theme.Surface))
+        using (var border = new Pen(Theme.Line))
         {
-            Text = peer.Name,
-            Font = Theme.Semibold,
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        var badge = 38;
+        var badgeRect = new RectangleF(16, (Height - badge) / 2f, badge, badge);
+        using (var badgePath = Theme.RoundRect(badgeRect, 11))
+        using (var badgeFill = new SolidBrush(Theme.AccentSoft))
+        using (var badgeBorder = new Pen(Theme.AccentSoftLine))
+        {
+            graphics.FillPath(badgeFill, badgePath);
+            graphics.DrawPath(badgeBorder, badgePath);
+        }
+        IconPainter.Draw(
+            graphics,
+            PlatformGlyph(peer.Platform),
+            new RectangleF(badgeRect.X + 9, badgeRect.Y + 9, badge - 18, badge - 18),
+            Theme.Accent);
+
+        var textX = 68;
+        if (isConnected)
+        {
+            using var dot = new SolidBrush(Theme.Accent);
+            graphics.FillEllipse(dot, textX, 21, 6, 6);
+            textX += 12;
+        }
+
+        var textWidth = Math.Max(40, toggle.Left - textX - 14);
+        TextRenderer.DrawText(
+            graphics,
+            peer.Name,
+            Theme.CardTitle,
+            new Rectangle(textX, 13, textWidth, 24),
+            Theme.Ink,
+            TextFormatFlags.NoPrefix | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(
+            graphics,
+            Meta(peer, isConnected),
+            Theme.BodySmall,
+            new Rectangle(68, 37, Math.Max(40, toggle.Left - 68 - 14), 20),
+            Theme.Muted,
+            TextFormatFlags.NoPrefix | TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>Card listing remembered peers with their confirmation state.</summary>
+internal sealed class KnownPeersCard : GlassPanel
+{
+    private const int RowHeight = 72;
+    private const int RowGap = 8;
+    private const int HeaderHeight = 74;
+
+    private readonly Label detail = new();
+    private readonly Panel rows = new();
+    private readonly RoundedButton clearButton;
+
+    private int rowsHeight;
+
+    public event EventHandler<string>? TrustToggled;
+    public event EventHandler? ClearRequested;
+
+    public KnownPeersCard()
+    {
+        Radius = Theme.RadiusCard;
+        AccessibleName = "Bekannte Geräte";
+
+        var title = new Label
+        {
+            Text = "Bekannte Geräte",
+            Font = Theme.CardTitle,
             ForeColor = Theme.Ink,
-            AutoSize = true,
-            Location = new Point(16, 7),
-            BackColor = Color.Transparent
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(24, 18),
+            Size = new Size(360, 26)
         };
 
-        var meta = new Label
+        detail.Text = "Noch keine Geräte bekannt.";
+        detail.Font = Theme.BodySmall;
+        detail.ForeColor = Theme.Muted;
+        detail.BackColor = Color.Transparent;
+        detail.AutoSize = false;
+        detail.AutoEllipsis = true;
+        detail.Location = new Point(24, 44);
+        detail.Size = new Size(360, 20);
+
+        rows.BackColor = Theme.Card;
+        rows.Location = new Point(24, HeaderHeight);
+
+        clearButton = RoundedButton.Quiet("Verlauf leeren", Glyph.Trash);
+        clearButton.Size = new Size(158, 36);
+        clearButton.AccessibleName = "Verlauf der bekannten Geräte leeren";
+        clearButton.AccessibleDescription = "Entfernt nur Geräte ohne lokale Freigabe. Kryptografische Schlüssel bleiben unberührt.";
+        clearButton.Click += (_, _) => ClearRequested?.Invoke(this, EventArgs.Empty);
+
+        Controls.Add(title);
+        Controls.Add(detail);
+        Controls.Add(rows);
+        Controls.Add(clearButton);
+        Resize += (_, _) => LayoutCard();
+        LayoutCard();
+    }
+
+    public void Refresh(IReadOnlyList<KnownPeer> peers, string? connectedId)
+    {
+        var locallyApproved = peers.Count(peer => peer.Trusted);
+        detail.Text = peers.Count == 0
+            ? "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach einer Verbindung."
+            : $"{peers.Count} Gerät{(peers.Count == 1 ? "" : "e")} im Verlauf · {locallyApproved} lokal freigegeben (kein kryptografischer Nachweis)";
+
+        foreach (Control control in rows.Controls)
+            control.Dispose();
+        rows.Controls.Clear();
+
+        var y = 0;
+        foreach (var peer in peers)
         {
-            Text = Meta(peer, isConnected),
-            Font = Theme.BodySmall,
-            ForeColor = Theme.Muted,
-            AutoSize = true,
-            Location = new Point(16, 28),
-            BackColor = Color.Transparent
-        };
+            var row = new KnownPeerRow(peer, connectedId == peer.Id)
+            {
+                Location = new Point(0, y),
+                Width = Math.Max(280, rows.Width)
+            };
+            row.TrustToggled += (_, id) => TrustToggled?.Invoke(this, id);
+            rows.Controls.Add(row);
+            y += RowHeight + RowGap;
+        }
 
-        var toggle = new RoundedButton
-        {
-            Text = peer.Trusted ? "Freigabe entziehen" : "Lokal freigeben",
-            Size = new Size(peer.Trusted ? 150 : 116, 30),
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            FillColor = peer.Trusted ? Color.FromArgb(232, 245, 238) : Theme.Blue,
-            HoverColor = peer.Trusted ? Color.FromArgb(219, 238, 228) : Theme.BlueHover,
-            PressedColor = peer.Trusted ? Color.FromArgb(208, 232, 219) : Theme.BlueHover,
-            TextColor = peer.Trusted ? Color.FromArgb(28, 92, 68) : Color.White,
-            HoverTextColor = peer.Trusted ? Color.FromArgb(28, 92, 68) : Color.White,
-            OutlineColor = peer.Trusted ? Theme.MintLine : Color.Transparent,
-            Radius = 8,
-            Tag = peer.Id
-        };
-        var id = peer.Id;
-        toggle.Click += (_, _) => TrustToggled?.Invoke(this, id);
-
-        row.Controls.Add(name);
-        row.Controls.Add(meta);
-        row.Controls.Add(toggle);
-        return row;
+        rowsHeight = peers.Count == 0 ? 0 : peers.Count * (RowHeight + RowGap) - RowGap;
+        LayoutCard();
     }
 
     private void LayoutCard()
     {
-        var width = Math.Max(280, Width);
-
-        detail.SetBounds(16, 38, Math.Max(120, width - 32), 18);
-        rows.SetBounds(0, HeaderHeight, width, Math.Max(0, rowsHeight));
-
-        var footerTop = HeaderHeight + rowsHeight + (rowsHeight > 0 ? 10 : 2);
-        clearButton.Location = new Point(16, footerTop);
+        var width = Math.Max(320, ClientSize.Width);
+        clearButton.Location = new Point(Math.Max(24, width - 24 - clearButton.Width), 18);
+        var detailWidth = Math.Max(160, width - 48 - clearButton.Width - 16);
+        detail.SetBounds(24, 44, detailWidth, 20);
+        rows.SetBounds(24, HeaderHeight, Math.Max(200, width - 48), Math.Max(0, rowsHeight));
 
         foreach (Control row in rows.Controls)
         {
-            row.SetBounds(0, row.Top, width, RowHeight);
-            if (row.Controls.Count == 3)
-                row.Controls[2].Location = new Point(width - row.Controls[2].Width - 8, 12);
+            row.SetBounds(0, row.Top, Math.Max(200, rows.Width), RowHeight);
         }
 
-        var height = footerTop + 32 + 16;
-        if (Height != height)
-            Height = height;
+        var targetHeight = HeaderHeight + rowsHeight + (rowsHeight > 0 ? 20 : 14);
+        if (Height != targetHeight)
+            Height = targetHeight;
     }
 
     protected override void OnResize(EventArgs e)

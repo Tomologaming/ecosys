@@ -6,12 +6,45 @@ using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
 using Ecosys.Windows.Transport;
+using Ecosys.Windows.UI;
 
 // Behavioural checks for the pieces of the Windows client that do not need a
 // Bluetooth peer: clipboard rules, envelope shape and payload parsing.
 // Exits non-zero when a check fails so CI and local runs can gate on it.
 
 var failures = 0;
+
+// ---------------------------------------------------------- design tokens
+Check("primary text meets AA contrast on the page",
+    Theme.ContrastRatio(Theme.Ink, Theme.Page) >= 4.5);
+Check("primary text meets AA contrast on cards",
+    Theme.ContrastRatio(Theme.Ink, Theme.Card) >= 4.5);
+Check("secondary text meets AA contrast on cards",
+    Theme.ContrastRatio(Theme.Muted, Theme.Card) >= 4.5);
+Check("tertiary text meets AA contrast on the page",
+    Theme.ContrastRatio(Theme.Faint, Theme.Page) >= 4.5);
+Check("accent button text meets AA contrast",
+    Theme.ContrastRatio(Theme.AccentText, Theme.Accent) >= 4.5);
+Check("success pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Accent, Theme.AccentSoft) >= 4.5);
+Check("warning pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Warning, Theme.WarningSurface) >= 4.5);
+Check("error pill text meets AA contrast",
+    Theme.ContrastRatio(Theme.Danger, Theme.DangerSurface) >= 4.5);
+
+// ------------------------------------------------------- friendly messages
+var scanError = UserMessages.ForScan(new InvalidOperationException("raw transport detail"));
+Check("scan errors get a human heading", scanError.Title == "Bluetooth-Suche nicht möglich");
+Check("scan errors keep technical detail out of the main message",
+    !scanError.Message.Contains("raw transport detail", StringComparison.Ordinal) &&
+    scanError.Detail == "raw transport detail");
+var throttled = UserMessages.ForConnect(new InvalidOperationException(
+    "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."));
+Check("pairing throttling gets a wait message", throttled.Title == "Zu viele Versuche");
+var timeout = UserMessages.ForConnect(new TimeoutException("connect timed out"));
+Check("connection timeouts get a reachability message", timeout.Title == "Gerät antwortet nicht");
+var tooLong = UserMessages.ForSend(new InvalidDataException("payload too large"));
+Check("oversized messages get a length message", tooLong.Title == "Nachricht zu lang");
 
 // ------------------------------------------------------- pairing rate limit
 var rateLimitPeer = "selftest-" + Guid.NewGuid().ToString("N");
@@ -25,6 +58,69 @@ Check("a different peer has an independent pairing budget",
     PairingAttemptLimiter.TryAcquire(rateLimitPeer + "-other", rateLimitStart + 5));
 Check("pairing attempt is allowed again after the ten-minute window",
     PairingAttemptLimiter.TryAcquire(rateLimitPeer, rateLimitStart + (long)(Stopwatch.Frequency * 601d)));
+
+// ------------------------------------------------------------- file rules
+const string emptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+Check("file transfer accepts a valid offer",
+    FileTransferRules.TryCreateOffer("t-1", "bericht.pdf", 32768, 1, emptySha, out var validOffer) &&
+    validOffer is not null && FileTransferRules.IsValidOffer(validOffer));
+Check("file transfer rejects a wrong chunk count",
+    !FileTransferRules.TryCreateOffer("t-1", "bericht.pdf", 32769, 1, emptySha, out _));
+Check("file transfer rejects oversized and negative files",
+    !FileTransferRules.TryCreateOffer("t-1", "bericht.pdf", FileTransferRules.MaxFileBytes + 1, 3201, emptySha, out _) &&
+    !FileTransferRules.TryCreateOffer("t-1", "bericht.pdf", -1, 0, emptySha, out _));
+Check("file transfer chunk count is exact",
+    FileTransferRules.ChunkCount(0) == 0 &&
+    FileTransferRules.ChunkCount(1) == 1 &&
+    FileTransferRules.ChunkCount(32768) == 1 &&
+    FileTransferRules.ChunkCount(32769) == 2 &&
+    FileTransferRules.ChunkCount(FileTransferRules.MaxFileBytes) == 3200);
+Check("file transfer rejects unsafe names",
+    !FileTransferRules.IsValidFileName("../x.txt") &&
+    !FileTransferRules.IsValidFileName(".hidden") &&
+    !FileTransferRules.IsValidFileName("a/b.txt") &&
+    !FileTransferRules.IsValidFileName("a\\b.txt") &&
+    !FileTransferRules.IsValidFileName("a:b.txt") &&
+    !FileTransferRules.IsValidFileName(" ") &&
+    !FileTransferRules.IsValidFileName(new string('ä', 128)) &&
+    FileTransferRules.IsValidFileName("Bericht 2026.pdf"));
+Check("file transfer validates identifiers and digests",
+    FileTransferRules.IsValidTransferId("t-1:a.b_c") &&
+    !FileTransferRules.IsValidTransferId("bad id") &&
+    !FileTransferRules.IsValidTransferId(new string('a', 129)) &&
+    FileTransferRules.IsValidSha256(emptySha) &&
+    !FileTransferRules.IsValidSha256(emptySha.ToUpperInvariant()) &&
+    !FileTransferRules.IsValidSha256("abc"));
+Check("file transfer decodes canonical Base64 only",
+    FileTransferRules.TryDecodeChunk("AQID", out var chunkBytes) &&
+    chunkBytes is not null && chunkBytes.SequenceEqual(new byte[] { 1, 2, 3 }) &&
+    !FileTransferRules.TryDecodeChunk("AQID\n", out _) &&
+    !FileTransferRules.TryDecodeChunk("not base64!", out _) &&
+    !FileTransferRules.TryDecodeChunk("AB==", out _) &&
+    !FileTransferRules.TryDecodeChunk("", out _) &&
+    !FileTransferRules.TryDecodeChunk(Convert.ToBase64String(new byte[FileTransferRules.ChunkBytes + 1]), out _));
+Check("file size formatting is stable",
+    FileTransferRules.FormatSize(0) == "0 Bytes" &&
+    FileTransferRules.FormatSize(1536) == "1,5 KB" &&
+    FileTransferRules.FormatSize(1024 * 1024) == "1,0 MB");
+Check("peer file names become safe local names",
+    FileTransferRules.SafeLocalFileName("bericht.pdf") == "bericht.pdf" &&
+    FileTransferRules.SafeLocalFileName("CON") == "_CON" &&
+    FileTransferRules.SafeLocalFileName("aux.txt") == "_aux.txt" &&
+    FileTransferRules.SafeLocalFileName("../a:b?.txt") == "_a_b_.txt" &&
+    FileTransferRules.SafeLocalFileName("name. ") == "name" &&
+    FileTransferRules.SafeLocalFileName("...") == "Datei");
+var longLocalName = FileTransferRules.SafeLocalFileName(new string('x', 200) + ".txt");
+Check("long peer names are truncated safely",
+    longLocalName.Length <= 124 && longLocalName.EndsWith(".txt", StringComparison.Ordinal));
+var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+{
+    Path.Combine("Empfang", "foto.jpg"),
+    Path.Combine("Empfang", "foto (1).jpg")
+};
+Check("received files never overwrite an existing file",
+    FileTransferRules.NonCollidingPath("Empfang", "foto.jpg", usedNames.Contains) ==
+    Path.Combine("Empfang", "foto (2).jpg"));
 
 // ------------------------------------------------------ secure session gate
 var secureGate = new SecureSessionGate();
@@ -154,6 +250,89 @@ try
     Check("closed Windows receive session cannot be reused",
         Throws<ObjectDisposedException>(() => bobSession.DecryptFrame(encryptedFrame)));
     CryptographicOperations.ZeroMemory(tamperedFrame);
+
+    // Windows file transfer: shared Rust encoders, consent-gated receiver and quarantine store.
+    var fileData = new byte[FileTransferRules.ChunkBytes + 17];
+    for (var index = 0; index < fileData.Length; index++)
+        fileData[index] = (byte)(index % 251);
+    var fileDigest = Convert.ToHexString(SHA256.HashData(fileData)).ToLowerInvariant();
+    var fileOffer = new IncomingFileOffer("t-selftest", "bericht.bin", fileData.Length, 2, fileDigest);
+    Check("file receiver rejects an invalid offer", Throws<InvalidDataException>(() =>
+        NativeNoise.CreateFileReceiver("t-1", "../bad", 1, 1, emptySha)));
+
+    var fileOfferEnvelope = NativeNoise.EncodeFileOffer(
+        aliceIdentity.PublicKey, "fm-1", 1, fileOffer.TransferId, fileOffer.FileName,
+        (ulong)fileOffer.Size, fileOffer.Chunks, fileOffer.Sha256);
+    using (var document = JsonDocument.Parse(fileOfferEnvelope))
+    {
+        var root = document.RootElement;
+        Check("Rust file.start encoder produces a valid ecosys/1 offer",
+            root.GetProperty("protocol").GetString() == "ecosys/1" &&
+            root.GetProperty("type").GetString() == "file.start" &&
+            root.GetProperty("payload").GetProperty("fileName").GetString() == "bericht.bin" &&
+            root.GetProperty("payload").GetProperty("chunks").GetInt64() == 2);
+    }
+    var fileChunkEnvelope = NativeNoise.EncodeFileChunk(
+        aliceIdentity.PublicKey, "fm-2", 2, fileOffer.TransferId, 0, new byte[] { 1, 2, 3 });
+    using (var document = JsonDocument.Parse(fileChunkEnvelope))
+    {
+        var root = document.RootElement;
+        var payload = root.GetProperty("payload");
+        Check("Rust file.chunk encoder Base64-encodes raw bytes",
+            root.GetProperty("type").GetString() == "file.chunk" &&
+            payload.GetProperty("data").GetString() == "AQID" &&
+            payload.GetProperty("index").GetInt64() == 0);
+    }
+    using (var document = JsonDocument.Parse(
+        NativeNoise.EncodeFileAccept(aliceIdentity.PublicKey, "fm-3", 3, fileOffer.TransferId)))
+        Check("Rust file.accept encoder produces a valid envelope",
+            document.RootElement.GetProperty("type").GetString() == "file.accept");
+    using (var document = JsonDocument.Parse(
+        NativeNoise.EncodeFileComplete(aliceIdentity.PublicKey, "fm-4", 4, fileOffer.TransferId, fileDigest)))
+        Check("Rust file.complete encoder produces a valid envelope",
+            document.RootElement.GetProperty("type").GetString() == "file.complete" &&
+            document.RootElement.GetProperty("payload").GetProperty("sha256").GetString() == fileDigest);
+
+    using (var receiver = NativeNoise.CreateFileReceiver(
+        fileOffer.TransferId, fileOffer.FileName, (ulong)fileOffer.Size, fileOffer.Chunks, fileOffer.Sha256))
+    {
+        Check("file receiver refuses chunks before consent",
+            Throws<InvalidOperationException>(() => receiver.AcceptChunk(0, fileData.AsSpan(0, FileTransferRules.ChunkBytes))));
+        receiver.Accept();
+        Check("file receiver rejects an out-of-order chunk",
+            Throws<InvalidOperationException>(() => receiver.AcceptChunk(1, fileData.AsSpan(FileTransferRules.ChunkBytes))));
+    }
+
+    var quarantineDir = Path.Combine(nativeTestRoot, "quarantine");
+    var receivedDir = Path.Combine(nativeTestRoot, "received");
+    using (var receiver = new WindowsFileReceiver(fileOffer, quarantineDir, receivedDir))
+    {
+        receiver.Accept();
+        receiver.AppendChunk(0, Convert.ToBase64String(fileData, 0, FileTransferRules.ChunkBytes));
+        receiver.AppendChunk(1, Convert.ToBase64String(fileData, FileTransferRules.ChunkBytes, 17));
+        var savedPath = receiver.CompleteAndPublish();
+        Check("quarantine publishes only the verified file",
+            savedPath == Path.Combine(receivedDir, "bericht.bin") &&
+            File.ReadAllBytes(savedPath).SequenceEqual(fileData) &&
+            (!Directory.Exists(quarantineDir) || Directory.GetFiles(quarantineDir).Length == 0));
+    }
+    using (var receiver = new WindowsFileReceiver(fileOffer, quarantineDir, receivedDir))
+    {
+        receiver.Accept();
+        Check("invalid Base64 chunk discards the quarantine file",
+            Throws<InvalidDataException>(() => receiver.AppendChunk(0, "not base64!")) &&
+            (!Directory.Exists(quarantineDir) || Directory.GetFiles(quarantineDir).Length == 0));
+    }
+    using (var receiver = new WindowsFileReceiver(fileOffer with { Sha256 = new string('a', 64) }, quarantineDir, receivedDir))
+    {
+        receiver.Accept();
+        receiver.AppendChunk(0, Convert.ToBase64String(fileData, 0, FileTransferRules.ChunkBytes));
+        receiver.AppendChunk(1, Convert.ToBase64String(fileData, FileTransferRules.ChunkBytes, 17));
+        Check("digest mismatch discards the quarantine file",
+            Throws<InvalidDataException>(() => receiver.CompleteAndPublish()) &&
+            (!Directory.Exists(quarantineDir) || Directory.GetFiles(quarantineDir).Length == 0) &&
+            Directory.GetFiles(receivedDir).Length == 1);
+    }
 
     var alicePins = aliceStore.LoadTrustedKeysFlat();
     var bobPins = bobStore.LoadTrustedKeysFlat();

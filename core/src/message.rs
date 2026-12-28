@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 
 use crate::{
-    file_transfer::{MAX_FILE_CHUNKS, MAX_FILE_NAME_BYTES},
+    file_transfer::{FileOffer, MAX_FILE_CHUNK_BYTES, MAX_FILE_CHUNKS, MAX_FILE_NAME_BYTES},
     CoreError,
 };
 
@@ -371,6 +371,135 @@ pub fn encode_delivery_receipt(
     )
 }
 
+/// Encode a bounded `file.start` offer using the local Noise public key.
+///
+/// The offer is validated with the same rules as the receiver state machine
+/// before the envelope is parsed again by the inbound validator.
+pub fn encode_file_offer(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    offer: &FileOffer,
+) -> Result<Vec<u8>, CoreError> {
+    offer.validate()?;
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "file.start",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "transferId": offer.transfer_id,
+            "fileName": offer.file_name,
+            "size": offer.size,
+            "chunks": offer.chunks,
+            "sha256": offer.sha256,
+        }),
+    )
+}
+
+/// Encode the single consent response that accepts an offered file transfer.
+pub fn encode_file_accept(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    encode_file_response("file.accept", message_id, local_static_key, timestamp, transfer_id)
+}
+
+/// Encode the single response that declines an offered file transfer.
+pub fn encode_file_reject(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    encode_file_response("file.reject", message_id, local_static_key, timestamp, transfer_id)
+}
+
+fn encode_file_response(
+    message_type: &str,
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        message_type,
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({ "transferId": transfer_id }),
+    )
+}
+
+/// Encode one bounded `file.chunk` message. Raw bytes are Base64-encoded with
+/// the standard RFC 4648 alphabet and padding expected by the v1 validator.
+pub fn encode_file_chunk(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+    index: u32,
+    data: &[u8],
+) -> Result<Vec<u8>, CoreError> {
+    if data.is_empty() || data.len() > MAX_FILE_CHUNK_BYTES || index > 4096 {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "file.chunk",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "transferId": transfer_id,
+            "index": index,
+            "data": base64_encode(data),
+        }),
+    )
+}
+
+/// Encode the final `file.complete` message carrying the offered digest.
+pub fn encode_file_complete(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+    sha256: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "file.complete",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "transferId": transfer_id,
+            "sha256": sha256,
+        }),
+    )
+}
+
+/// Standard RFC 4648 Base64 with padding for file chunks.
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = chunk.get(1).copied().unwrap_or(0) as u32;
+        let third = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (first << 16) | (second << 8) | third;
+        output.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        output.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        output.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        output.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    output
+}
+
 /// Serialize one bounded `file.*` control or data envelope for an
 /// authenticated sender. The sender ID is derived from the local Noise static
 /// public key and the payload is validated with the same rules as inbound
@@ -540,6 +669,86 @@ mod tests {
         assert!(encode_text_message("out-1", &local_key, -1, "hi").is_err());
         assert!(encode_text_message("out-1", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
         assert!(encode_delivery_receipt("out-2", &local_key, 1, "bad id").is_err());
+    }
+
+    #[test]
+    fn base64_encoder_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn file_encoders_round_trip_through_the_inbound_validator() {
+        use sha2::{Digest as _, Sha256};
+        let key = [9u8; 32];
+        let data = vec![1u8, 2, 3];
+        let digest = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let offer = FileOffer {
+            transfer_id: "t-1".into(),
+            file_name: "foto.jpg".into(),
+            size: data.len() as u64,
+            chunks: 1,
+            sha256: digest.clone(),
+        };
+
+        let start = encode_file_offer("m1", &key, 1, &offer).unwrap();
+        let parsed = ValidatedMessage::parse(&start).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileOffer);
+        assert_eq!(parsed.sender, device_id_from_static_key(&key));
+        assert_eq!(parsed.payload["transferId"], "t-1");
+        assert_eq!(parsed.payload["fileName"], "foto.jpg");
+        assert_eq!(parsed.payload["size"], 3);
+        assert_eq!(parsed.payload["chunks"], 1);
+        assert_eq!(parsed.payload["sha256"], digest);
+
+        let accept = encode_file_accept("m2", &key, 2, "t-1").unwrap();
+        assert_eq!(ValidatedMessage::parse(&accept).unwrap().kind, MessageKind::FileAccept);
+        let reject = encode_file_reject("m3", &key, 3, "t-1").unwrap();
+        assert_eq!(ValidatedMessage::parse(&reject).unwrap().kind, MessageKind::FileReject);
+
+        let chunk = encode_file_chunk("m4", &key, 4, "t-1", 0, &data).unwrap();
+        let parsed_chunk = ValidatedMessage::parse(&chunk).unwrap();
+        assert_eq!(parsed_chunk.kind, MessageKind::FileChunk);
+        assert_eq!(parsed_chunk.payload["index"], 0);
+        assert_eq!(parsed_chunk.payload["data"], "AQID");
+
+        let complete = encode_file_complete("m5", &key, 5, "t-1", &digest).unwrap();
+        assert_eq!(ValidatedMessage::parse(&complete).unwrap().kind, MessageKind::FileComplete);
+    }
+
+    #[test]
+    fn file_encoders_reject_invalid_offers_and_chunks() {
+        let key = [9u8; 32];
+        let empty_digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let mut offer = FileOffer {
+            transfer_id: "t-1".into(),
+            file_name: "foto.jpg".into(),
+            size: 0,
+            chunks: 0,
+            sha256: empty_digest.into(),
+        };
+        assert!(encode_file_offer("m", &key, 1, &offer).is_ok());
+        offer.file_name = "../foto.jpg".into();
+        assert!(encode_file_offer("m", &key, 1, &offer).is_err());
+
+        assert!(encode_file_chunk("m", &key, 1, "t-1", 0, &[]).is_err());
+        assert!(encode_file_chunk("m", &key, 1, "t-1", 0, &vec![7u8; MAX_FILE_CHUNK_BYTES + 1]).is_err());
+        assert!(encode_file_chunk("m", &key, 1, "bad id", 0, &[1]).is_err());
+        assert!(encode_file_accept("m", &key, 1, "bad id").is_err());
+        assert!(encode_file_complete("m", &key, 1, "t-1", "not-a-digest").is_err());
+        let valid = FileOffer {
+            transfer_id: "t-1".into(),
+            file_name: "a.txt".into(),
+            size: 0,
+            chunks: 0,
+            sha256: empty_digest.into(),
+        };
+        assert!(encode_file_offer("bad id", &key, 1, &valid).is_err());
     }
 
     #[test]

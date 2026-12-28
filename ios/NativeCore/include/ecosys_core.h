@@ -12,6 +12,8 @@ typedef struct EcosysIOSHandshake EcosysIOSHandshake;
 typedef struct EcosysIOSPending EcosysIOSPending;
 typedef struct EcosysIOSSession EcosysIOSSession;
 typedef struct EcosysIOSFileReceiver EcosysIOSFileReceiver;
+typedef struct EcosysIOSBleWriter EcosysIOSBleWriter;
+typedef struct EcosysIOSBleReassembler EcosysIOSBleReassembler;
 
 typedef struct EcosysIOSBuffer {
     uint8_t *data;
@@ -85,6 +87,27 @@ int32_t ecosys_ios_encode_delivery_receipt(
     const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
     EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_file_offer(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    const uint8_t *file_name, size_t file_name_len, uint64_t size, uint32_t chunks,
+    const uint8_t *sha256, size_t sha256_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_file_accept(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_file_reject(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_file_chunk(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    uint32_t index, const uint8_t *data, size_t data_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_file_complete(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    const uint8_t *sha256, size_t sha256_len, EcosysIOSBuffer *output);
 int32_t ecosys_ios_session_track_outgoing_text(
     EcosysIOSSession *handle, const uint8_t *message_id, size_t message_id_len);
 int32_t ecosys_ios_session_validate_message(
@@ -122,6 +145,17 @@ int32_t ecosys_ios_file_receiver_accept_chunk_ex(
 );
 int32_t ecosys_ios_file_receiver_finish(EcosysIOSFileReceiver *handle);
 void ecosys_ios_file_receiver_free(EcosysIOSFileReceiver *handle);
+
+/* Transport-only BLE fragmentation for complete encrypted Noise frames. */
+EcosysIOSBleWriter *ecosys_ios_ble_writer_new(const uint8_t *frame, size_t frame_len);
+int32_t ecosys_ios_ble_writer_next(
+    EcosysIOSBleWriter *handle, size_t max_packet, EcosysIOSBuffer *output);
+void ecosys_ios_ble_writer_free(EcosysIOSBleWriter *handle);
+EcosysIOSBleReassembler *ecosys_ios_ble_reassembler_new(void);
+int32_t ecosys_ios_ble_reassembler_push(
+    EcosysIOSBleReassembler *handle, const uint8_t *packet, size_t packet_len,
+    EcosysIOSBuffer *output);
+void ecosys_ios_ble_reassembler_free(EcosysIOSBleReassembler *handle);
 
 /* Zeroizes and releases every buffer returned by this ABI. */
 void ecosys_ios_buffer_free(EcosysIOSBuffer buffer);
