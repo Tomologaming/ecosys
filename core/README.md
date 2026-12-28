@@ -22,19 +22,20 @@ open Bluetooth sockets or access platform storage directly.
 
 - Android: JNI + Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated in Rust, sender-bound to the authenticated remote static key, replay-checked and synchronously routed to the Android UI.
 - iOS/iPadOS: C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated and routed to the SwiftUI surface.
-- Windows: C ABI + .NET owner wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame read/write. Inbound envelopes are validated and routed to the Windows UI.
+- Windows: C ABI + .NET owner wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame read/write with shared Rust BLE fragmentation. Inbound envelopes are validated and routed to the Windows UI. Windows implements consent-gated file send/receive over RFCOMM and fragmented BLE using the Rust file encoders and `FileTransferReceiver`.
+- Android and iOS also wire the Rust file encoders and `FileTransferReceiver` into their transports/UIs (Android RFCOMM, iOS BLE with shared Rust BLE fragmentation).
 - Web Bluetooth remains local discovery/staging only; it has no Noise binding or secure application-data path.
 
-The Rust session owns schema validation, sender binding, bounded per-session replay protection and a bounded delivery-receipt ledger. Platform shells use Rust-provided text/receipt encoders and decode only already-validated JSON fields for presentation. Outgoing text IDs are registered only after the encrypted frame write succeeds; validated receipts mark known IDs delivered.
+The Rust session owns schema validation, sender binding, bounded per-session replay protection and a bounded delivery-receipt ledger. Platform shells use Rust-provided text/receipt/file encoders and decode only already-validated JSON fields for presentation. Outgoing text IDs are registered only after the encrypted frame write succeeds; validated receipts mark known IDs delivered. The file encoders validate outbound offers and Base64-encode raw chunk bytes through the same validator used for inbound messages; the file receiver validates offers, requires explicit consent and verifies chunk order, sizes and SHA-256.
 
 ## Not implemented yet
 
-- Clipboard/file transfer, explicit per-peer consent and transfer resume.
+- Clipboard sharing, file-transfer resume and an explicit file-cancel message.
 - Physical-device and recovery validation for Android, iOS and Windows protected identity/trust storage.
 - Per-peer retry/rate limiting and platform lifecycle orchestration.
 - Persistent peer metadata and cross-platform pairing UX improvements.
-- Transfer state machine, chunk/ACK/resume, file hashing and quarantine handling.
+- File-transfer chunk acknowledgements, explicit cancel/resume and cross-platform physical file tests.
 - Fuzz targets, property tests, MITM/interoperability harness and independent cryptographic review.
 
-Text sending is enabled only through the authorized Noise session and Rust envelope encoder. Do not enable clipboard or file sharing until both endpoints complete the same authenticated Noise session, explicit consent is captured, and negative security tests pass. This core is not
+Text sending is enabled only through the authorized Noise session and Rust envelope encoder. File transfer is enabled only behind the authenticated Noise session, explicit recipient consent, Rust chunk validation and SHA-256 verification of the quarantined file; Android implements this over RFCOMM while Windows implements RFCOMM and fragmented BLE, and iOS implements fragmented BLE. Clipboard sharing remains disabled until both endpoints complete the same authenticated Noise session, explicit consent is captured, and negative security tests pass. This core is not
 a production security certification.

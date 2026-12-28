@@ -33,10 +33,14 @@ public sealed class BluetoothTransport : ITransport
     private Func<string, CancellationToken, Task<bool>>? requestPairingApproval;
     private bool running;
     private bool legacyPayloadWarningReported;
+    private readonly SemaphoreSlim bleReceiveLock = new(1, 1);
+    private NativeNoise.BleFrameReassembler? bleReassembler;
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
-    public int MaximumSecurePayloadBytes => (gattTx is not null || gattServerRx is not null) ? 470 : 60 * 1024;
+    /// <summary>Envelope limit for both RFCOMM and fragmented BLE application frames.</summary>
+    public int MaximumSecurePayloadBytes => 60 * 1024;
+    public bool IsBleConnection => gattTx is not null || (gattServerRx is not null && activeGattClient is not null);
     public SecureSessionGate.SessionState SecurityState => sessionGate.State;
 
     public event EventHandler<string>? StatusChanged;
@@ -103,7 +107,59 @@ public sealed class BluetoothTransport : ITransport
         gattRx = null;
         activeGattClient = null;
         gattServerSessionActive = false;
+        ResetBleReassembler();
         sessionGate.OnDisconnected();
+    }
+
+    private void ResetBleReassembler()
+    {
+        Interlocked.Exchange(ref bleReassembler, null)?.Dispose();
+    }
+
+    private int GetBleMaxPacketBytes()
+    {
+        try
+        {
+            var pdu = 23;
+            if (gattTx is not null)
+            {
+                var session = gattTx.Service?.Session;
+                if (session is not null && session.MaxPduSize >= 23)
+                    pdu = session.MaxPduSize;
+            }
+            else if (activeGattClient is not null)
+            {
+                var session = activeGattClient.Session;
+                if (session is not null && session.MaxPduSize >= 23)
+                    pdu = session.MaxPduSize;
+            }
+            return Math.Clamp(pdu - 3, 20, 512);
+        }
+        catch
+        {
+            return 20;
+        }
+    }
+
+    private async Task SendBlePacketAsync(byte[] packet, CancellationToken cancellationToken)
+    {
+        if (gattTx is not null)
+        {
+            var result = await gattTx.WriteValueWithResultAsync(ToBuffer(packet), GattWriteOption.WriteWithResponse)
+                .AsTask(cancellationToken).ConfigureAwait(false);
+            if (result.Status != GattCommunicationStatus.Success)
+                throw new IOException($"BLE-Noise-Nachricht konnte nicht geschrieben werden ({result.Status}).");
+            return;
+        }
+        if (gattServerRx is not null && activeGattClient is not null)
+        {
+            var result = await gattServerRx.NotifyValueAsync(ToBuffer(packet), activeGattClient)
+                .AsTask(cancellationToken).ConfigureAwait(false);
+            if (result.Status != GattCommunicationStatus.Success)
+                throw new IOException($"BLE-Noise-Benachrichtigung fehlgeschlagen ({result.Status}).");
+            return;
+        }
+        throw new IOException("Kein aktiver BLE-Kanal für Noise-Nachrichten.");
     }
 
     private static IBuffer ToBuffer(ReadOnlyMemory<byte> bytes)
@@ -145,27 +201,43 @@ public sealed class BluetoothTransport : ITransport
             return;
         }
 
-        if (gattTx is not null)
+        if (gattTx is not null || (gattServerRx is not null && activeGattClient is not null))
         {
-            if (message.Length > 512)
-                throw new InvalidDataException("BLE frame exceeds the 512-byte ATT value limit; split the application payload before encryption.");
-            var buffer = ToBuffer(message);
-            var result = await gattTx.WriteValueWithResultAsync(buffer, GattWriteOption.WriteWithResponse)
-                .AsTask(cancellationToken).ConfigureAwait(false);
-            if (result.Status != GattCommunicationStatus.Success)
-                throw new IOException($"BLE-Noise-Nachricht konnte nicht geschrieben werden ({result.Status}).");
-            return;
-        }
-
-        if (gattServerRx is not null && activeGattClient is not null)
-        {
-            if (message.Length > 512)
-                throw new InvalidDataException("BLE frame exceeds the 512-byte ATT value limit; split the application payload before encryption.");
-            var buffer = ToBuffer(message);
-            var result = await gattServerRx.NotifyValueAsync(buffer, activeGattClient)
-                .AsTask(cancellationToken).ConfigureAwait(false);
-            if (result.Status != GattCommunicationStatus.Success)
-                throw new IOException($"BLE-Noise-Benachrichtigung fehlgeschlagen ({result.Status}).");
+            var copy = message.ToArray();
+            try
+            {
+                if (noiseCoordinator?.IsAuthenticated == true)
+                {
+                    // Application frames (including ~44 KiB file.chunk envelopes) are
+                    // split into ordered ATT-sized BLE packets after Noise encryption.
+                    using var writer = NativeNoise.BleFrameWriter.Create(copy);
+                    var maxPacket = GetBleMaxPacketBytes();
+                    while (true)
+                    {
+                        var packet = writer.NextPacket(maxPacket);
+                        if (packet is null)
+                            break;
+                        try
+                        {
+                            await SendBlePacketAsync(packet, cancellationToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(packet);
+                        }
+                    }
+                }
+                else
+                {
+                    if (copy.Length > 512)
+                        throw new InvalidDataException("Noise handshake message exceeds the 512-byte BLE ATT value limit.");
+                    await SendBlePacketAsync(copy, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(copy);
+            }
             return;
         }
 
@@ -274,6 +346,7 @@ public sealed class BluetoothTransport : ITransport
                 _ = noiseCoordinator?.AbortAsync();
                 activeGattClient = null;
                 gattServerSessionActive = false;
+                ResetBleReassembler();
                 sessionGate.OnDisconnected();
                 legacyPayloadWarningReported = false;
             }
@@ -293,6 +366,7 @@ public sealed class BluetoothTransport : ITransport
                 {
                     activeGattClient = null;
                     gattServerSessionActive = false;
+                    ResetBleReassembler();
                     _ = noiseCoordinator?.AbortAsync();
                     sessionGate.OnDisconnected();
                 }
@@ -347,7 +421,7 @@ public sealed class BluetoothTransport : ITransport
             {
                 if (message.Length == 0)
                     throw new InvalidDataException("BLE Noise message is empty.");
-                var processing = noiseCoordinator.ReceiveAsync(message);
+                var processing = ProcessBlePacketAsync(message);
                 if (request.Option == GattWriteOption.WriteWithResponse)
                 {
                     // ATT acknowledges receipt of a control message or encrypted frame, not
@@ -372,6 +446,7 @@ public sealed class BluetoothTransport : ITransport
             }
             ReportStatus($"BLE-Empfang fehlgeschlagen: {ex.Message}");
             _ = noiseCoordinator?.AbortAsync();
+            ResetBleReassembler();
             sessionGate.OnDisconnected();
         }
         finally
@@ -604,6 +679,7 @@ public sealed class BluetoothTransport : ITransport
 
         gattTx = null;
         gattRx = null;
+        ResetBleReassembler();
         sessionGate.OnDisconnected();
         legacyPayloadWarningReported = false;
         gattService?.Dispose();
@@ -630,7 +706,7 @@ public sealed class BluetoothTransport : ITransport
     {
         try
         {
-            await noiseCoordinator!.ReceiveAsync(message).ConfigureAwait(false);
+            await ProcessBlePacketAsync(message).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -641,6 +717,42 @@ public sealed class BluetoothTransport : ITransport
         finally
         {
             CryptographicOperations.ZeroMemory(message);
+        }
+    }
+
+    /// <summary>
+    /// Feeds one BLE packet into Noise. Before authentication packets are raw
+    /// handshake/confirmation messages; afterwards they are ordered fragments
+    /// that must reassemble to exactly one encrypted frame before decryption.
+    /// </summary>
+    private async Task ProcessBlePacketAsync(byte[] packet)
+    {
+        await bleReceiveLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var coordinator = noiseCoordinator
+                ?? throw new InvalidOperationException("Noise coordinator is unavailable.");
+            if (!coordinator.IsAuthenticated)
+            {
+                await coordinator.ReceiveAsync(packet).ConfigureAwait(false);
+                return;
+            }
+            bleReassembler ??= new NativeNoise.BleFrameReassembler();
+            var frame = bleReassembler.Push(packet);
+            if (frame is null)
+                return;
+            try
+            {
+                await coordinator.ReceiveAsync(frame).ConfigureAwait(false);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(frame);
+            }
+        }
+        finally
+        {
+            bleReceiveLock.Release();
         }
     }
 
@@ -742,6 +854,7 @@ public sealed class BluetoothTransport : ITransport
         gattServer = null;
         gattServerTx = null;
         gattServerRx = null;
+        ResetBleReassembler();
         if (gattRx is not null)
             gattRx.ValueChanged -= OnBleValueChanged;
         gattRx = null;

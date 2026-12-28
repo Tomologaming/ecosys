@@ -2,9 +2,9 @@
 
 Die frühere Bluetooth-MVP-Implementierung erlaubte Android ↔ Windows HELLO-Nachrichten und
 optionale Zwischenablage-Synchronisierung im Klartext. Dieser Nachrichtenpfad ist auf dem
-Fail-closed-Branch bewusst deaktiviert. Der gemeinsame Rust Noise-Core ist inzwischen auf allen
-drei nativen Plattformen angebunden, aber noch nicht auf allen Plattformen mit dem Live-Transport
-verbunden.
+Fail-closed-Branch bewusst deaktiviert. Der gemeinsame Rust Noise-Core ist auf allen drei nativen
+Plattformen angebunden und mit dem Live-Transport verbunden. Aktueller Stand (28.12.2026): siehe
+`README.md` und `docs/roadmap.md`.
 
 ## Was weiterhin funktioniert
 
@@ -24,18 +24,18 @@ werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunde
 
 | Plattform | Noise-Core / Schlüsselablage | Live-Handshake | App-Daten |
 |---|---|---|---|
-| Android | Rust JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
-| Windows | Rust C ABI + .NET + DPAPI CurrentUser | Live RFCOMM und BLE GATT Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
-| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts; ausgehender Inhalt gesperrt |
+| Android | Rust JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (RFCOMM, Zustimmung, Quarantäne, SHA-256) aktiv; Zwischenablage gesperrt |
+| Windows | Rust C ABI + .NET + DPAPI CurrentUser | Live RFCOMM und BLE GATT Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (RFCOMM/BLE mit gemeinsamer Rust-Fragmentierung) aktiv; Zwischenablage gesperrt |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (BLE mit gemeinsamer Rust-Fragmentierung) aktiv; Zwischenablage gesperrt |
 | Web | Keine Noise-Bindung | Nicht implementiert | Gesperrt |
 
 ## Was aktuell bewusst gesperrt ist
 
 | Funktion | Aktueller Zustand |
 |---|---|
-| Android/Windows HELLO und sonstige App-Nachrichten | Senden blockiert; eingehende Legacy-Bytes werden verworfen |
-| iOS App-Nachrichten | Nur Noise-Handshake-/Pairing-Kontrollnachrichten erlaubt; App-Frames werden nicht verarbeitet |
-| Windows ↔ Android Zwischenablage | Deaktiviert; kein Klartext-Fallback |
+| Zwischenablage | Deaktiviert; kein Klartext-Fallback |
+| Bilder und iOS Share Extension Versand | Import nur lokal; keine Übertragung |
+| Web-Bluetooth-Nutzdaten | Senden deaktiviert; keine Datei-Chunks werden geschrieben; eingehende Daten werden vor ECS1/JSON verworfen |
 | Web-Bluetooth-Dateiversand | Senden deaktiviert; keine Datei-Chunks werden geschrieben |
 | Web-Bluetooth-Dateieingang | Eingehende Daten werden vor ECS1/JSON verworfen |
 | iOS Share Extension | Importiert Inhalte lokal; keine Übertragung |
@@ -52,7 +52,10 @@ Es beweist keine Identität, ist nicht an einen Noise-Static-Key gebunden und da
 Nachrichten- oder Clipboard-Aktion autorisieren. Nur die vom Rust Noise-Core geprüften
 öffentlichen Static Keys dürfen für die kryptografische Wiedererkennung verwendet werden.
 
-## Was für die Wiederfreigabe fehlt
+## Historische Wiederfreigabe-Checkliste (durch den aktuellen Stand überholt)
+
+Die folgenden Punkte sind inzwischen umgesetzt; aktueller Stand siehe `README.md` und
+`docs/roadmap.md`. Die Liste bleibt als historische Planungsnotiz erhalten.
 
 1. Android JNI Noise XX mit dem tatsächlichen RFCOMM-Reader/Writer verbinden.
 2. Windows .NET-Binding und DPAPI-Store mit dem tatsächlichen RFCOMM-/BLE-GATT-Transport

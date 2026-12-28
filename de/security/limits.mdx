@@ -18,8 +18,8 @@ description: "Welche Ecosys-Schutzmechanismen implementiert sind und welche Test
 | Textnachrichten | Android, Windows, iOS |
 | Zustellbestätigungen | Automatisch und verschlüsselt |
 | Clipboard | Deaktiviert |
-| Dateiübertragung | Kein vollständiger sicherer Transfer |
-| BLE-Fragmentierung | Nicht implementiert; übergroße Payloads abgewiesen |
+| Dateiübertragung | Android (RFCOMM), Windows (RFCOMM/BLE) und iOS (BLE): Zustimmung, private Quarantäne, SHA-256 und Bytezahlprüfung, Löschen bei Fehler/Trennung; kein Chunk-ACK, Abbruch, Resume oder Zustellbestätigung nach `file.complete` in v1 |
+| BLE-Fragmentierung | Implementiert für authentifizierte Anwendungsframes (gemeinsamer Rust-Fragmenter, max. Frame 65.535 Bytes); Handshake-/Steuerungsnachrichten bleiben ungefragmentiert und fail-closed |
 | iOS Share Extension Versand | Lokales Staging, kein sicherer Versand |
 | Web Bluetooth Secure Session | Nicht integriert |
 

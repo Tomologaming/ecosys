@@ -350,7 +350,7 @@ main{padding:36px 0 58px}.eyebrow{color:#31845f;letter-spacing:1.5px}.eyebrow:be
       $('chipAndroid').classList.add('active');
       $('browserBanner').textContent = 'Web Bluetooth ist verfügbar. Das funktioniert nur mit einem gerade aktiven Ecosys-BLE-Empfänger; der Browser fragt dich vor dem Verbinden um Erlaubnis.';
       $('browserBanner').classList.add('show');
-      $('platformNote').textContent = 'Chromium kann eine lokale BLE-Verbindung aufbauen. Windows hat im geprüften Stand einen Datei-Empfänger; auf Android ist die native App dagegen RFCOMM/Hello statt BLE-Dateiempfang.';
+      $('platformNote').textContent = 'Chromium kann eine lokale BLE-Verbindung aufbauen. Der Web-Bridge bleibt beim lokalen Staging; die nativen Apps (Windows, iOS und Android über RFCOMM) empfangen Dateien nur in der App nach Noise-Authentifizierung.';
     } else if (share) {
       $('connectTip').textContent = 'Dieser Browser unterstützt kein Web Bluetooth. Du kannst ausgewählte Dateien über das System-Teilen-Menü an eine installierte App übergeben.';
       $('chipIOS').classList.add('active');

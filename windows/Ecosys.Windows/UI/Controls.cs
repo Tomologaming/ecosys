@@ -581,6 +581,61 @@ internal sealed class PulseDot : Control
     }
 }
 
+/// <summary>Determinate progress bar that only displays real byte ratios.</summary>
+internal sealed class FileProgressBar : Control
+{
+    private double value;
+
+    public double Value
+    {
+        get => value;
+        set
+        {
+            var next = double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d;
+            if (Math.Abs(next - this.value) < 0.0001d)
+                return;
+            this.value = next;
+            Invalidate();
+        }
+    }
+
+    public FileProgressBar()
+    {
+        SetStyle(
+            ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor,
+            true);
+        BackColor = Color.Transparent;
+        Height = 10;
+        TabStop = false;
+        AccessibleRole = AccessibleRole.ProgressBar;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(Parent?.BackColor ?? Theme.Card);
+        if (Width <= 2 || Height <= 2)
+            return;
+
+        var track = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+        using var trackPath = Theme.RoundRect(track, Height / 2f);
+        using var trackFill = new SolidBrush(Theme.Surface);
+        using var border = new Pen(Theme.Line);
+        graphics.FillPath(trackFill, trackPath);
+        graphics.DrawPath(border, trackPath);
+
+        if (value <= 0d)
+            return;
+        var fillWidth = Math.Min(Width - 1f, Math.Max(Height - 1f, (float)((Width - 1) * value)));
+        var fill = new RectangleF(0.5f, 0.5f, fillWidth, Height - 1f);
+        using var fillPath = Theme.RoundRect(fill, Height / 2f);
+        using var fillBrush = new SolidBrush(Theme.Accent);
+        graphics.FillPath(fillBrush, fillPath);
+    }
+}
+
 internal sealed class StatusPill : Control
 {
     private StatusTone tone = StatusTone.Neutral;

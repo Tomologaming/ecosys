@@ -1,10 +1,12 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var bluetooth = BluetoothManager()
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @State private var draftMessage = ""
+    @State private var showFileImporter = false
 
     private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
     private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
@@ -23,6 +25,7 @@ struct ContentView: View {
                     nearbySection
                     pairingSection
                     testSection
+                    fileSection
                     knownPeersSection
                     footer
                 }
@@ -33,6 +36,34 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .tint(blue)
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.data],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                bluetooth.sendFile(from: url)
+            }
+        }
+        .alert(
+            "Dateiangebot empfangen",
+            isPresented: Binding(
+                get: { bluetooth.pendingFileOffer != nil },
+                set: { _ in }
+            )
+        ) {
+            Button("Ablehnen", role: .cancel) {
+                bluetooth.rejectIncomingFile()
+            }
+            Button("Annehmen") {
+                tapHaptic()
+                bluetooth.acceptIncomingFile()
+            }
+        } message: {
+            if let offer = bluetooth.pendingFileOffer {
+                Text("\(bluetooth.connectedName ?? "Gegenstelle") möchte \(offer.fileName) (\(IOSFileTransferRules.formatSize(offer.size))) senden. Erst nach deiner Annahme werden Daten übertragen und in einem geschützten Bereich zwischengespeichert.")
+            }
+        }
     }
 
     private var background: some View {
@@ -382,6 +413,115 @@ struct ContentView: View {
         .animation(.snappy(duration: 0.25), value: bluetooth.lastMessage)
     }
 
+    private var fileSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("DATEIEN")
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.badge.arrow.up")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(blue)
+                        .frame(width: 38, height: 38)
+                        .liquidGlass(cornerRadius: 13)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Dateien über BLE")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ink)
+                        Text("Nur verschlüsselt, nach ausdrücklicher Annahme.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ink.opacity(0.62))
+                    }
+                }
+
+                Button {
+                    tapHaptic()
+                    showFileImporter = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder.badge.plus")
+                        Text(bluetooth.outgoingFile.stage == .preparing ? "Datei wird vorbereitet…" : "Datei senden")
+                        Spacer()
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(16)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        LinearGradient(
+                            colors: canSendFile
+                                ? [Color(red: 0.13, green: 0.55, blue: 0.43), Color(red: 0.10, green: 0.42, blue: 0.37)]
+                                : [Color(red: 0.55, green: 0.62, blue: 0.60), Color(red: 0.45, green: 0.53, blue: 0.51)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSendFile)
+                .opacity(canSendFile ? 1 : 0.55)
+                .accessibilityHint("Öffnet die Dateiauswahl. Die Datei wird erst nach Annahme durch das andere Gerät übertragen.")
+
+                if let fraction = outgoingFraction {
+                    ProgressView(value: fraction)
+                        .tint(blue)
+                        .accessibilityLabel("Datei wird gesendet")
+                }
+                if let fraction = incomingFraction {
+                    ProgressView(value: fraction)
+                        .tint(green)
+                        .accessibilityLabel("Datei wird empfangen")
+                }
+                Text(bluetooth.outgoingFile.statusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(bluetooth.incomingFile.statusText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ink.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let savedPath = bluetooth.incomingFile.savedPath {
+                    Text("Gespeichert: \(savedPath)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ink.opacity(0.60))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Dateien werden in 32-KiB-Segmenten als authentifizierte Noise-Frames übertragen. BLE ist deutlich langsamer als WLAN; Protokoll v1 hat keine Zustellbestätigung nach file.complete.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ink.opacity(0.55))
+                    .padding(.leading, 3)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+    }
+
+    private var canSendFile: Bool {
+        guard bluetooth.canExchangeAuthenticatedFrames else { return false }
+        guard bluetooth.pendingFileOffer == nil else { return false }
+        guard bluetooth.incomingFile.stage != .receiving else { return false }
+        switch bluetooth.outgoingFile.stage {
+        case .preparing, .waitingForAccept, .sending: return false
+        default: return true
+        }
+    }
+
+    private var outgoingFraction: Double? {
+        guard bluetooth.outgoingFile.stage == .sending, bluetooth.outgoingFile.size > 0 else { return nil }
+        return min(1.0, Double(bluetooth.outgoingFile.sentBytes) / Double(bluetooth.outgoingFile.size))
+    }
+
+    private var incomingFraction: Double? {
+        guard bluetooth.incomingFile.stage == .receiving,
+              let offer = bluetooth.incomingFile.offer, offer.size > 0 else { return nil }
+        return min(1.0, Double(bluetooth.incomingFile.receivedBytes) / Double(offer.size))
+    }
+
     private var knownPeersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionLabel("BEKANNTE GERÄTE")
@@ -433,7 +573,7 @@ struct ContentView: View {
             .padding(16)
             .liquidGlass(cornerRadius: 22)
 
-            Text("Eine lokale Freigabe ist keine kryptografische Geräteidentität. Sichere Kopplung wird noch integriert.")
+            Text("Eine lokale Freigabe ist keine kryptografische Geräteidentität. Die Noise-XX-Kopplung mit SAS-Code schützt die Verbindung.")
                 .font(.system(size: 11))
                 .foregroundStyle(ink.opacity(0.55))
                 .padding(.leading, 3)
@@ -521,7 +661,8 @@ struct ContentView: View {
     }
 
     private var statusTitle: String {
-        if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert · App-Daten gesperrt" }
+        if bluetooth.canSend { return "Noise-XX authentifiziert · verschlüsselt verbunden" }
+        if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert" }
         if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
         return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit"
     }

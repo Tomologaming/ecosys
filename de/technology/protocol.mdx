@@ -27,6 +27,6 @@ Bis zu 4.096 Nachrichten-IDs werden pro Sitzung gespeichert. Eine doppelte ID wi
 Ein Receipt bedeutet, dass das Gegenüber die Nachricht technisch empfangen und validiert hat. Es ist keine Lesebestätigung.
 
 ## BLE
-Der Stream-Frame-Decoder unterstützt ein zweibyte-langes Big-Endian-Längenpräfix. BLE-Payloads oberhalb des ausgehandelten ATT-Value-Limits werden derzeit vor der Verschlüsselung abgewiesen; Fragmentierung ist noch nicht implementiert.
+Der Stream-Frame-Decoder unterstützt ein zweibyte-langes Big-Endian-Längenpräfix. Auf BLE bleiben Noise-Handshake- und Steuerungsnachrichten roh und werden bei Überschreiten des ATT-Limits abgewiesen. Nach der Noise-Authentifizierung zerlegt die gemeinsame Rust-Transportfragmentierung vollständige verschlüsselte Anwendungsframes in geordnete Pakete (Arten `0x01` Single, `0x02` First mit 2-Byte-Gesamtlänge, `0x03` Middle, `0x04` Last; max. Frame 65.535 Bytes) und setzt sie vor der Entschlüsselung wieder zusammen. Fehlende, umgeordnete oder falsch typisierte Pakete schließen fail-closed.
 
 [Protokollspezifikation](https://github.com/Tomologaming/ecosys/blob/main/protocol/messages.md)

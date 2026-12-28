@@ -17,8 +17,8 @@ Noch nicht als sichere Ende-zu-Ende-Funktion. Diese Funktionen bleiben deaktivie
 ## Welche Transporte gibt es?
 Android: Bluetooth Classic RFCOMM. Windows: RFCOMM und BLE GATT. iOS: CoreBluetooth BLE.
 
-## Warum werden große BLE-Nachrichten abgewiesen?
-BLE-Fragmentierung ist noch nicht implementiert. Zu große Payloads werden vor der Verschlüsselung abgewiesen.
+## Wie funktionieren große BLE-Nachrichten und Dateien?
+Nach der Noise-Authentifizierung zerlegt Windows und iOS verschlüsselte Anwendungsframes mit der gemeinsamen Rust-Transportfragmentierung in geordnete ATT-Pakete und setzt sie vor der Entschlüsselung wieder zusammen. Noise-Handshake-Nachrichten bleiben ungefragmentiert und werden bei zu kleinem ATT-Limit abgewiesen. Dateien bis 100 MB werden in 32-KiB-Chunks übertragen; über BLE ist das deutlich langsamer als über RFCOMM.
 
 ## Ist ein grüner CI-Build ein Sicherheitsaudit?
 Nein. Physische Geräte-Interoperabilität und ein unabhängiges kryptografisches Review stehen separat aus.

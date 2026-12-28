@@ -1,6 +1,6 @@
 # M2 security migration: fail-closed transports and platform bindings
 
-**Status snapshot (4 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt messages to its UI. User-initiated text messaging and automatic delivery receipts are now integrated; clipboard and file transfer remain disabled.
+**Status snapshot (28 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt/file messages to its UI. User-initiated text messaging, automatic delivery receipts and consent-gated file transfer (Android RFCOMM, Windows RFCOMM/BLE, iOS BLE with shared Rust fragmentation) are integrated; clipboard remains disabled. BLE handshake/control messages stay raw, while authenticated application frames are fragmented/reassembled. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation.
 
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 

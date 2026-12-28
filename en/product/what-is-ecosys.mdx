@@ -2,7 +2,7 @@
 title: "What is Ecosys?"
 description: "Ecosys is an open-source peer-to-peer project for direct Bluetooth communication between Windows, Android and iOS."
 ---
-Ecosys is designed to let nearby devices on different operating systems communicate directly. The current secure feature set supports pairing and encrypted text messaging between Windows, Android and iOS.
+Ecosys is designed to let nearby devices on different operating systems communicate directly. The current secure feature set supports pairing, encrypted text messaging and consent-gated file transfer between Windows, Android and iOS.
 
 ## The core idea
 Many messaging systems depend on accounts, cloud infrastructure and central relay servers. Ecosys takes a different route for local communication: devices discover one another over Bluetooth, establish a cryptographically protected session and exchange supported application messages directly.
@@ -23,6 +23,6 @@ Many messaging systems depend on accounts, cloud infrastructure and central rela
 | macOS / Linux | Not implemented | Not implemented |
 
 ## Current scope
-Pairing, encrypted frames, validated text messages and automatic delivery receipts are implemented. Secure file transfer, clipboard sync, Web Bluetooth secure sessions, Wi-Fi/LAN and USB are not part of the current secure feature set.
+Pairing, encrypted frames, validated text messages and automatic delivery receipts are implemented. Android (RFCOMM), Windows (RFCOMM and BLE) and iOS (BLE) also implement consent-gated secure file transfer with private quarantine and SHA-256 verification; verified files are published under a safe non-colliding local name. Windows and iOS split authenticated BLE application frames into ATT-sized packets with shared Rust transport fragmentation (handshake messages stay raw); BLE file transfer is slower than RFCOMM. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation after file.complete. Clipboard sync, Web Bluetooth secure sessions, Wi-Fi/LAN, USB and iOS Share Extension sending are not yet part of the cross-platform secure feature set.
 
 [GitHub repository](https://github.com/Tomologaming/ecosys) · [Roadmap](https://github.com/Tomologaming/ecosys/blob/main/docs/roadmap.md)

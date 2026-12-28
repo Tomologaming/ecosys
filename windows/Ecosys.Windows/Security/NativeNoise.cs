@@ -146,6 +146,51 @@ public sealed class NativeNoise
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_delivery_receipt", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeDeliveryReceipt([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] receivedId, nuint receivedIdLength, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_offer", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileOffer(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, [In] byte[] fileName, nuint fileNameLength,
+            ulong size, uint chunks, [In] byte[] sha256, nuint sha256Length, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_accept", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileAccept(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_reject", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileReject(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_chunk", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileChunk(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, uint index,
+            [In] byte[] data, nuint dataLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_complete", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileComplete(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength,
+            [In] byte[] sha256, nuint sha256Length, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_new", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr FileReceiverNew(
+            [In] byte[] transferId, nuint transferIdLength, [In] byte[] fileName, nuint fileNameLength,
+            ulong size, uint chunks, [In] byte[] sha256, nuint sha256Length);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_accept", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int FileReceiverAccept(IntPtr handle);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_accept_chunk", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int FileReceiverAcceptChunk(IntPtr handle, uint index, [In] byte[] data, nuint dataLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_finish", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int FileReceiverFinish(IntPtr handle);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_free", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void FileReceiverFree(IntPtr handle);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_track_outgoing_text", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionTrackOutgoingText(IntPtr handle, [In] byte[] messageId, nuint messageIdLength);
 
@@ -154,6 +199,24 @@ public sealed class NativeNoise
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void SessionFree(IntPtr handle);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_writer_new", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr BleWriterNew([In] byte[] frame, nuint frameLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_writer_next", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int BleWriterNext(IntPtr handle, nuint maxPacket, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_writer_free", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void BleWriterFree(IntPtr handle);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_reassembler_new", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr BleReassemblerNew();
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_reassembler_push", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int BleReassemblerPush(IntPtr handle, [In] byte[] packet, nuint packetLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_ble_reassembler_free", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void BleReassemblerFree(IntPtr handle);
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_buffer_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void BufferFree(NativeBuffer buffer);
@@ -440,6 +503,281 @@ public sealed class NativeNoise
             CryptographicOperations.ZeroMemory(id);
             CryptographicOperations.ZeroMemory(received);
         }
+    }
+
+    private static byte[] RequireFileKey(byte[] localPublicKey)
+    {
+        ArgumentNullException.ThrowIfNull(localPublicKey);
+        if (localPublicKey.Length != 32)
+            throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
+        return localPublicKey;
+    }
+
+    public static byte[] EncodeFileOffer(
+        byte[] localPublicKey, string messageId, long timestampMs,
+        string transferId, string fileName, ulong size, uint chunks, string sha256)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        var name = Encoding.UTF8.GetBytes(fileName);
+        var digest = Encoding.UTF8.GetBytes(sha256);
+        try
+        {
+            var status = NativeMethods.EncodeFileOffer(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, name, (nuint)name.Length,
+                size, chunks, digest, (nuint)digest.Length, out var output);
+            return ConsumeBuffer(status, output, "file offer encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+            CryptographicOperations.ZeroMemory(name);
+            CryptographicOperations.ZeroMemory(digest);
+        }
+    }
+
+    public static byte[] EncodeFileAccept(byte[] localPublicKey, string messageId, long timestampMs, string transferId)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        try
+        {
+            var status = NativeMethods.EncodeFileAccept(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, out var output);
+            return ConsumeBuffer(status, output, "file accept encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+        }
+    }
+
+    public static byte[] EncodeFileReject(byte[] localPublicKey, string messageId, long timestampMs, string transferId)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        try
+        {
+            var status = NativeMethods.EncodeFileReject(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, out var output);
+            return ConsumeBuffer(status, output, "file reject encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+        }
+    }
+
+    public static byte[] EncodeFileChunk(
+        byte[] localPublicKey, string messageId, long timestampMs,
+        string transferId, uint index, ReadOnlySpan<byte> data)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        var copy = data.ToArray();
+        try
+        {
+            var status = NativeMethods.EncodeFileChunk(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, index, copy, (nuint)copy.Length, out var output);
+            return ConsumeBuffer(status, output, "file chunk encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+            CryptographicOperations.ZeroMemory(copy);
+        }
+    }
+
+    public static byte[] EncodeFileComplete(
+        byte[] localPublicKey, string messageId, long timestampMs, string transferId, string sha256)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        var digest = Encoding.UTF8.GetBytes(sha256);
+        try
+        {
+            var status = NativeMethods.EncodeFileComplete(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, digest, (nuint)digest.Length, out var output);
+            return ConsumeBuffer(status, output, "file completion encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+            CryptographicOperations.ZeroMemory(digest);
+        }
+    }
+
+    /// <summary>Creates a consent-gated Rust receiver for an already validated offer.</summary>
+    public static FileReceiverHandle CreateFileReceiver(
+        string transferId, string fileName, ulong size, uint chunks, string sha256)
+    {
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        var name = Encoding.UTF8.GetBytes(fileName);
+        var digest = Encoding.UTF8.GetBytes(sha256);
+        var handle = NativeMethods.FileReceiverNew(
+            transfer, (nuint)transfer.Length, name, (nuint)name.Length,
+            size, chunks, digest, (nuint)digest.Length);
+        if (handle == IntPtr.Zero)
+            throw new InvalidDataException("Das Dateiangebot ist ungültig.");
+        return new FileReceiverHandle(handle);
+    }
+
+    /// <summary>Owns a consent-gated Rust file receiver handle.</summary>
+    public sealed class FileReceiverHandle : IDisposable
+    {
+        private IntPtr handle;
+        internal FileReceiverHandle(IntPtr handle) => this.handle = handle;
+
+        public void Accept()
+        {
+            ThrowIfFailed(NativeMethods.FileReceiverAccept(RequireHandle()), "file accept");
+        }
+
+        public void AcceptChunk(uint index, ReadOnlySpan<byte> data)
+        {
+            var copy = data.ToArray();
+            try
+            {
+                ThrowIfFailed(
+                    NativeMethods.FileReceiverAcceptChunk(RequireHandle(), index, copy, (nuint)copy.Length),
+                    "file chunk");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(copy);
+            }
+        }
+
+        public void Finish()
+        {
+            ThrowIfFailed(NativeMethods.FileReceiverFinish(RequireHandle()), "file verification");
+        }
+
+        private static void ThrowIfFailed(int status, string operation)
+        {
+            if (status != 0) throw CoreError(operation, status);
+        }
+
+        private IntPtr RequireHandle() =>
+            handle != IntPtr.Zero ? handle : throw new ObjectDisposedException(nameof(FileReceiverHandle));
+
+        public void Dispose()
+        {
+            var current = Interlocked.Exchange(ref handle, IntPtr.Zero);
+            if (current != IntPtr.Zero) NativeMethods.FileReceiverFree(current);
+            GC.SuppressFinalize(this);
+        }
+
+        ~FileReceiverHandle() => Dispose();
+    }
+
+    /// <summary>
+    /// Splits one complete encrypted Noise frame into ATT-sized BLE packets.
+    /// Transport-only framing; decryption and authentication happen after reassembly.
+    /// </summary>
+    public sealed class BleFrameWriter : IDisposable
+    {
+        private IntPtr handle;
+        private BleFrameWriter(IntPtr handle) => this.handle = handle;
+
+        public static BleFrameWriter Create(ReadOnlySpan<byte> frame)
+        {
+            var copy = frame.ToArray();
+            try
+            {
+                var created = NativeMethods.BleWriterNew(copy, (nuint)copy.Length);
+                if (created == IntPtr.Zero)
+                    throw new InvalidDataException("Die BLE-Rahmenlänge ist ungültig.");
+                return new BleFrameWriter(created);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(copy);
+            }
+        }
+
+        /// <summary>Next packet, or null when the full frame was emitted.</summary>
+        public byte[]? NextPacket(int maxPacket)
+        {
+            if (maxPacket < 4 || maxPacket > 4096)
+                throw new ArgumentOutOfRangeException(nameof(maxPacket));
+            var status = NativeMethods.BleWriterNext(RequireHandle(), (nuint)maxPacket, out var output);
+            var packet = ConsumeBuffer(status, output, "BLE fragmentation");
+            return packet.Length == 0 ? null : packet;
+        }
+
+        private IntPtr RequireHandle() =>
+            handle != IntPtr.Zero ? handle : throw new ObjectDisposedException(nameof(BleFrameWriter));
+
+        public void Dispose()
+        {
+            var current = Interlocked.Exchange(ref handle, IntPtr.Zero);
+            if (current != IntPtr.Zero) NativeMethods.BleWriterFree(current);
+            GC.SuppressFinalize(this);
+        }
+
+        ~BleFrameWriter() => Dispose();
+    }
+
+    /// <summary>
+    /// Reassembles ordered BLE packets into one frame. The returned frame is
+    /// still ciphertext and must be authenticated by the Noise session.
+    /// </summary>
+    public sealed class BleFrameReassembler : IDisposable
+    {
+        private IntPtr handle;
+
+        public BleFrameReassembler()
+        {
+            handle = NativeMethods.BleReassemblerNew();
+            if (handle == IntPtr.Zero)
+                throw new InvalidOperationException("BLE-Reassembler konnte nicht erstellt werden.");
+        }
+
+        /// <summary>Returns the completed frame, or null while more fragments are needed.</summary>
+        public byte[]? Push(ReadOnlySpan<byte> packet)
+        {
+            if (packet.IsEmpty)
+                throw new InvalidDataException("BLE-Paket ist leer.");
+            var copy = packet.ToArray();
+            try
+            {
+                var status = NativeMethods.BleReassemblerPush(RequireHandle(), copy, (nuint)copy.Length, out var output);
+                var frame = ConsumeBuffer(status, output, "BLE reassembly");
+                return frame.Length == 0 ? null : frame;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(copy);
+            }
+        }
+
+        private IntPtr RequireHandle() =>
+            handle != IntPtr.Zero ? handle : throw new ObjectDisposedException(nameof(BleFrameReassembler));
+
+        public void Dispose()
+        {
+            var current = Interlocked.Exchange(ref handle, IntPtr.Zero);
+            if (current != IntPtr.Zero) NativeMethods.BleReassemblerFree(current);
+            GC.SuppressFinalize(this);
+        }
+
+        ~BleFrameReassembler() => Dispose();
     }
 
     public sealed class NoiseSecureSession : IDisposable

@@ -36,16 +36,16 @@ protocol.
 - Windows: RFCOMM plus BLE GATT client/server.
 - Web: Web Bluetooth local discovery/staging only.
 
-## Current integration boundary (4 December 2026)
+## Current integration boundary (27 December 2026)
 
 | Platform | Rust binding and protected identity | Live Noise pairing | Authenticated application frames |
 |---|---|---|---|
-| Android | Implemented (JNI + Keystore) | Implemented over RFCOMM | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
-| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, encrypted text send and delivery receipts; physical validation pending |
-| Windows | Implemented (C ABI + .NET + DPAPI) | Implemented over RFCOMM and BLE GATT | Authenticated frames + `ecosys/1` validation, peer binding, replay protection and receive-side UI routing implemented |
+| Android | Implemented (JNI + Keystore) | Implemented over RFCOMM | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, receive-side UI routing, encrypted text/receipts and consent-gated file send/receive implemented |
+| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, encrypted text send, delivery receipts, BLE fragmentation and consent-gated file send/receive implemented; physical validation pending |
+| Windows | Implemented (C ABI + .NET + DPAPI) | Implemented over RFCOMM and BLE GATT | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, receive-side UI routing, encrypted text/receipts, BLE fragmentation and consent-gated file send/receive over RFCOMM and BLE implemented |
 | Web | None | Not implemented | Disabled |
 
-A transport connection never authenticates a peer. All three native transports now authenticate/decrypt frames through the shared Rust session, validate `ecosys/1`, bind sender IDs to the remote Noise static key and reject replayed message IDs before dispatch. Validated hello, text and receipt messages are routed to the native UI. User-initiated text is encoded by Rust and sent only through the authenticated Noise session; validated receipts update the session-scoped delivery ledger. Clipboard and file transfer remain disabled.
+A transport connection never authenticates a peer. All three native transports authenticate/decrypt frames through the shared Rust session, validate `ecosys/1`, bind sender IDs to the remote Noise static key and reject replayed message IDs before dispatch. Validated hello, text, receipt and file messages are routed to the native UI. User-initiated text is encoded by Rust and sent only through the authenticated Noise session; validated receipts update the session-scoped delivery ledger. On all three platforms, files are offered and accepted only after explicit user consent, written solely to private quarantine after Rust validates each chunk, verified against the offered byte count and SHA-256 and only then published under a safe non-colliding local name (Windows `Downloads\Ecosys`, iOS `Documents/Received Files`, Android app-specific `Download/Ecosys`); partial files are deleted on rejection, protocol error or disconnect. Authenticated application frames on BLE are split into ordered transport-only packets by the shared Rust fragmenter and reassembled before Rust decrypts and authenticates them; handshake/control messages stay raw. BLE file transfer is supported on Windows and iOS but is slow. Clipboard sharing remains disabled everywhere.
 
 ## Security state and release gate
 
@@ -54,5 +54,4 @@ The intended progression is:
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
 Only the final state may permit application data, and only through the Rust encrypted-frame API.
-No platform may fall back to plaintext. Before enabling clipboard or files, implement explicit per-peer consent and their dedicated send paths, then validate disconnect/reconnect behavior and pass cross-platform negative/interoperability tests. Physical device validation,
-fuzzing and independent cryptographic review remain release gates.
+No platform may fall back to plaintext. Clipboard sharing remains gated behind explicit per-peer consent and a dedicated send path. File transfer is enabled on Android, Windows and iOS behind explicit recipient consent, quarantine cleanup and SHA-256 verification, with shared Rust BLE fragmentation for BLE links. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation. Disconnect/reconnect validation, cross-platform physical file-transfer tests, real BLE MTU tests, further fuzzing and independent cryptographic review remain release gates.

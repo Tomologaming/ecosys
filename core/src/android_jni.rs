@@ -4,7 +4,7 @@
 //! Noise state transition and never exposes a plaintext fallback.
 use jni::{
     objects::{JByteArray, JObject, JString},
-    sys::{jboolean, jbyteArray, jlong, jstring},
+    sys::{jboolean, jbyteArray, jint, jlong, jstring},
     JNIEnv,
 };
 use std::{
@@ -13,6 +13,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 use crate::{
+    file_transfer::{FileOffer, FileTransferReceiver},
     generate_static_keypair, CoreError, HandshakeRole, InMemoryTrustStore,
     NoiseHandshake, PendingSession, SecureSession, TrustStore,
 };
@@ -47,6 +48,16 @@ fn with_pending<R>(handle: jlong, operation: impl FnOnce(&mut PendingSession) ->
 fn with_session<R>(handle: jlong, operation: impl FnOnce(&mut SecureSession) -> R) -> Option<R> {
     if handle == 0 { return None; }
     unsafe { Some(operation(&mut *(handle as *mut SecureSession))) }
+}
+
+fn with_file_receiver<R>(handle: jlong, operation: impl FnOnce(&mut FileTransferReceiver) -> R) -> Option<R> {
+    if handle == 0 { return None; }
+    unsafe { Some(operation(&mut *(handle as *mut FileTransferReceiver))) }
+}
+
+fn key32(env: &mut JNIEnv, local_key: JByteArray) -> Option<[u8; 32]> {
+    let key = bytes(env, local_key).ok()?;
+    key.try_into().ok()
 }
 
 #[no_mangle]
@@ -335,6 +346,202 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSessionTra
         with_session(handle, |session| session.record_outgoing_text(&id).is_ok())
             .map(|ok| if ok { 1 } else { 0 }).or(Some(0))
     })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFileOffer(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    transfer_id: JString,
+    file_name: JString,
+    size: jlong,
+    chunks: jint,
+    sha256: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let name: String = env.get_string(&file_name).ok()?.into();
+        let digest: String = env.get_string(&sha256).ok()?.into();
+        if size < 0 || chunks < 0 { return None; }
+        let offer = FileOffer {
+            transfer_id: transfer,
+            file_name: name,
+            size: size as u64,
+            chunks: chunks as u32,
+            sha256: digest,
+        };
+        let encoded = crate::message::encode_file_offer(&id, &key, timestamp_ms, &offer).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFileAccept(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    transfer_id: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let encoded = crate::message::encode_file_accept(&id, &key, timestamp_ms, &transfer).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFileReject(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    transfer_id: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let encoded = crate::message::encode_file_reject(&id, &key, timestamp_ms, &transfer).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFileChunk(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    transfer_id: JString,
+    index: jint,
+    data: JByteArray,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        if index < 0 { return None; }
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let data = Zeroizing::new(bytes(&mut env, data).ok()?);
+        let encoded = crate::message::encode_file_chunk(
+            &id, &key, timestamp_ms, &transfer, index as u32, &data,
+        ).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFileComplete(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    transfer_id: JString,
+    sha256: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let digest: String = env.get_string(&sha256).ok()?.into();
+        let encoded = crate::message::encode_file_complete(&id, &key, timestamp_ms, &transfer, &digest).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFileReceiverNew(
+    mut env: JNIEnv,
+    _this: JObject,
+    transfer_id: JString,
+    file_name: JString,
+    size: jlong,
+    chunks: jint,
+    sha256: JString,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        if size < 0 || chunks < 0 { return None; }
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let name: String = env.get_string(&file_name).ok()?.into();
+        let digest: String = env.get_string(&sha256).ok()?.into();
+        let offer = FileOffer {
+            transfer_id: transfer,
+            file_name: name,
+            size: size as u64,
+            chunks: chunks as u32,
+            sha256: digest,
+        };
+        let receiver = FileTransferReceiver::new(offer).ok()?;
+        Some(Box::into_raw(Box::new(receiver)) as jlong)
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFileReceiverAccept(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_file_receiver(handle, |receiver| receiver.accept().is_ok())
+            .map(|ok| if ok { 1 } else { 0 })
+            .unwrap_or(0)
+    })).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFileReceiverAcceptChunk(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    index: jint,
+    data: JByteArray,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        if index < 0 { return 0; }
+        let Ok(raw) = bytes(&mut env, data) else { return 0; };
+        let data = Zeroizing::new(raw);
+        with_file_receiver(handle, |receiver| receiver.accept_chunk(index as u32, &data).is_ok())
+            .map(|ok| if ok { 1 } else { 0 })
+            .unwrap_or(0)
+    })).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFileReceiverFinish(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        with_file_receiver(handle, |receiver| receiver.finish().is_ok())
+            .map(|ok| if ok { 1 } else { 0 })
+            .unwrap_or(0)
+    })).unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFileReceiverFree(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) {
+    if handle != 0 {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(handle as *mut FileTransferReceiver));
+        }));
+    }
 }
 
 #[no_mangle]

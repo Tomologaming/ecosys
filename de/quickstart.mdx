@@ -60,7 +60,7 @@ Dieser Schnellstart führt dich zu einem verfügbaren Ecosys-Build und erklärt,
 Eine empfangene Textnachricht wird erst nach erfolgreicher Entschlüsselung, Senderprüfung, Schema-Validierung und Replay-Prüfung an die Oberfläche weitergegeben. Danach kann das Gerät eine verschlüsselte Zustellbestätigung senden. Diese bestätigt die technische Zustellung, nicht das Lesen durch einen Menschen.
 
 <Warning>
-  Dateiübertragung, Zwischenablage und Bilder sind derzeit nicht als sichere Ende-zu-Ende-Funktionen freigegeben. Lokale Dateiauswahl oder ein Share-Sheet ist kein Beleg dafür, dass ein sicherer Datei-Transfer implementiert ist.
+  Dateiübertragung ist in der Android-App (RFCOMM), der Windows-App (RFCOMM und BLE) und der iOS-App (BLE mit gemeinsamer Rust-Fragmentierung) freigegeben: Angebote brauchen ausdrückliche Zustimmung, Chunks werden von Rust geprüft und nur in private Quarantäne geschrieben, und erst nach SHA-256- und Bytezahlprüfung wird die Datei unter einem sicheren Namen abgelegt (Windows `Downloads\Ecosys`, iOS `Documents/Received Files`, Android app-spezifischer `Download/Ecosys`-Ordner). Unvollständige Dateien werden gelöscht. BLE-Dateitransfer ist langsam; Protokoll v1 hat keine Chunk-Bestätigungen, keinen Abbruch, keine Wiederaufnahme und keine Zustellbestätigung nach `file.complete`. Zwischenablage und Bilder bleiben deaktiviert; die iOS-Share-Extension bleibt lokales Staging.
 </Warning>
 
 ## Weiterführende Informationen

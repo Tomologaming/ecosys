@@ -9,10 +9,132 @@ struct IOSIncomingFileOffer: Equatable {
     let sha256: String
 }
 
+enum IOSFileTransferStage: Equatable {
+    case idle
+    case preparing
+    case offerPending
+    case waitingForAccept
+    case sending
+    case receiving
+    case sent
+    case completed
+    case rejected
+    case failed
+    case aborted
+}
+
+struct IOSIncomingFileState: Equatable {
+    var stage: IOSFileTransferStage = .idle
+    var offer: IOSIncomingFileOffer?
+    var receivedBytes: UInt64 = 0
+    var savedPath: String?
+    var statusText: String = "Bereit für eingehende Dateien."
+}
+
+struct IOSOutgoingFileState: Equatable {
+    var stage: IOSFileTransferStage = .idle
+    var fileName: String = ""
+    var size: UInt64 = 0
+    var sentBytes: UInt64 = 0
+    var statusText: String = "Bereit zum Senden."
+}
+
+/// Local rules that mirror the bounded protocol v1 file rules for the iOS UI.
+/// Rust still validates every offer, chunk and digest before any bytes are trusted.
+enum IOSFileTransferRules {
+    static let maxFileBytes: UInt64 = 100 * 1024 * 1024
+    static let chunkBytes: UInt32 = 32 * 1024
+    static let maxFileNameBytes = 255
+
+    static func chunkCount(for size: UInt64) -> UInt32 {
+        guard size > 0 else { return 0 }
+        return UInt32((size + UInt64(chunkBytes) - 1) / UInt64(chunkBytes))
+    }
+
+    static func isValidFileName(_ value: String) -> Bool {
+        guard !value.isEmpty, value.utf8.count <= maxFileNameBytes,
+              value != ".", value != "..", !value.hasPrefix("."),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        for scalar in value.unicodeScalars {
+            if CharacterSet.controlCharacters.contains(scalar) { return false }
+            if scalar == "/" || scalar == "\\" || scalar == ":" { return false }
+        }
+        return true
+    }
+
+    /// Maps a picked file name to a protocol-safe offer name.
+    static func safeOfferFileName(_ preferred: String?) -> String {
+        let raw = preferred ?? ""
+        var name = ""
+        for character in raw {
+            if character.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0) || $0 == "/" || $0 == "\\" || $0 == ":"
+            }) {
+                name.append("_")
+            } else {
+                name.append(character)
+            }
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        while name.hasPrefix(".") {
+            name.removeFirst()
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name == "." || name == ".." {
+            name = "Datei"
+        }
+        while name.utf8.count > maxFileNameBytes, !name.isEmpty {
+            name.removeLast()
+        }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "Datei" : name
+    }
+
+    /// Maps a peer display name to a safe local file name; never a path.
+    static func safeLocalFileName(_ peerFileName: String) -> String {
+        var name = ""
+        for character in peerFileName {
+            if character.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0) || $0 == "/" || $0 == "\\" || $0 == ":"
+            }) {
+                name.append("_")
+            } else {
+                name.append(character)
+            }
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        while name.hasPrefix(".") {
+            name.removeFirst()
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+        if name.isEmpty { name = "Datei" }
+        while name.utf8.count > maxFileNameBytes, !name.isEmpty {
+            name.removeLast()
+        }
+        return name.isEmpty ? "Datei" : name
+    }
+
+    static func formatSize(_ bytes: UInt64) -> String {
+        if bytes < 1024 {
+            return "\(bytes) Bytes"
+        }
+        let units = ["KB", "MB", "GB"]
+        var value = Double(bytes)
+        var unit = -1
+        repeat {
+            value /= 1024.0
+            unit += 1
+        } while value >= 1024.0 && unit < units.count - 1
+        let number = String(format: "%.1f", locale: Locale(identifier: "de_DE"), value)
+        return "\(number) \(units[unit])"
+    }
+}
+
 /// Owns the iOS private quarantine file. The Rust receiver validates every chunk
 /// and hashes the exact bytes before this store writes them. Nothing is opened
 /// automatically; a verified file is only moved into the app's Received Files folder.
-@MainActor
 final class IOSFileQuarantineReceiver {
     enum StoreError: Error, LocalizedError {
         case invalidOffer
@@ -118,7 +240,7 @@ final class IOSFileQuarantineReceiver {
             let received = try Self.receivedDirectory()
             let destination = Self.nonCollidingURL(
                 directory: received,
-                preferredName: offer.fileName
+                preferredName: IOSFileTransferRules.safeLocalFileName(offer.fileName)
             )
             try FileManager.default.moveItem(at: quarantineURL, to: destination)
             self.quarantineURL = nil

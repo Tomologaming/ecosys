@@ -12,9 +12,13 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
+    ble_fragment::{BleFrameReassembler, BleFrameWriter},
     file_transfer::{FileOffer, FileTransferReceiver},
     generate_static_keypair,
-    message::{encode_delivery_receipt, encode_text_message},
+    message::{
+        encode_delivery_receipt, encode_file_accept, encode_file_chunk, encode_file_complete,
+        encode_file_offer, encode_file_reject, encode_text_message,
+    },
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
     CoreError, InMemoryTrustStore,
@@ -55,6 +59,14 @@ pub struct EcosysIOSSession {
 
 pub struct EcosysIOSFileReceiver {
     inner: FileTransferReceiver,
+}
+
+pub struct EcosysIOSBleWriter {
+    inner: BleFrameWriter,
+}
+
+pub struct EcosysIOSBleReassembler {
+    inner: BleFrameReassembler,
 }
 
 fn status<F>(operation: F) -> i32
@@ -414,6 +426,128 @@ pub unsafe extern "C" fn ecosys_ios_encode_delivery_receipt(
     })
 }
 
+/// Encode a bounded `file.start` offer using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_offer(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize,
+    size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let name = std::str::from_utf8(input(file_name, file_name_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let digest = std::str::from_utf8(input(sha256, sha256_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let offer = FileOffer {
+            transfer_id: transfer.to_owned(),
+            file_name: name.to_owned(),
+            size,
+            chunks,
+            sha256: digest.to_owned(),
+        };
+        let encoded = core_status(encode_file_offer(id, key, timestamp_ms, &offer))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode the single consent response that accepts an offered file transfer.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_accept(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_accept(id, key, timestamp_ms, transfer))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode the single response that declines an offered file transfer.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_reject(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_reject(id, key, timestamp_ms, transfer))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Base64-encode one plaintext chunk into a bounded `file.chunk` envelope.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_chunk(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    index: u32,
+    data: *const u8, data_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let data = input(data, data_len)?;
+        let encoded = core_status(encode_file_chunk(id, key, timestamp_ms, transfer, index, data))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode the final `file.complete` message with the offered SHA-256 digest.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_complete(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    sha256: *const u8, sha256_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let digest = std::str::from_utf8(input(sha256, sha256_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_complete(id, key, timestamp_ms, transfer, digest))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
 /// Record a successfully sent text ID in this session's bounded receipt ledger.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_session_track_outgoing_text(
@@ -531,6 +665,99 @@ pub unsafe extern "C" fn ecosys_ios_file_receiver_free(handle: *mut EcosysIOSFil
     if !handle.is_null() { drop(Box::from_raw(handle)); }
 }
 
+/// Create a bounded BLE packet writer for one complete encrypted frame.
+/// Transport-only: the frame is already authenticated ciphertext framing.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_writer_new(
+    frame: *const u8,
+    frame_len: usize,
+) -> *mut EcosysIOSBleWriter {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        let frame = input(frame, frame_len).ok()?;
+        let inner = BleFrameWriter::new(frame).ok()?;
+        Some(Box::into_raw(Box::new(EcosysIOSBleWriter { inner })))
+    })) {
+        Ok(Some(handle)) => handle,
+        _ => ptr::null_mut(),
+    }
+}
+
+/// Return the next BLE packet for this frame. Status OK with an empty output
+/// buffer means the complete frame was already emitted. `max_packet` is the
+/// complete ATT payload size including the fragment header.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_writer_next(
+    handle: *mut EcosysIOSBleWriter,
+    max_packet: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let packet = core_status((*handle).inner.next_packet(max_packet))?;
+        if let Some(packet) = packet {
+            *output = into_buffer(packet);
+        }
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_writer_free(handle: *mut EcosysIOSBleWriter) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+/// Create a BLE packet reassembler that yields exactly one complete frame at a
+/// time. Callers must still decrypt and authenticate that frame through the
+/// authorized Noise session.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_reassembler_new() -> *mut EcosysIOSBleReassembler {
+    match catch_unwind(AssertUnwindSafe(|| {
+        Box::into_raw(Box::new(EcosysIOSBleReassembler { inner: BleFrameReassembler::new() }))
+    })) {
+        Ok(handle) => handle,
+        _ => ptr::null_mut(),
+    }
+}
+
+/// Feed one BLE packet. Status OK with an empty output buffer means more
+/// fragments are needed; status OK with a non-empty output buffer returns one
+/// complete encrypted frame. Any error clears the partial state.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_reassembler_push(
+    handle: *mut EcosysIOSBleReassembler,
+    packet: *const u8,
+    packet_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let packet = input(packet, packet_len)?;
+        if packet.is_empty() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let frame = core_status((*handle).inner.push(packet))?;
+        if let Some(frame) = frame {
+            *output = into_buffer(frame);
+        }
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_ble_reassembler_free(handle: *mut EcosysIOSBleReassembler) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
 /// All buffers returned by this ABI must be released with this function.
 /// The memory is zeroized before it is freed (including decrypted plaintext).
 #[no_mangle]
@@ -539,5 +766,139 @@ pub unsafe extern "C" fn ecosys_ios_buffer_free(buffer: EcosysIOSBuffer) {
         let raw = ptr::slice_from_raw_parts_mut(buffer.data, buffer.len);
         let mut boxed = Box::from_raw(raw);
         boxed.as_mut().zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{MessageKind, ValidatedMessage};
+    use sha2::{Digest as _, Sha256};
+
+    fn digest_hex(data: &[u8]) -> String {
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn file_receiver_ffi_requires_consent_and_verifies_digest() {
+        let data = b"encrypted file payload";
+        let digest = digest_hex(data);
+        let transfer = b"t-1";
+        let name = b"bericht.txt";
+        let make = || unsafe {
+            ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 1, digest.as_ptr(), digest.len(),
+            )
+        };
+
+        let handle = make();
+        assert!(!handle.is_null());
+        assert_eq!(
+            unsafe { ecosys_ios_file_receiver_accept_chunk(handle, 0, data.as_ptr(), data.len()) },
+            CORE_FAILURE
+        );
+        assert_eq!(unsafe { ecosys_ios_file_receiver_accept(handle) }, OK);
+        assert_eq!(
+            unsafe { ecosys_ios_file_receiver_accept_chunk(handle, 0, data.as_ptr(), data.len()) },
+            OK
+        );
+        assert_eq!(unsafe { ecosys_ios_file_receiver_finish(handle) }, OK);
+        unsafe { ecosys_ios_file_receiver_free(handle); }
+
+        let mut tampered = data.to_vec();
+        tampered[0] ^= 0x01;
+        let handle = make();
+        assert_eq!(unsafe { ecosys_ios_file_receiver_accept(handle) }, OK);
+        assert_eq!(
+            unsafe { ecosys_ios_file_receiver_accept_chunk(handle, 0, tampered.as_ptr(), tampered.len()) },
+            OK
+        );
+        assert_eq!(unsafe { ecosys_ios_file_receiver_finish(handle) }, CORE_FAILURE);
+        unsafe { ecosys_ios_file_receiver_free(handle); }
+
+        let unsafe_name = b"../x";
+        let rejected = unsafe {
+            ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), unsafe_name.as_ptr(), unsafe_name.len(),
+                data.len() as u64, 1, digest.as_ptr(), digest.len(),
+            )
+        };
+        assert!(rejected.is_null());
+    }
+
+    #[test]
+    fn ble_fragment_ffi_round_trips_and_rejects_bad_packet() {
+        let frame: Vec<u8> = (0..=200u16).map(|value| (value % 251) as u8).collect();
+        let writer = unsafe { ecosys_ios_ble_writer_new(frame.as_ptr(), frame.len()) };
+        assert!(!writer.is_null());
+        let mut packets = Vec::new();
+        loop {
+            let mut output = EcosysIOSBuffer::default();
+            let status = unsafe { ecosys_ios_ble_writer_next(writer, 20, &mut output) };
+            assert_eq!(status, OK);
+            if output.len == 0 {
+                break;
+            }
+            assert!(output.len <= 20);
+            let packet = unsafe { slice::from_raw_parts(output.data, output.len).to_vec() };
+            unsafe { ecosys_ios_buffer_free(output); }
+            packets.push(packet);
+        }
+        unsafe { ecosys_ios_ble_writer_free(writer); }
+        assert!(packets.len() > 1);
+
+        let reassembler = unsafe { ecosys_ios_ble_reassembler_new() };
+        assert!(!reassembler.is_null());
+        for (index, packet) in packets.iter().enumerate() {
+            let mut output = EcosysIOSBuffer::default();
+            let status = unsafe {
+                ecosys_ios_ble_reassembler_push(
+                    reassembler, packet.as_ptr(), packet.len(), &mut output,
+                )
+            };
+            assert_eq!(status, OK);
+            if index + 1 == packets.len() {
+                let completed = unsafe { slice::from_raw_parts(output.data, output.len).to_vec() };
+                assert_eq!(completed, frame);
+                unsafe { ecosys_ios_buffer_free(output); }
+            } else {
+                assert_eq!(output.len, 0);
+            }
+        }
+        let invalid = [0x7fu8, 1, 2, 3];
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_ble_reassembler_push(
+                reassembler, invalid.as_ptr(), invalid.len(), &mut output,
+            )
+        };
+        assert_eq!(status, CORE_FAILURE);
+        assert_eq!(output.len, 0);
+        unsafe { ecosys_ios_ble_reassembler_free(reassembler); }
+    }
+
+    #[test]
+    fn file_chunk_encoder_returns_a_valid_bounded_envelope() {
+        let key = [5u8; 32];
+        let id = b"m1";
+        let transfer = b"t-1";
+        let data = [1u8, 2, 3];
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_file_chunk(
+                key.as_ptr(), id.as_ptr(), id.len(), 42,
+                transfer.as_ptr(), transfer.len(), 0, data.as_ptr(), data.len(), &mut output,
+            )
+        };
+        assert_eq!(status, OK);
+        assert!(!output.data.is_null());
+        let encoded = unsafe { slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_ios_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileChunk);
+        assert_eq!(parsed.payload["data"], "AQID");
+        assert_eq!(parsed.payload["index"], 0);
+        assert_eq!(parsed.payload["transferId"], "t-1");
     }
 }

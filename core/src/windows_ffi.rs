@@ -5,13 +5,17 @@
 //! Windows only owns persistence, UI and transport orchestration.
 
 use crate::ios_ffi::{
-    self, EcosysIOSBuffer, EcosysIOSHandshake, EcosysIOSPending, EcosysIOSSession,
+    self, EcosysIOSBleReassembler, EcosysIOSBleWriter, EcosysIOSBuffer, EcosysIOSFileReceiver,
+    EcosysIOSHandshake, EcosysIOSPending, EcosysIOSSession,
 };
 
 pub type EcosysWindowsBuffer = EcosysIOSBuffer;
 pub type EcosysWindowsHandshake = EcosysIOSHandshake;
 pub type EcosysWindowsPending = EcosysIOSPending;
 pub type EcosysWindowsSession = EcosysIOSSession;
+pub type EcosysWindowsFileReceiver = EcosysIOSFileReceiver;
+pub type EcosysWindowsBleWriter = EcosysIOSBleWriter;
+pub type EcosysWindowsBleReassembler = EcosysIOSBleReassembler;
 
 #[no_mangle]
 pub extern "C" fn ecosys_windows_abi_version() -> u32 {
@@ -199,8 +203,244 @@ pub unsafe extern "C" fn ecosys_windows_session_track_outgoing_text(
     unsafe { ios_ffi::ecosys_ios_session_track_outgoing_text(handle, message_id, message_id_len) }
 }
 
+/// Encode a bounded `file.start` offer using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_offer(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize, size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_offer(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, file_name, file_name_len, size, chunks,
+            sha256, sha256_len, output,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_accept(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_accept(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, output,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_reject(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_reject(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, output,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_chunk(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    index: u32, data: *const u8, data_len: usize, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_chunk(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, index, data, data_len, output,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_complete(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    sha256: *const u8, sha256_len: usize, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_complete(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, sha256, sha256_len, output,
+        )
+    }
+}
+
+/// Construct a consent-gated file receiver from an authenticated file.start offer.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_new(
+    transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize,
+    size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize,
+) -> *mut EcosysWindowsFileReceiver {
+    unsafe {
+        ios_ffi::ecosys_ios_file_receiver_new(
+            transfer_id, transfer_id_len, file_name, file_name_len,
+            size, chunks, sha256, sha256_len,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_accept(
+    handle: *mut EcosysWindowsFileReceiver,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_file_receiver_accept(handle) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_accept_chunk(
+    handle: *mut EcosysWindowsFileReceiver,
+    index: u32, data: *const u8, data_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_file_receiver_accept_chunk(handle, index, data, data_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_finish(
+    handle: *mut EcosysWindowsFileReceiver,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_file_receiver_finish(handle) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_free(
+    handle: *mut EcosysWindowsFileReceiver,
+) {
+    unsafe { ios_ffi::ecosys_ios_file_receiver_free(handle) }
+}
+
+/// Create a bounded BLE packet writer for one complete encrypted frame.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_ble_writer_new(
+    frame: *const u8,
+    frame_len: usize,
+) -> *mut EcosysWindowsBleWriter {
+    unsafe { ios_ffi::ecosys_ios_ble_writer_new(frame, frame_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_ble_writer_next(
+    handle: *mut EcosysWindowsBleWriter,
+    max_packet: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_ble_writer_next(handle, max_packet, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_ble_writer_free(handle: *mut EcosysWindowsBleWriter) {
+    unsafe { ios_ffi::ecosys_ios_ble_writer_free(handle) }
+}
+
+/// Create a BLE packet reassembler that yields one complete encrypted frame.
+#[no_mangle]
+pub extern "C" fn ecosys_windows_ble_reassembler_new() -> *mut EcosysWindowsBleReassembler {
+    unsafe { ios_ffi::ecosys_ios_ble_reassembler_new() }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_ble_reassembler_push(
+    handle: *mut EcosysWindowsBleReassembler,
+    packet: *const u8,
+    packet_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_ble_reassembler_push(handle, packet, packet_len, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_ble_reassembler_free(
+    handle: *mut EcosysWindowsBleReassembler,
+) {
+    unsafe { ios_ffi::ecosys_ios_ble_reassembler_free(handle) }
+}
+
 /// Zeroizes and releases a buffer returned from this ABI.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_buffer_free(buffer: EcosysWindowsBuffer) {
     unsafe { ios_ffi::ecosys_ios_buffer_free(buffer) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{MessageKind, ValidatedMessage};
+    use sha2::{Digest as _, Sha256};
+
+    fn digest_hex(data: &[u8]) -> String {
+        Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn windows_file_exports_reach_the_shared_receiver() {
+        let data = b"windows file";
+        let digest = digest_hex(data);
+        let transfer = b"t-win";
+        let name = b"a.txt";
+        let handle = unsafe {
+            ecosys_windows_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 1, digest.as_ptr(), digest.len(),
+            )
+        };
+        assert!(!handle.is_null());
+        assert_eq!(unsafe { ecosys_windows_file_receiver_accept(handle) }, 0);
+        assert_eq!(
+            unsafe { ecosys_windows_file_receiver_accept_chunk(handle, 0, data.as_ptr(), data.len()) },
+            0
+        );
+        assert_eq!(unsafe { ecosys_windows_file_receiver_finish(handle) }, 0);
+        unsafe { ecosys_windows_file_receiver_free(handle); }
+    }
+
+    #[test]
+    fn windows_encoded_file_offer_and_chunk_are_valid() {
+        let key = [3u8; 32];
+        let id = b"m1";
+        let transfer = b"t-1";
+        let name = b"a.txt";
+        let data = [1u8, 2, 3];
+        let digest = digest_hex(&data);
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe {
+            ecosys_windows_encode_file_offer(
+                key.as_ptr(), id.as_ptr(), id.len(), 1,
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 1, digest.as_ptr(), digest.len(), &mut output,
+            )
+        };
+        assert_eq!(status, 0);
+        let encoded = unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_windows_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileOffer);
+        assert_eq!(parsed.payload["fileName"], "a.txt");
+        assert_eq!(parsed.payload["sha256"], digest);
+
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe {
+            ecosys_windows_encode_file_chunk(
+                key.as_ptr(), id.as_ptr(), id.len(), 2,
+                transfer.as_ptr(), transfer.len(), 0, data.as_ptr(), data.len(), &mut output,
+            )
+        };
+        assert_eq!(status, 0);
+        let encoded = unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_windows_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileChunk);
+        assert_eq!(parsed.payload["data"], "AQID");
+    }
 }

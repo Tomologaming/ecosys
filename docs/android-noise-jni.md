@@ -9,7 +9,8 @@
   - completing the handshake and reading the remote static key/SAS;
   - sending and receiving encrypted mutual CONFIRM_PAIR;
   - authorizing against pinned remote Noise public keys;
-  - encrypting and authenticating application frames through Rust `encrypt_frame`/`decrypt_frame` JNI calls.
+  - encrypting and authenticating application frames through Rust `encrypt_frame`/`decrypt_frame` JNI calls;
+  - encoding file-transfer messages and driving the consent-gated Rust `FileTransferReceiver` state machine.
 - Kotlin NativeNoise wrappers own opaque native handles and consume/free them exactly once.
 - Android wraps the 32-byte static Noise private key with an Android Keystore AES-256-GCM key.
   The remote static-key pin list is also AES-GCM authenticated.
@@ -27,9 +28,9 @@ both peers then exchange encrypted mutual `CONFIRM_PAIR`. Reconnects require the
 to match a stored pin and complete encrypted mutual confirmation. Handshake timeout, rejection,
 malformed lengths and disconnects close the in-memory handshake/session state.
 
-The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected. The reader now validates the `ecosys/1` envelope in Rust, binds the sender to the authenticated remote Noise key, applies replay protection and routes validated hello/text/receipt events into the Android UI. Outbound user-content sending remains disabled.
+The live Android RFCOMM path now uses the shared Rust frame API in both directions. Each encrypted Rust frame is wrapped in a bounded outer two-byte RFCOMM stream envelope; the reader authenticates/decrypts with `decrypt_frame` before invoking the plaintext callback, and the writer uses `encrypt_frame` before sending. The app-data gate has a second readiness condition and opens only after the authorized session and both RFCOMM directions are installed. Legacy `EcosysMessage` sends remain rejected. The reader now validates the `ecosys/1` envelope in Rust, binds the sender to the authenticated remote Noise key, applies replay protection and routes validated hello/text/receipt/file events into the Android UI. Outbound text and consent-gated file sending are implemented; clipboard and images remain disabled.
 
-The Android RFCOMM encrypted-frame channel is available for opaque protocol payloads. Receive-side text display is implemented after Rust validation and authenticated sender binding. Outbound text sending, clipboard, images and file payloads remain disabled until their dedicated consent and end-to-end gates are complete.
+The Android RFCOMM encrypted-frame channel is available for opaque protocol payloads. Receive-side text display and file offers/chunks are implemented after Rust validation and authenticated sender binding. Outbound text and consent-gated file transfer are implemented: text uses the Rust encoder and receipt ledger; file transfer uses `FileTransferManager` (SAF picker, consent dialog, private quarantine, Rust chunk validation, SHA-256/byte-count verification and publication under the app-specific `Download/Ecosys` folder). Clipboard and images remain disabled.
 
 ## Other platform status
 

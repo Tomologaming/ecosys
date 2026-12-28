@@ -8,6 +8,9 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Added shared Rust BLE transport fragmentation (`core/src/ble_fragment.rs`) and C ABI exports so authenticated Noise application frames are split into ordered ATT-sized packets and reassembled before decryption on Windows and iOS; handshake/control messages stay raw and fail closed.
+- Wired consent-gated file transfer on Android (RFCOMM), Windows (RFCOMM/BLE) and iOS (BLE with shared fragmentation) using the shared Rust file encoders and `FileTransferReceiver`: explicit acceptance, private quarantine, sequential 32 KiB Rust-validated chunks, SHA-256 and byte-count verification, safe non-colliding local names and cleanup on rejection, error or disconnect. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation.
+- Added the Windows Liquid Glass redesign, branded Inno Setup installer wizard, and merged the remote Android UI and installer artwork work.
 - Expanded Rust core fuzzing to three targets: bounded `ecosys/1` parsing with authenticated-peer sender binding and replay-guard checks, incremental frame decoding, and bounded delivery-receipt ledger behavior.
 - Added checked-in seed corpora for valid and invalid envelopes, an 8 KiB framed payload and the receipt-ledger eviction boundary.
 - Added per-target 45-second pull-request/push smoke campaigns and weekly/manual 10-minute campaigns, with crash reproducers uploaded as CI artifacts for 30 days.

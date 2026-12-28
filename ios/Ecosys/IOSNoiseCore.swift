@@ -538,6 +538,212 @@ enum IOSNoiseMessageEncoder {
         try checkCore(result)
         return try takeBuffer(&output)
     }
+
+    static func fileOffer(
+        localPublicKey: Data, messageID: String, timestampMs: Int64,
+        transferID: String, fileName: String, size: UInt64, chunks: UInt32, sha256: String
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let transfer = Data(transferID.utf8)
+        let name = Data(fileName.utf8)
+        let digest = Data(sha256.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                transfer.withUnsafeBytes { transferBytes in
+                    name.withUnsafeBytes { nameBytes in
+                        digest.withUnsafeBytes { digestBytes in
+                            ecosys_ios_encode_file_offer(
+                                key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                                timestampMs,
+                                transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                                nameBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), nameBytes.count,
+                                size, chunks,
+                                digestBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), digestBytes.count,
+                                &output
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func fileAccept(
+        localPublicKey: Data, messageID: String, timestampMs: Int64, transferID: String
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let transfer = Data(transferID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                transfer.withUnsafeBytes { transferBytes in
+                    ecosys_ios_encode_file_accept(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func fileReject(
+        localPublicKey: Data, messageID: String, timestampMs: Int64, transferID: String
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let transfer = Data(transferID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                transfer.withUnsafeBytes { transferBytes in
+                    ecosys_ios_encode_file_reject(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func fileChunk(
+        localPublicKey: Data, messageID: String, timestampMs: Int64,
+        transferID: String, index: UInt32, data: Data
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let transfer = Data(transferID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                transfer.withUnsafeBytes { transferBytes in
+                    data.withUnsafeBytes { dataBytes in
+                        ecosys_ios_encode_file_chunk(
+                            key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                            timestampMs,
+                            transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                            index,
+                            dataBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), dataBytes.count,
+                            &output
+                        )
+                    }
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func fileComplete(
+        localPublicKey: Data, messageID: String, timestampMs: Int64,
+        transferID: String, sha256: String
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let transfer = Data(transferID.utf8)
+        let digest = Data(sha256.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                transfer.withUnsafeBytes { transferBytes in
+                    digest.withUnsafeBytes { digestBytes in
+                        ecosys_ios_encode_file_complete(
+                            key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                            timestampMs,
+                            transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                            digestBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), digestBytes.count,
+                            &output
+                        )
+                    }
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+}
+
+/// Splits one complete encrypted Noise frame into ATT-sized BLE packets.
+/// Transport-only: the ciphertext is still authenticated after reassembly.
+final class IOSBleFrameWriter {
+    private var handle: OpaquePointer?
+
+    init(frame: Data) throws {
+        let pointer = frame.withUnsafeBytes { bytes in
+            ecosys_ios_ble_writer_new(
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count
+            )
+        }
+        guard let pointer else { throw IOSNoiseError.invalidBuffer }
+        self.handle = pointer
+    }
+
+    /// Returns the next packet, or nil when the complete frame was emitted.
+    func nextPacket(maxPacket: Int) throws -> Data? {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        guard maxPacket >= 4 else { throw IOSNoiseError.invalidBuffer }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = ecosys_ios_ble_writer_next(handle, maxPacket, &output)
+        try checkCore(result)
+        let packet = try takeBuffer(&output)
+        return packet.isEmpty ? nil : packet
+    }
+
+    deinit {
+        if let handle { ecosys_ios_ble_writer_free(handle) }
+    }
+}
+
+/// Reassembles ordered BLE packets into one frame. The frame must still be
+/// decrypted and authenticated by the authorized Noise session.
+final class IOSBleFrameReassembler {
+    private var handle: OpaquePointer?
+
+    init() throws {
+        guard let pointer = ecosys_ios_ble_reassembler_new() else {
+            throw IOSNoiseError.coreFailure(2)
+        }
+        self.handle = pointer
+    }
+
+    /// Returns the completed frame, or nil while more fragments are needed.
+    func push(_ packet: Data) throws -> Data? {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        guard !packet.isEmpty else { throw IOSNoiseError.invalidBuffer }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = packet.withUnsafeBytes { bytes in
+            ecosys_ios_ble_reassembler_push(
+                handle,
+                bytes.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                bytes.count,
+                &output
+            )
+        }
+        try checkCore(result)
+        let frame = try takeBuffer(&output)
+        return frame.isEmpty ? nil : frame
+    }
+
+    deinit {
+        if let handle { ecosys_ios_ble_reassembler_free(handle) }
+    }
 }
 
 final class IOSNoiseSecureSession {

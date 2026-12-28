@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 
 final class IOSNoiseCoreTests: XCTestCase {
     func testIdentityStorePersistsAcrossLoads() throws {
@@ -91,6 +92,125 @@ final class IOSNoiseCoreTests: XCTestCase {
 
         initiatorSession.close()
         responderSession.close()
+    }
+
+    func testBleFrameFragmentationRoundTripsAndRejectsMalformedPackets() throws {
+        let frame = Data((0..<600).map { UInt8($0 % 251) })
+        let writer = try IOSBleFrameWriter(frame: frame)
+        var packets: [Data] = []
+        while let packet = try writer.nextPacket(maxPacket: 40) {
+            XCTAssertLessThanOrEqual(packet.count, 40)
+            packets.append(packet)
+        }
+        XCTAssertGreaterThan(packets.count, 1)
+
+        let reassembler = try IOSBleFrameReassembler()
+        for packet in packets.dropLast() {
+            XCTAssertNil(try reassembler.push(packet))
+        }
+        XCTAssertEqual(try reassembler.push(packets[packets.count - 1]), frame)
+
+        let shortFrame = Data("kurz".utf8)
+        let singleWriter = try IOSBleFrameWriter(frame: shortFrame)
+        var singlePackets: [Data] = []
+        while let packet = try singleWriter.nextPacket(maxPacket: 64) {
+            singlePackets.append(packet)
+        }
+        XCTAssertEqual(singlePackets.count, 1)
+        let singleReassembler = try IOSBleFrameReassembler()
+        XCTAssertEqual(try singleReassembler.push(singlePackets[0]), shortFrame)
+
+        let broken = try IOSBleFrameReassembler()
+        XCTAssertThrowsError(try broken.push(packets[1]))
+        // A malformed packet clears the state; the next first packet starts cleanly.
+        XCTAssertNil(try broken.push(packets[0]))
+        for packet in packets.dropFirst().dropLast() {
+            XCTAssertNil(try broken.push(packet))
+        }
+        XCTAssertEqual(try broken.push(packets[packets.count - 1]), frame)
+    }
+
+    func testFileEncodersAndReceiverFFI() throws {
+        var identity = try generateIdentity()
+        defer { wipe(&identity.privateKey) }
+        let key = Data(identity.publicKey)
+        let content = Data((0..<40_000).map { UInt8(($0 * 7) % 251) })
+        let chunks: UInt32 = 2
+        let digest = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
+        let timestamp: Int64 = 1_700_000_000_000
+
+        let offer = try IOSNoiseMessageEncoder.fileOffer(
+            localPublicKey: key, messageID: "m-offer", timestampMs: timestamp,
+            transferID: "t-1", fileName: "photo.jpg", size: UInt64(content.count), chunks: chunks, sha256: digest
+        )
+        let offerJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: offer) as? [String: Any])
+        XCTAssertEqual(offerJSON["type"] as? String, "file.start")
+        let offerPayload = try XCTUnwrap(offerJSON["payload"] as? [String: Any])
+        XCTAssertEqual(offerPayload["transferId"] as? String, "t-1")
+        XCTAssertEqual(offerPayload["fileName"] as? String, "photo.jpg")
+        XCTAssertEqual((offerPayload["chunks"] as? NSNumber)?.uint32Value, chunks)
+        XCTAssertEqual(offerPayload["sha256"] as? String, digest)
+
+        let accept = try IOSNoiseMessageEncoder.fileAccept(
+            localPublicKey: key, messageID: "m-accept", timestampMs: timestamp, transferID: "t-1"
+        )
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: accept) as? [String: Any])?["type"] as? String, "file.accept")
+        let reject = try IOSNoiseMessageEncoder.fileReject(
+            localPublicKey: key, messageID: "m-reject", timestampMs: timestamp, transferID: "t-1"
+        )
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: reject) as? [String: Any])?["type"] as? String, "file.reject")
+
+        let first = Data(content.prefix(32 * 1024))
+        let chunk = try IOSNoiseMessageEncoder.fileChunk(
+            localPublicKey: key, messageID: "m-chunk", timestampMs: timestamp,
+            transferID: "t-1", index: 0, data: first
+        )
+        let chunkPayload = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: chunk) as? [String: Any])?["payload"] as? [String: Any]
+        )
+        XCTAssertEqual(chunkPayload["data"] as? String, first.base64EncodedString())
+
+        let complete = try IOSNoiseMessageEncoder.fileComplete(
+            localPublicKey: key, messageID: "m-complete", timestampMs: timestamp,
+            transferID: "t-1", sha256: digest
+        )
+        let completePayload = try XCTUnwrap(
+            (try JSONSerialization.jsonObject(with: complete) as? [String: Any])?["payload"] as? [String: Any]
+        )
+        XCTAssertEqual(completePayload["sha256"] as? String, digest)
+
+        let transfer = Array("t-1".utf8)
+        let name = Array("photo.jpg".utf8)
+        let digestBytes = Array(digest.utf8)
+        let receiver = transfer.withUnsafeBufferPointer { transferBuffer in
+            name.withUnsafeBufferPointer { nameBuffer in
+                digestBytes.withUnsafeBufferPointer { digestBuffer in
+                    ecosys_ios_file_receiver_new(
+                        transferBuffer.baseAddress, transferBuffer.count,
+                        nameBuffer.baseAddress, nameBuffer.count,
+                        UInt64(content.count), chunks,
+                        digestBuffer.baseAddress, digestBuffer.count
+                    )
+                }
+            }
+        }
+        let handle = try XCTUnwrap(receiver)
+        defer { ecosys_ios_file_receiver_free(handle) }
+        XCTAssertEqual(ecosys_ios_file_receiver_accept(handle), 0)
+        let second = Data(content.dropFirst(32 * 1024))
+        let firstResult = first.withUnsafeBytes { raw in
+            ecosys_ios_file_receiver_accept_chunk(
+                handle, 0, raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count
+            )
+        }
+        XCTAssertEqual(firstResult, 0)
+        let secondResult = second.withUnsafeBytes { raw in
+            ecosys_ios_file_receiver_accept_chunk(
+                handle, 1, raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count
+            )
+        }
+        XCTAssertEqual(secondResult, 0)
+        XCTAssertEqual(ecosys_ios_file_receiver_finish(handle), 0)
     }
 
     private func generateIdentity() throws -> (publicKey: [UInt8], privateKey: [UInt8]) {

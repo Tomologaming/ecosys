@@ -4,6 +4,7 @@
 //! Platform shells provide an opaque byte stream and protected secret storage.
 //! Application data must only be sent through an authorized SecureSession.
 
+pub mod ble_fragment;
 pub mod frame;
 pub mod file_transfer;
 pub mod hello;

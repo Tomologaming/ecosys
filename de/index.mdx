@@ -56,7 +56,8 @@ Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten.
 
 - **Implementiert:** Noise-XX-Handshake, manuelle SAS-Bestätigung, geschützte Identitäten, authentifizierte Frames und validierte Textnachrichten auf Android, Windows und iOS.
 - **Implementiert:** automatische verschlüsselte Zustellbestätigungen für Textnachrichten.
-- **Noch nicht freigegeben:** Dateiübertragung, Zwischenablage, BLE-Fragmentierung und Versand über die iOS Share Extension.
+- **Implementiert:** Dateiübertragung in Android (RFCOMM), Windows (RFCOMM/BLE) und iOS (BLE mit gemeinsamer Rust-Fragmentierung) mit ausdrücklicher Zustimmung, privater Quarantäne, SHA-256- und Bytezahlprüfung und Löschen unvollständiger Dateien.
+- **Noch nicht freigegeben:** Zwischenablage, Bilder, Versand über die iOS Share Extension sowie Chunk-ACK, Abbruch, Resume und Zustellbestätigung nach `file.complete` (Protokoll v1).
 - **Noch offen:** physische Cross-Platform-Tests und unabhängiges kryptografisches Review.
 
 ## Quellcode und Projektplanung

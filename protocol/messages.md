@@ -169,16 +169,45 @@ Resume is not part of this initial protocol slice.
 The Rust `FileTransferReceiver` validates the offer, requires an explicit `accept()` call,
 validates sequential chunk sizes and incrementally hashes accepted chunk bytes without buffering
 the file in memory. The platform MUST call `accept_chunk` before writing each chunk to quarantine
-and call `finish` before publishing it. A failed `finish` is terminal. This core state machine
-does not yet provide the JSON envelope dispatcher, sender implementation, platform quarantine
-storage, or iOS UI; those are separate integration steps. File data and control messages MUST
+and call `finish` before publishing it. A failed `finish` is terminal. The shared core also
+provides validated encoders for all five file messages (`encode_file_offer`, `encode_file_accept`,
+`encode_file_reject`, `encode_file_chunk`, `encode_file_complete`) and exports them as
+`ecosys_ios_encode_file_*` and `ecosys_windows_encode_file_*`, the receiver state machine as
+`ecosys_ios_file_receiver_*`/`ecosys_windows_file_receiver_*`, Android JNI bindings for the same
+file encoders and receiver on `NativeNoise`, and the BLE fragment writer/reassembler as
+`ecosys_ios_ble_*`/`ecosys_windows_ble_*`; `file.chunk` data is standard RFC 4648 Base64 with
+padding.
+
+All three native clients implement the complete flow in both directions using the shared Rust
+encoders and `FileTransferReceiver` state machine. An incoming `file.start` offer is shown for
+explicit user consent; nothing is written before acceptance. Accepted chunks are validated by
+Rust before they are written to private quarantine (`%LOCALAPPDATA%\Ecosys\Quarantine` on
+Windows, app-private Application Support quarantine on iOS, `filesDir/quarantine` on Android).
+After `file.complete`, exact byte count and SHA-256 are verified by `finish()` and only then is the
+file published under a sanitised non-colliding local name (`Downloads\Ecosys` on Windows, the
+app's `Documents/Received Files` folder on iOS, and the app-specific `Download/Ecosys` folder on
+Android). Rejection, a protocol violation, invalid Base64, a failed digest, a write error or
+disconnect deletes the partial quarantine file. The sender waits for `file.accept` before the
+first chunk and reports "sent" after `file.complete`; protocol v1 has no per-chunk acknowledgement
+and no receiver confirmation after `file.complete`, so no platform displays a delivery
+confirmation. One active incoming and one active outgoing transfer per session are supported;
+resume and an explicit cancel message are not part of v1. File data and control messages MUST
 remain inside authenticated encrypted Noise frames. Never use a plaintext or ECS1 fallback.
 
 ## BLE transport framing (ECS1)
 
 ECS1 describes legacy transport framing and is **not encryption or peer authentication**. The
 current secure core uses a bounded two-byte big-endian length prefix around a Noise ciphertext
-frame. The live iOS Noise handshake exchanges complete Noise messages directly over CoreBluetooth and fails closed if a message exceeds the negotiated ATT payload limit; fragmentation of Noise handshake messages is not implemented. Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE now use authenticated application-frame readers/writers. BLE application messages are rejected before encryption when they exceed the negotiated ATT limit; application-layer fragmentation remains outstanding.
+frame. The live iOS and Windows BLE Noise handshake/control messages stay raw and fail closed if
+one exceeds the negotiated ATT payload limit; handshake messages are never fragmented. Android
+RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use authenticated application-frame readers/writers.
+After Noise authorization, complete encrypted application frames on BLE are split into ordered
+transport-only packets by the shared Rust fragmenter (`core/src/ble_fragment.rs`): packet kinds
+`0x01` single, `0x02` first with a 2-byte big-endian total frame length, `0x03` middle and `0x04`
+last; maximum frame 65535 bytes, packet size 4..4096 bytes. The receiver reassembles ordered
+packets before calling Rust `decryptFrame`; missing, reordered, oversized or mixed-kind packets
+fail closed and clear reassembly state. Noise ciphertext and authentication are unchanged by
+this framing. BLE file transfer works on Windows and iOS, but is much slower than RFCOMM.
 
 Do not feed ECS1/JSON bytes into the Noise parser or treat an ECS1 frame boundary as authenticated.
 

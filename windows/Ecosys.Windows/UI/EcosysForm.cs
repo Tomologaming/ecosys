@@ -75,7 +75,21 @@ internal sealed class EcosysForm : Form
     private readonly InfoRow fileFramesRow = new();
     private readonly InfoRow fileTransferRow = new();
     private readonly InfoRow clipboardRow = new();
+    private readonly InfoRow settingsFileRow = new();
+    private readonly InfoRow settingsClipboardRow = new();
     private readonly RoundedButton fileDevicesButton = RoundedButton.Secondary("Geräte auswählen", Glyph.Devices);
+    private readonly RoundedButton chooseFileButton = RoundedButton.Primary("Datei auswählen", Glyph.Folder);
+    private readonly StatusPill sendFilePill = new();
+    private readonly Label sendFileLabel = new();
+    private readonly Label sendFileDetail = new();
+    private readonly Label sendFileProgressLabel = new();
+    private readonly FileProgressBar sendFileProgress = new();
+    private readonly StatusPill receiveFilePill = new();
+    private readonly Label receiveFileLabel = new();
+    private readonly Label receiveFileDetail = new();
+    private readonly Label receiveFileProgressLabel = new();
+    private readonly Label receiveFilePathLabel = new();
+    private readonly FileProgressBar receiveFileProgress = new();
 
     private readonly Label securityTitle = new();
     private readonly Label securityDetail = new();
@@ -89,6 +103,10 @@ internal sealed class EcosysForm : Form
     private readonly Label versionLabel = new();
 
     private KnownPeers peers = new();
+    private FileTransferManager? fileTransfers;
+    private bool fileChannelWasReady;
+    private Action? layoutSendFileCard;
+    private Action? layoutReceiveFileCard;
     private DeviceIdentity? identity;
     private NativeNoise? nativeNoise;
     private NoiseIdentityStore? noiseIdentityStore;
@@ -116,6 +134,13 @@ internal sealed class EcosysForm : Form
         KeyPreview = true;
 
         peers = KnownPeers.Open(PeerStorePath());
+        fileTransfers = new FileTransferManager(
+            () => noiseIdentity?.PublicKey,
+            (payload, token) => transport.SendSecurePayloadAsync(payload, token),
+            () => transport.CanSendSecurePayload,
+            CanTransferFiles,
+            FileTransferManager.DefaultQuarantineDirectory,
+            FileTransferManager.DefaultReceivedDirectory);
         BuildUi();
         WireEvents();
         InitializeNoiseIdentity();
@@ -137,6 +162,7 @@ internal sealed class EcosysForm : Form
         FormClosed += async (_, _) =>
         {
             disposed = true;
+            fileTransfers?.Dispose();
             identity?.Dispose();
             noiseIdentity?.Dispose();
             await transport.DisposeAsync();
@@ -493,66 +519,29 @@ internal sealed class EcosysForm : Form
         return page;
     }
 
+    private static Label NewCardLabel(string text, Font font, Color color, Point location, Size size) => new()
+    {
+        Text = text,
+        Font = font,
+        ForeColor = color,
+        BackColor = Color.Transparent,
+        AutoSize = false,
+        AutoEllipsis = true,
+        UseMnemonic = false,
+        Location = location,
+        Size = size
+    };
+
     private ScrollPage BuildFilesPage()
     {
         var page = new ScrollPage();
         page.AddItem(new PageHeader(
             "DATEIEN & TEILEN",
-            "Raum für alles, was du teilst.",
-            "Datei- und Zwischenablage-Übertragung sind noch nicht freigeschaltet. Hier siehst du den echten Stand deiner sicheren Verbindung."), 16);
+            "Dateien sicher übertragen.",
+            "Dateien gehen verschlüsselt über den authentifizierten Noise-Kanal. Der Empfänger muss zustimmen, und Ecosys prüft jede Datei per SHA-256."), 16);
 
-        var stateCard = new GlassPanel { Height = 210 };
-        var badge = new IconBadge
-        {
-            Glyph = Glyph.Lock,
-            Size = new Size(48, 48),
-            Location = new Point(24, 24)
-        };
-        badge.SetTone(StatusTone.Warning);
-
-        var title = new Label
-        {
-            Text = "Noch nicht verfügbar",
-            Font = Theme.CardTitle,
-            ForeColor = Theme.Ink,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            AutoEllipsis = true,
-            Location = new Point(88, 28),
-            Size = new Size(420, 26)
-        };
-        var statePill = new StatusPill();
-        statePill.SetState("GESPERRT", StatusTone.Warning);
-        statePill.Location = new Point(stateCard.Width - 24 - statePill.Width, 28);
-
-        var detail = new Label
-        {
-            Text = "Dateiübertragung ist in Ecosys noch nicht aktiv. Es werden keine Dateien übertragen und keine Fortschritte angezeigt. Verschlüsselte Textnachrichten funktionieren bereits über den sicheren Kanal.",
-            Font = Theme.BodySmall,
-            ForeColor = Theme.Muted,
-            BackColor = Color.Transparent,
-            AutoSize = false,
-            Location = new Point(24, 96),
-            Size = new Size(600, 44)
-        };
-
-        fileDevicesButton.Size = new Size(180, 38);
-        fileDevicesButton.Location = new Point(24, 150);
-        fileDevicesButton.AccessibleDescription = "Wechselt zur Geräteübersicht, um eine sichere Verbindung aufzubauen.";
-
-        stateCard.Controls.Add(badge);
-        stateCard.Controls.Add(title);
-        stateCard.Controls.Add(statePill);
-        stateCard.Controls.Add(detail);
-        stateCard.Controls.Add(fileDevicesButton);
-        stateCard.Resize += (_, _) =>
-        {
-            var width = Math.Max(320, stateCard.ClientSize.Width);
-            title.Width = Math.Max(160, width - 88 - 24 - statePill.Width - 12);
-            detail.Width = Math.Max(200, width - 48);
-            statePill.Location = new Point(Math.Max(24, width - 24 - statePill.Width), 28);
-        };
-        page.AddItem(stateCard, 16);
+        page.AddItem(BuildSendFileCard(), 16);
+        page.AddItem(BuildReceiveFileCard(), 16);
 
         var channelCard = BuildInfoCard(
             "Dein sicherer Kanal",
@@ -567,10 +556,203 @@ internal sealed class EcosysForm : Form
         var note = new CalloutCard();
         note.SetContent(
             Glyph.ShieldCheck,
-            "Erst prüfen, dann freigeben",
-            "Ecosys aktiviert Datei- und Zwischenablage-Übertragung erst nach vollständiger Sicherheits- und Zustimmungsprüfung.");
+            "Erst prüfen, dann speichern",
+            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Die Zwischenablage bleibt deaktiviert.");
         page.AddItem(note, 0);
         return page;
+    }
+
+    private GlassPanel BuildSendFileCard()
+    {
+        var card = new GlassPanel { Height = 252 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Folder,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var title = NewCardLabel("Datei senden", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "Wähle eine Datei bis 100 MB. Das andere Gerät muss den Empfang bestätigen.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(400, 34));
+        subtitle.AutoEllipsis = false;
+
+        sendFilePill.ShowDot = true;
+        sendFilePill.SetState("NICHT VERBUNDEN", StatusTone.Neutral);
+        sendFilePill.AccessibleDescription = "Zeigt den Zustand der Dateiübertragung.";
+
+        sendFileLabel.Font = Theme.BodyStrong;
+        sendFileLabel.ForeColor = Theme.Ink;
+        sendFileLabel.BackColor = Color.Transparent;
+        sendFileLabel.AutoSize = false;
+        sendFileLabel.AutoEllipsis = true;
+        sendFileLabel.UseMnemonic = false;
+        sendFileLabel.Location = new Point(24, 94);
+        sendFileLabel.Size = new Size(600, 22);
+        sendFileLabel.Text = "Keine Datei ausgewählt";
+
+        sendFileDetail.Font = Theme.BodySmall;
+        sendFileDetail.ForeColor = Theme.Muted;
+        sendFileDetail.BackColor = Color.Transparent;
+        sendFileDetail.AutoSize = false;
+        sendFileDetail.AutoEllipsis = true;
+        sendFileDetail.UseMnemonic = false;
+        sendFileDetail.Location = new Point(24, 118);
+        sendFileDetail.Size = new Size(600, 22);
+
+        sendFileProgress.Visible = false;
+        sendFileProgress.Location = new Point(24, 154);
+        sendFileProgress.Size = new Size(600, 10);
+        sendFileProgress.AccessibleName = "Fortschritt beim Senden";
+
+        sendFileProgressLabel.Visible = false;
+        sendFileProgressLabel.Font = Theme.BodySmall;
+        sendFileProgressLabel.ForeColor = Theme.Faint;
+        sendFileProgressLabel.BackColor = Color.Transparent;
+        sendFileProgressLabel.AutoSize = false;
+        sendFileProgressLabel.AutoEllipsis = true;
+        sendFileProgressLabel.UseMnemonic = false;
+        sendFileProgressLabel.Location = new Point(24, 170);
+        sendFileProgressLabel.Size = new Size(600, 20);
+
+        chooseFileButton.Size = new Size(180, 38);
+        chooseFileButton.Location = new Point(24, 198);
+        chooseFileButton.AccessibleDescription = "Öffnet die Dateiauswahl. Die Datei wird erst nach Annahme durch das andere Gerät gesendet.";
+
+        fileDevicesButton.Size = new Size(180, 38);
+        fileDevicesButton.Location = new Point(214, 198);
+        fileDevicesButton.AccessibleDescription = "Wechselt zur Geräteübersicht, um eine sichere Verbindung aufzubauen.";
+
+        card.Controls.Add(badge);
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(sendFilePill);
+        card.Controls.Add(sendFileLabel);
+        card.Controls.Add(sendFileDetail);
+        card.Controls.Add(sendFileProgress);
+        card.Controls.Add(sendFileProgressLabel);
+        card.Controls.Add(chooseFileButton);
+        card.Controls.Add(fileDevicesButton);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            sendFilePill.Location = new Point(Math.Max(24, width - 24 - sendFilePill.Width), 26);
+            var headerWidth = Math.Max(160, width - 80 - 24 - sendFilePill.Width - 16);
+            title.Width = headerWidth;
+            subtitle.Width = headerWidth;
+            var contentWidth = Math.Max(200, width - 48);
+            sendFileLabel.Width = contentWidth;
+            sendFileDetail.Width = contentWidth;
+            sendFileProgress.Width = contentWidth;
+            sendFileProgressLabel.Width = contentWidth;
+            fileDevicesButton.Location = new Point(24 + chooseFileButton.Width + 10, 198);
+        }
+
+        layoutSendFileCard = LayoutCard;
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
+    }
+
+    private GlassPanel BuildReceiveFileCard()
+    {
+        var card = new GlassPanel { Height = 252 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.ArrowRight,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Neutral);
+
+        var title = NewCardLabel("Datei empfangen", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "Eingehende Dateien werden erst nach deiner Zustimmung gespeichert und vor dem Ablegen per SHA-256 geprüft.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(400, 34));
+        subtitle.AutoEllipsis = false;
+
+        receiveFilePill.ShowDot = true;
+        receiveFilePill.SetState("NICHT VERBUNDEN", StatusTone.Neutral);
+        receiveFilePill.AccessibleDescription = "Zeigt den Zustand des Dateiempfangs.";
+
+        receiveFileLabel.Font = Theme.BodyStrong;
+        receiveFileLabel.ForeColor = Theme.Ink;
+        receiveFileLabel.BackColor = Color.Transparent;
+        receiveFileLabel.AutoSize = false;
+        receiveFileLabel.AutoEllipsis = true;
+        receiveFileLabel.UseMnemonic = false;
+        receiveFileLabel.Location = new Point(24, 94);
+        receiveFileLabel.Size = new Size(600, 22);
+        receiveFileLabel.Text = "Kein eingehendes Angebot";
+
+        receiveFileDetail.Font = Theme.BodySmall;
+        receiveFileDetail.ForeColor = Theme.Muted;
+        receiveFileDetail.BackColor = Color.Transparent;
+        receiveFileDetail.AutoSize = false;
+        receiveFileDetail.AutoEllipsis = true;
+        receiveFileDetail.UseMnemonic = false;
+        receiveFileDetail.Location = new Point(24, 118);
+        receiveFileDetail.Size = new Size(600, 22);
+
+        receiveFileProgress.Visible = false;
+        receiveFileProgress.Location = new Point(24, 154);
+        receiveFileProgress.Size = new Size(600, 10);
+        receiveFileProgress.AccessibleName = "Fortschritt beim Empfangen";
+
+        receiveFileProgressLabel.Visible = false;
+        receiveFileProgressLabel.Font = Theme.BodySmall;
+        receiveFileProgressLabel.ForeColor = Theme.Faint;
+        receiveFileProgressLabel.BackColor = Color.Transparent;
+        receiveFileProgressLabel.AutoSize = false;
+        receiveFileProgressLabel.AutoEllipsis = true;
+        receiveFileProgressLabel.UseMnemonic = false;
+        receiveFileProgressLabel.Location = new Point(24, 170);
+        receiveFileProgressLabel.Size = new Size(600, 20);
+
+        receiveFilePathLabel.Visible = false;
+        receiveFilePathLabel.Font = Theme.MonoSmall;
+        receiveFilePathLabel.ForeColor = Theme.Faint;
+        receiveFilePathLabel.BackColor = Color.Transparent;
+        receiveFilePathLabel.AutoSize = false;
+        receiveFilePathLabel.AutoEllipsis = true;
+        receiveFilePathLabel.UseMnemonic = false;
+        receiveFilePathLabel.Location = new Point(24, 198);
+        receiveFilePathLabel.Size = new Size(600, 38);
+
+        card.Controls.Add(badge);
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(receiveFilePill);
+        card.Controls.Add(receiveFileLabel);
+        card.Controls.Add(receiveFileDetail);
+        card.Controls.Add(receiveFileProgress);
+        card.Controls.Add(receiveFileProgressLabel);
+        card.Controls.Add(receiveFilePathLabel);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            receiveFilePill.Location = new Point(Math.Max(24, width - 24 - receiveFilePill.Width), 26);
+            var headerWidth = Math.Max(160, width - 80 - 24 - receiveFilePill.Width - 16);
+            title.Width = headerWidth;
+            subtitle.Width = headerWidth;
+            var contentWidth = Math.Max(200, width - 48);
+            receiveFileLabel.Width = contentWidth;
+            receiveFileDetail.Width = contentWidth;
+            receiveFileProgress.Width = contentWidth;
+            receiveFileProgressLabel.Width = contentWidth;
+            receiveFilePathLabel.Width = contentWidth;
+        }
+
+        layoutReceiveFileCard = LayoutCard;
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
     }
 
     private ScrollPage BuildSecurityPage()
@@ -730,11 +912,17 @@ internal sealed class EcosysForm : Form
             "DPAPI",
             StatusTone.Neutral,
             false);
-        var fileRow = new InfoRow();
-        fileRow.SetContent(
-            "Dateien & Zwischenablage",
+        settingsFileRow.SetContent(
+            "Dateiübertragung",
             Glyph.Folder,
-            "Beide Funktionen sind noch nicht freigeschaltet.",
+            "Status wird geprüft …",
+            "Gesperrt",
+            StatusTone.Neutral,
+            false);
+        settingsClipboardRow.SetContent(
+            "Zwischenablage",
+            Glyph.Clipboard,
+            "Die Zwischenablage-Freigabe ist noch nicht implementiert.",
             "Gesperrt",
             StatusTone.Warning,
             false);
@@ -745,7 +933,8 @@ internal sealed class EcosysForm : Form
             settingsNoiseRow,
             keyRow,
             dpapiRow,
-            fileRow), 16);
+            settingsFileRow,
+            settingsClipboardRow), 16);
 
         var contrastRow = new InfoRow();
         contrastRow.SetContent(
@@ -1037,6 +1226,20 @@ internal sealed class EcosysForm : Form
         transport.DevicesChanged += (_, devices) => ShowDevices(devices);
         transport.MessageReceived += (_, message) => OnMessage(message);
 
+        if (fileTransfers is not null)
+        {
+            fileTransfers.StateChanged += (_, _) => RefreshFileTransferUi();
+            fileTransfers.OfferReceived += (_, offer) => ShowFileOffer(offer);
+            fileTransfers.Notice += (_, message) =>
+            {
+                if (disposed)
+                    return;
+                AddLog(message);
+                SetStatus(message);
+            };
+            chooseFileButton.Click += async (_, _) => await ChooseFileAsync();
+        }
+
         nearbyCard.ScanRequested += async (_, _) => await ScanAsync();
         nearbyCard.ConnectRequested += async (_, device) => await ConnectAsync(device);
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
@@ -1203,10 +1406,16 @@ internal sealed class EcosysForm : Form
         if (disposed)
             return;
 
+        var channelReady = transport.CanSendSecurePayload;
+        if (fileChannelWasReady && !channelReady)
+            fileTransfers?.OnSessionEnded();
+        fileChannelWasReady = channelReady;
+
         UpdateDashboardMetrics();
         UpdateSecurityUi();
         UpdateFeatureUi();
         UpdateChannelPill();
+        RefreshFileTransferUi();
         LayoutStatusBar();
     }
 
@@ -1395,13 +1604,33 @@ internal sealed class EcosysForm : Form
             canExchange ? StatusTone.Success : state == SecureSessionGate.SessionState.Authenticated ? StatusTone.Warning : StatusTone.Neutral,
             true);
 
+        var canTransfer = CanTransferFiles();
         fileTransferRow.SetContent(
             "Dateiübertragung",
             Glyph.Folder,
-            "In Ecosys noch nicht freigeschaltet.",
-            "Nicht verfügbar",
-            StatusTone.Neutral,
+            canTransfer
+                ? "Bereit für Dateien bis 100 MB. Der Empfänger muss zustimmen; SHA-256 wird geprüft. Über BLE ist der Versand langsam."
+                : "Erst nach authentifizierter Verbindung verfügbar.",
+            canTransfer ? "Bereit" : "Gesperrt",
+            canTransfer ? StatusTone.Success : canExchange ? StatusTone.Warning : StatusTone.Neutral,
             true);
+
+        settingsFileRow.SetContent(
+            "Dateiübertragung",
+            Glyph.Folder,
+            canTransfer
+                ? "Über RFCOMM und BLE (mit Fragmentierung) verfügbar; der Empfänger muss zustimmen."
+                : "Erst nach authentifizierter Verbindung verfügbar.",
+            canTransfer ? "Bereit" : "Gesperrt",
+            canTransfer ? StatusTone.Success : canExchange ? StatusTone.Warning : StatusTone.Neutral,
+            false);
+        settingsClipboardRow.SetContent(
+            "Zwischenablage",
+            Glyph.Clipboard,
+            "Die Zwischenablage-Freigabe ist noch nicht implementiert.",
+            "Gesperrt",
+            StatusTone.Warning,
+            false);
 
         clipboardRow.SetContent(
             "Zwischenablage",
@@ -1519,6 +1748,217 @@ internal sealed class EcosysForm : Form
         }
     }
 
+    // ---------------------------------------------------------- file transfer
+
+    private bool CanTransferFiles() =>
+        transport.CanSendSecurePayload &&
+        transport.MaximumSecurePayloadBytes >= FileTransferRules.MaximumChunkEnvelopeBytes;
+
+    private bool ConnectedOverBle =>
+        transport.IsBleConnection;
+
+    private static int Percent(long part, long total) =>
+        total <= 0 ? 0 : (int)Math.Clamp(part * 100 / total, 0, 100);
+
+    private async Task ChooseFileAsync()
+    {
+        if (fileTransfers is null || !CanTransferFiles() || !fileTransfers.CanStartSend)
+            return;
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Datei auswählen",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Alle Dateien (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        await fileTransfers.StartSendAsync(dialog.FileName);
+    }
+
+    private void ShowFileOffer(IncomingFileOffer offer)
+    {
+        if (disposed || fileTransfers is null)
+            return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => ShowFileOffer(offer));
+            return;
+        }
+
+        using var dialog = new FileOfferDialog(offer, connectedName ?? "Ecosys-Gerät");
+        var accepted = dialog.ShowDialog(this) == DialogResult.Yes;
+        if (accepted)
+            _ = fileTransfers.AcceptIncomingOfferAsync(offer.TransferId);
+        else
+            _ = fileTransfers.RejectIncomingOfferAsync(offer.TransferId);
+    }
+
+    private void RefreshFileTransferUi()
+    {
+        if (disposed || fileTransfers is null)
+            return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(RefreshFileTransferUi);
+            return;
+        }
+
+        var canSendControl = transport.CanSendSecurePayload;
+        var canTransfer = CanTransferFiles();
+        var outgoing = fileTransfers.Outgoing;
+        var incoming = fileTransfers.Incoming;
+
+        string pillText;
+        StatusTone pillTone;
+        string fileText;
+        string detailText;
+        switch (outgoing.Stage)
+        {
+            case FileSendStage.WaitingForAccept:
+                pillText = "WARTET AUF ANNAHME";
+                pillTone = StatusTone.Warning;
+                fileText = FileText(outgoing);
+                detailText = outgoing.StatusText;
+                break;
+            case FileSendStage.Sending:
+                pillText = "WIRD GESENDET";
+                pillTone = StatusTone.Warning;
+                fileText = FileText(outgoing);
+                detailText = outgoing.TotalChunks == 0 ? "Leere Datei wird gesendet …" : "Datei wird verschlüsselt gesendet …";
+                break;
+            case FileSendStage.Sent:
+                pillText = "GESENDET";
+                pillTone = StatusTone.Success;
+                fileText = FileText(outgoing);
+                detailText = outgoing.StatusText;
+                break;
+            case FileSendStage.Rejected:
+                pillText = "ABGELEHNT";
+                pillTone = StatusTone.Warning;
+                fileText = FileText(outgoing);
+                detailText = outgoing.StatusText;
+                break;
+            case FileSendStage.Failed:
+                pillText = "FEHLER";
+                pillTone = StatusTone.Error;
+                fileText = FileText(outgoing);
+                detailText = outgoing.StatusText;
+                break;
+            case FileSendStage.Aborted:
+                pillText = "ABGEBROCHEN";
+                pillTone = StatusTone.Warning;
+                fileText = FileText(outgoing);
+                detailText = outgoing.StatusText;
+                break;
+            default:
+                fileText = "Keine Datei ausgewählt";
+                pillText = !canSendControl ? "NICHT VERBUNDEN" : "BEREIT";
+                pillTone = !canSendControl ? StatusTone.Neutral : StatusTone.Success;
+                detailText = !canSendControl
+                    ? "Verbinde zuerst ein Gerät. Eine Datei wird nur über den sicheren Kanal gesendet."
+                    : ConnectedOverBle
+                        ? "Bereit: Wähle eine Datei bis 100 MB. Über BLE ist die Übertragung langsam; das andere Gerät muss zustimmen."
+                        : "Bereit: Wähle eine Datei bis 100 MB. Das andere Gerät muss den Empfang bestätigen.";
+                break;
+        }
+
+        sendFilePill.SetState(pillText, pillTone);
+        sendFileLabel.Text = fileText;
+        sendFileDetail.Text = detailText;
+        toolTip.SetToolTip(sendFileLabel, fileText);
+        toolTip.SetToolTip(sendFileDetail, detailText);
+
+        var sending = outgoing.Stage == FileSendStage.Sending && outgoing.TotalChunks > 0;
+        sendFileProgress.Visible = sending;
+        sendFileProgressLabel.Visible = sending;
+        if (sending)
+        {
+            sendFileProgress.Value = outgoing.TotalBytes > 0
+                ? (double)outgoing.SentBytes / outgoing.TotalBytes
+                : 0d;
+            sendFileProgressLabel.Text =
+                $"{FileTransferRules.FormatSize(outgoing.SentBytes)} von {FileTransferRules.FormatSize(outgoing.TotalBytes)} · {Percent(outgoing.SentBytes, outgoing.TotalBytes)} % · Chunk {outgoing.ChunksSent} von {outgoing.TotalChunks}";
+        }
+        chooseFileButton.Enabled = canTransfer && fileTransfers.CanStartSend;
+        layoutSendFileCard?.Invoke();
+
+        switch (incoming.Stage)
+        {
+            case FileReceiveStage.OfferPending:
+                pillText = "ANGEBOT";
+                pillTone = StatusTone.Warning;
+                fileText = IncomingFileText(incoming);
+                detailText = "Eingehendes Angebot – entscheide im Dialog, ob du die Datei annimmst.";
+                break;
+            case FileReceiveStage.Receiving:
+                pillText = "EMPFÄNGT";
+                pillTone = StatusTone.Warning;
+                fileText = IncomingFileText(incoming);
+                detailText = incoming.Offer?.Size == 0 ? "Leere Datei wird empfangen …" : "Datei wird empfangen und geprüft …";
+                break;
+            case FileReceiveStage.Completed:
+                pillText = "EMPFANGEN";
+                pillTone = StatusTone.Success;
+                fileText = IncomingFileText(incoming);
+                detailText = incoming.StatusText;
+                break;
+            case FileReceiveStage.Failed:
+                pillText = "FEHLER";
+                pillTone = StatusTone.Error;
+                fileText = IncomingFileText(incoming);
+                detailText = incoming.StatusText;
+                break;
+            case FileReceiveStage.Aborted:
+                pillText = "ABGEBROCHEN";
+                pillTone = StatusTone.Warning;
+                fileText = IncomingFileText(incoming);
+                detailText = incoming.StatusText;
+                break;
+            default:
+                fileText = "Kein eingehendes Angebot";
+                pillText = !canSendControl ? "NICHT VERBUNDEN" : "BEREIT";
+                pillTone = !canSendControl ? StatusTone.Neutral : StatusTone.Success;
+                detailText = !canSendControl
+                    ? "Verbinde zuerst ein Gerät, um Dateien zu empfangen."
+                    : incoming.StatusText;
+                break;
+        }
+
+        receiveFilePill.SetState(pillText, pillTone);
+        receiveFileLabel.Text = fileText;
+        receiveFileDetail.Text = detailText;
+        toolTip.SetToolTip(receiveFileLabel, fileText);
+        toolTip.SetToolTip(receiveFileDetail, detailText);
+
+        var receiving = incoming.Stage == FileReceiveStage.Receiving && incoming.Offer is { Size: > 0 };
+        receiveFileProgress.Visible = receiving;
+        receiveFileProgressLabel.Visible = receiving;
+        if (receiving && incoming.Offer is not null)
+        {
+            receiveFileProgress.Value = (double)incoming.ReceivedBytes / incoming.Offer.Size;
+            receiveFileProgressLabel.Text =
+                $"{FileTransferRules.FormatSize(incoming.ReceivedBytes)} von {FileTransferRules.FormatSize(incoming.Offer.Size)} · {Percent(incoming.ReceivedBytes, incoming.Offer.Size)} %";
+        }
+
+        var savedPath = incoming.Stage == FileReceiveStage.Completed ? incoming.SavedPath : null;
+        receiveFilePathLabel.Visible = savedPath is not null;
+        receiveFilePathLabel.Text = savedPath is null ? string.Empty : $"Gespeichert unter: {savedPath}";
+        toolTip.SetToolTip(receiveFilePathLabel, savedPath ?? string.Empty);
+        layoutReceiveFileCard?.Invoke();
+    }
+
+    private static string FileText(OutgoingFileState state) =>
+        state.FileName is null
+            ? "Keine Datei ausgewählt"
+            : $"{state.FileName} · {FileTransferRules.FormatSize(state.TotalBytes)}";
+
+    private static string IncomingFileText(IncomingFileState state) =>
+        state.Offer is null
+            ? "Kein eingehendes Angebot"
+            : $"{state.Offer.FileName} · {FileTransferRules.FormatSize(state.Offer.Size)}";
+
     private async Task DisconnectAsync()
     {
         try
@@ -1579,6 +2019,31 @@ internal sealed class EcosysForm : Form
                     break;
                 case "pong":
                     AddLog("Authentifizierter Pong empfangen");
+                    break;
+                case "file.start":
+                    fileTransfers?.HandleIncomingOffer(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        payload.GetProperty("fileName").GetString() ?? string.Empty,
+                        payload.GetProperty("size").GetInt64(),
+                        payload.GetProperty("chunks").GetInt64(),
+                        payload.GetProperty("sha256").GetString() ?? string.Empty);
+                    break;
+                case "file.accept":
+                    fileTransfers?.HandleIncomingAccept(payload.GetProperty("transferId").GetString() ?? string.Empty);
+                    break;
+                case "file.reject":
+                    fileTransfers?.HandleIncomingReject(payload.GetProperty("transferId").GetString() ?? string.Empty);
+                    break;
+                case "file.chunk":
+                    fileTransfers?.HandleIncomingChunk(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        (uint)payload.GetProperty("index").GetInt64(),
+                        payload.GetProperty("data").GetString() ?? string.Empty);
+                    break;
+                case "file.complete":
+                    fileTransfers?.HandleIncomingComplete(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        payload.GetProperty("sha256").GetString() ?? string.Empty);
                     break;
             }
         }

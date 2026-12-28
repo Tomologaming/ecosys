@@ -194,27 +194,32 @@ class BluetoothTransport internal constructor(
             return false
         }
         val session = secureSession ?: return false
-        val encrypted = try {
-            session.encryptFrame(payload)
-        } catch (error: Throwable) {
-            onState("Sichere Verschlüsselung fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
-            disconnect()
-            return false
-        }
-        return try {
-            val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
-            synchronized(writeLock) {
+        // Encrypt, register and write under one lock so Noise nonce order matches wire order.
+        synchronized(writeLock) {
+            if (!sessionGate.canExchangeApplicationData) {
+                onState(SecureSessionGate.BLOCKED_REASON)
+                return false
+            }
+            val encrypted = try {
+                session.encryptFrame(payload)
+            } catch (error: Throwable) {
+                onState("Sichere Verschlüsselung fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+                disconnect()
+                return false
+            }
+            try {
+                val current = socket ?: throw IllegalStateException("RFCOMM socket is closed.")
                 // Register before the peer can reply; a failed write closes the session and clears the ledger.
                 if (outgoingTextId != null) session.recordOutgoingText(outgoingTextId)
                 NoiseRfcommHandshake.writeMessage(DataOutputStream(current.outputStream), encrypted)
+                return true
+            } catch (error: Throwable) {
+                onState("Sicherer RFCOMM-Versand fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+                disconnect()
+                return false
+            } finally {
+                encrypted.fill(0)
             }
-            true
-        } catch (error: Throwable) {
-            onState("Sicherer RFCOMM-Versand fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
-            disconnect()
-            false
-        } finally {
-            encrypted.fill(0)
         }
     }
 

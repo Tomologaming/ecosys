@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using Ecosys.Windows.Sync;
 
 namespace Ecosys.Windows.UI;
 
@@ -534,5 +535,130 @@ internal sealed class MessageComposerDialog : EcosysDialog
 
         error.Text = "";
         DialogResult = DialogResult.OK;
+    }
+}
+
+/// <summary>Explicit consent prompt for one incoming file offer. Enter rejects by default.</summary>
+internal sealed class FileOfferDialog : EcosysDialog
+{
+    public FileOfferDialog(IncomingFileOffer offer, string senderName)
+        : base("Datei empfangen", new Size(540, 442))
+    {
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Folder,
+            Size = new Size(48, 48),
+            Location = new Point(28, 64)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var eyebrow = new Label
+        {
+            Text = "EINGEHENDE DATEI",
+            Font = Theme.Section,
+            ForeColor = Theme.Accent,
+            BackColor = Color.Transparent,
+            AutoSize = true,
+            Location = new Point(90, 64)
+        };
+        var heading = new Label
+        {
+            Text = "Datei annehmen?",
+            Font = Theme.Heading,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(90, 82),
+            Size = new Size(402, 30)
+        };
+
+        var sender = string.IsNullOrWhiteSpace(senderName) ? "Das andere Gerät" : senderName.Trim();
+        var body = new Label
+        {
+            Text = $"{sender} möchte dir eine Datei senden. Nimm nur Dateien an, die du erwartest.",
+            Font = Theme.Body,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            UseMnemonic = false,
+            Location = new Point(28, 128),
+            Size = new Size(484, 44)
+        };
+
+        var filePanel = new GlassPanel
+        {
+            FillColor = Theme.Surface,
+            BorderColor = Theme.AccentSoftLine,
+            Radius = Theme.RadiusInner,
+            Location = new Point(28, 184),
+            Size = new Size(484, 86)
+        };
+        var fileName = new Label
+        {
+            Text = offer.FileName,
+            Font = Theme.BodyStrong,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            UseMnemonic = false,
+            Location = new Point(16, 16),
+            Size = new Size(452, 22),
+            AccessibleName = $"Dateiname {offer.FileName}"
+        };
+        var fileMeta = new Label
+        {
+            Text = $"{FileTransferRules.FormatSize(offer.Size)} · {offer.Chunks} Chunk{(offer.Chunks == 1 ? "" : "s")} · SHA-256-geprüft",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            UseMnemonic = false,
+            Location = new Point(16, 44),
+            Size = new Size(452, 20)
+        };
+        filePanel.Controls.Add(fileName);
+        filePanel.Controls.Add(fileMeta);
+
+        var note = new Label
+        {
+            Text = "Erst nach deiner Zustimmung wird eine private Teil-Datei angelegt. Ecosys speichert die Datei nur, wenn Größe und SHA-256 stimmen; sonst wird sie gelöscht.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Faint,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(28, 286),
+            Size = new Size(484, 48)
+        };
+
+        var reject = RoundedButton.Secondary("Ablehnen");
+        reject.Size = new Size(128, 42);
+        reject.Location = new Point(ClientSize.Width - 28 - 150 - 12 - 128, 376);
+        reject.DialogResult = DialogResult.No;
+        reject.AccessibleName = "Datei ablehnen";
+        reject.AccessibleDescription = "Lehnt das Dateiangebot ab. Es wird keine Datei gespeichert.";
+
+        var accept = RoundedButton.Primary("Annehmen", Glyph.Check);
+        accept.Size = new Size(150, 42);
+        accept.Location = new Point(ClientSize.Width - 28 - accept.Width, 376);
+        accept.DialogResult = DialogResult.Yes;
+        accept.AccessibleName = "Datei annehmen";
+        accept.AccessibleDescription = "Nimmt das Dateiangebot an. Die Datei wird geprüft und im Downloads-Ordner gespeichert.";
+
+        // Enter must never accept an incoming file by accident.
+        AcceptButton = reject;
+        CancelButton = reject;
+
+        Controls.Add(badge);
+        Controls.Add(eyebrow);
+        Controls.Add(heading);
+        Controls.Add(body);
+        Controls.Add(filePanel);
+        Controls.Add(note);
+        Controls.Add(reject);
+        Controls.Add(accept);
+        Shown += (_, _) => reject.Focus();
     }
 }

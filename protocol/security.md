@@ -126,14 +126,14 @@ closes the session. There is no transition from a failed handshake to plaintext 
 
 ## Implementation status (4 December 2026)
 
-The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt encoders and a bounded delivery-receipt ledger.
+The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt/file encoders, the consent-gated `FileTransferReceiver` and a bounded delivery-receipt ledger.
 
 - Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. RFCOMM connection attempts are throttled per Bluetooth address.
 - iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID.
-- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. RFCOMM and GATT connection attempts are throttled per OS device identifier.
+- Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. Consent-gated file transfer is implemented in both directions over RFCOMM and fragmented BLE: offers need explicit approval, chunks are validated and hashed by Rust before quarantine writes, SHA-256 and byte count are verified before publishing under a safe local name, and partial files are deleted on rejection, protocol error or disconnect. Authenticated BLE application frames are fragmented/reassembled with the shared Rust transport framing; handshake/control messages stay raw. RFCOMM and GATT connection attempts are throttled per OS device identifier.
 - Web Bluetooth: no Noise binding and no secure application-data path.
 
-Only validated receive-side hello, text and delivery-receipt messages are displayed. User-initiated text sending, clipboard and file transfer remain disabled pending outbound message integration, explicit consent controls and end-to-end testing. Physical-device validation, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
+Only validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Android, Windows and iOS implement consent-gated file transfer (Android RFCOMM, Windows RFCOMM/BLE, iOS BLE with shared Rust fragmentation); clipboard sharing remains disabled everywhere. Physical-device validation, cross-platform file-transfer interoperability tests, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
 
 ## Compatibility
 
