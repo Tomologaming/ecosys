@@ -11,6 +11,8 @@
     <key>CFBundlePackageType</key><string>XPC!</string>
     <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Ecosys verwendet Bluetooth, um Dateien direkt an ein anderes Ecosys-Gerät zu übertragen.</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionAttributes</key>

@@ -8,6 +8,7 @@ and the project currently uses an Unreleased section until the first version is 
 ## [Unreleased]
 
 ### Added
+- Reworked the iOS Share-Sheet transfer into a compact foreground transfer view inside the Share Extension (device selection, security code only for unknown/not-recently-verified devices, big „Jetzt teilen“ button, progress with warning). No App Group is used: the extension stages files in its own temporary session directory and runs Noise XX/SAS and the authenticated `file.*` transfer itself. Added in-app file picking via `.fileImporter` with a local `Application Support/Ecosys/OutgoingInbox` outbox and the same explicit share gate. SAS is skipped only for a Keychain-pinned Noise key whose last successful authorization is at most 15 minutes old; a missing key or expired window always shows the code.
 - Added shared Rust BLE transport fragmentation (`core/src/ble_fragment.rs`) and C ABI exports so authenticated Noise application frames are split into ordered ATT-sized packets and reassembled before decryption on Windows; handshake/control messages stay raw and fail closed. iOS uses its own `BLEFragmentCodec` framing for every Noise message as part of the iPhone-to-iPhone Share-Sheet transfer.
 - Wired consent-gated file transfer on Android (RFCOMM) and Windows (RFCOMM/BLE) using the shared Rust file encoders and `FileTransferReceiver`: explicit acceptance, private quarantine, sequential 32 KiB Rust-validated chunks, SHA-256 and byte-count verification, safe non-colliding local names and cleanup on rejection, error or disconnect. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation on the Windows/Android flow.
 - Extended the Rust file receiver (duplicate last-chunk handling), validator and iOS encoder for the iPhone-to-iPhone Share-Sheet transfer (`file.offer`/`ack`/`finish`/`complete`/`cancel`/`error`), with Share Extension handoff, Live Activity/widget, BLE fragmentation and unit tests on iOS. The iOS flow and the Windows/Android flow are not yet unified; Xcode/CI and physical-device validation remain pending.
@@ -17,6 +18,7 @@ and the project currently uses an Unreleased section until the first version is 
 - Added per-target 45-second pull-request/push smoke campaigns and weekly/manual 10-minute campaigns, with crash reproducers uploaded as CI artifacts for 30 days.
 
 ### Security
+- Removed the App Group entitlement from the app, Share Extension and widget and removed the `ecosys://` URL scheme; the Live Activity cancel fallback uses standard app defaults. Share Extension files are limited to 10 items, 10 MiB per file and 10 MiB total.
 - Fuzzing now exercises the successful peer-binding/replay path and receipt-ledger capacity boundary as well as malformed parser/frame inputs. These campaigns are regression testing only; independent cryptographic review, physical-device interoperability and longer continuous campaigns remain outstanding.
 
 ### Added

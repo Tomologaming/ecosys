@@ -77,6 +77,79 @@ final class IOSPairingAttemptLimiter {
     }
 }
 
+/// Skips the interactive SAS comparison only when the remote static key is a
+/// stored pin from an earlier, explicitly confirmed pairing AND that pairing
+/// was verified recently (15 minutes by default). A Bluetooth identifier or a
+/// "seen recently" entry without a stored key never skips SAS.
+enum IOSNoiseTrustPolicy {
+    static let recentVerificationWindowSeconds: TimeInterval = 15 * 60
+
+    static func canSkipSAS(
+        isPinned: Bool,
+        lastVerifiedAtMillis: Int64?,
+        nowMillis: Int64,
+        windowSeconds: TimeInterval = recentVerificationWindowSeconds
+    ) -> Bool {
+        guard isPinned, let lastVerifiedAtMillis, windowSeconds > 0 else { return false }
+        let elapsedMillis = nowMillis - lastVerifiedAtMillis
+        guard elapsedMillis >= 0 else { return false }
+        let windowMillis = Int64(windowSeconds * 1000)
+        return elapsedMillis <= windowMillis
+    }
+}
+
+/// Local, bounded record of when a pinned remote Noise key was last verified
+/// by a completed handshake. This only controls whether SAS can be skipped for
+/// an already pinned key; it is not a trust anchor and never pins a key. The
+/// Keychain pin remains the cryptographic decision.
+final class IOSNoiseTrustRecencyStore {
+    private let defaults: UserDefaults
+    private let storageKey = "com.tomologaming.ecosys.noise.trust-recent.v1"
+    private let maxEntries = 128
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func lastVerifiedMillis(for publicKey: Data) -> Int64? {
+        guard publicKey.count == 32 else { return nil }
+        return load()[hex(publicKey)]
+    }
+
+    func recordVerified(
+        _ publicKey: Data,
+        atMillis: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+    ) {
+        guard publicKey.count == 32 else { return }
+        var map = load()
+        map[hex(publicKey)] = atMillis
+        if map.count > maxEntries {
+            let newest = map.sorted { $0.value > $1.value }.prefix(maxEntries)
+            map = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+        }
+        defaults.set(map, forKey: storageKey)
+    }
+
+    func reset() {
+        defaults.removeObject(forKey: storageKey)
+    }
+
+    private func load() -> [String: Int64] {
+        guard let raw = defaults.dictionary(forKey: storageKey) else { return [:] }
+        var result: [String: Int64] = [:]
+        for (key, value) in raw {
+            if let number = value as? NSNumber {
+                result[key] = number.int64Value
+            }
+        }
+        return result
+    }
+
+    private func hex(_ key: Data) -> String {
+        key.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 struct IOSNoiseIdentity {
     let publicKey: Data
 }

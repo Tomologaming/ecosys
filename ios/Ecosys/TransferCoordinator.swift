@@ -39,14 +39,22 @@ enum IncomingTransferState: Equatable {
     case cancelled
 }
 
-/// Main-app owner of the secure iOS-to-iOS share-sheet transfer flow.
+private enum InAppStageResult: Sendable {
+    case success(ClaimedShareJob)
+    case failure(String)
+}
+
+/// Main-app owner of the secure iOS-to-iOS file transfer flow.
 ///
-/// The Share Extension only stages and validates content in the App Group.
-/// This coordinator claims the job, drives device selection and Noise/SAS
-/// authentication through `BluetoothManager`, sends/receives authenticated
-/// file messages through the Rust encoder/receiver and keeps UI plus Live
-/// Activity in sync. File bytes are never sent before `canSend` and a live
-/// authenticated Noise session are both true.
+/// Outgoing jobs come from files picked inside the app and staged in a local
+/// Application Support outbox (no App Group). The Share Extension runs its own
+/// compact foreground transfer and does not hand jobs to this coordinator.
+/// This coordinator drives device selection and Noise/SAS authentication
+/// through `BluetoothManager`, sends/receives authenticated file messages
+/// through the Rust encoder/receiver and keeps UI plus Live Activity in sync.
+/// File bytes are never sent before `canSend` and a live authenticated Noise
+/// session are both true, and only after the user taps the explicit share
+/// button.
 @MainActor
 final class ShareTransferCoordinator: ObservableObject {
     @Published private(set) var state: TransferUIState = .idle
@@ -59,9 +67,11 @@ final class ShareTransferCoordinator: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var canRetry = false
     @Published private(set) var incomingState: IncomingTransferState = .idle
+    @Published private(set) var isPreparingFiles = false
+    @Published private(set) var prepareError: String?
 
     let bluetooth: BluetoothManager
-    private let inboxStore: ShareInboxStore?
+    private let outboxStore: ShareInboxStore?
     private let stateStore: TransferStateStore?
     private let liveActivity = TransferLiveActivityManager()
     private var cancellables = Set<AnyCancellable>()
@@ -76,7 +86,6 @@ final class ShareTransferCoordinator: ObservableObject {
     private var currentChunkAcknowledgedBytes: Int64 = 0
     private var senderTimeoutTask: Task<Void, Never>?
     private var connectionTimeoutTask: Task<Void, Never>?
-    private var pendingPickupTask: Task<Void, Never>?
 
     // Incoming job state
     private var incomingReceiver: IOSFileQuarantineReceiver?
@@ -96,7 +105,7 @@ final class ShareTransferCoordinator: ObservableObject {
 
     init(bluetooth: BluetoothManager) {
         self.bluetooth = bluetooth
-        self.inboxStore = try? ShareInboxStore()
+        self.outboxStore = try? ShareInboxStore.applicationSupportStore()
         self.stateStore = try? TransferStateStore()
         bindBluetooth()
         bindNotifications()
@@ -107,20 +116,19 @@ final class ShareTransferCoordinator: ObservableObject {
         }
         reconcileOnLaunch()
         consumePendingCancelIfNeeded()
-        schedulePendingPickupIfNeeded()
     }
 
     // MARK: - Computed view helpers
 
     var headline: String {
         switch state {
-        case .idle: return "Bereit für Share-Sheet-Übertragungen"
-        case .claimed: return "Auftrag übernommen"
+        case .idle: return "Bereit für Dateiübertragungen"
+        case .claimed: return "Dateien werden vorbereitet"
         case .scanning: return "Suche nach Geräten"
         case .deviceSelected(let name): return "Gerät ausgewählt: \(name)"
         case .connecting(let name): return "Verbindung wird aufgebaut: \(name)"
         case .awaitingSAS: return "SAS-Verifizierung erforderlich"
-        case .authenticated: return "Sichere Verbindung hergestellt"
+        case .authenticated: return "Bereit zum Teilen"
         case .transferring: return "Datei wird übertragen"
         case .completed: return "Transfer abgeschlossen"
         case .failed: return "Transfer fehlgeschlagen"
@@ -180,27 +188,6 @@ final class ShareTransferCoordinator: ObservableObject {
 
     func handleScenePhaseActive() {
         consumePendingCancelIfNeeded()
-        schedulePendingPickupIfNeeded()
-    }
-
-    /// Delays the fallback pickup briefly so a cold-launch deep link delivered
-    /// via `onOpenURL` can claim its preferred pending job first.
-    private func schedulePendingPickupIfNeeded() {
-        guard activeJob == nil else { return }
-        pendingPickupTask?.cancel()
-        pendingPickupTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard let self, !Task.isCancelled, self.activeJob == nil else { return }
-            self.pickUpPendingShareJob(preferredTransferID: nil)
-        }
-    }
-
-    func handleIncomingURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "ecosys" else { return }
-        let components = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
-        let preferred = url.host?.lowercased() == "transfer" ? components.last : nil
-        pendingPickupTask?.cancel()
-        pickUpPendingShareJob(preferredTransferID: preferred)
     }
 
     private func bindNotifications() {
@@ -277,14 +264,15 @@ final class ShareTransferCoordinator: ObservableObject {
     // MARK: - Job pickup and recovery
 
     private func reconcileOnLaunch() {
-        inboxStore?.purgeStaleStagingDirectories()
+        outboxStore?.purgeStaleStagingDirectories()
         IOSFileQuarantineReceiver.purgeStaleQuarantineFiles()
         guard let stateStore else {
             liveActivity.endAllOrphans()
             return
         }
         guard let saved = stateStore.load() else {
-            if let orphan = inboxStore?.firstProcessingJob() {
+            let unclaimed = outboxStore?.claimNextJob().job
+            if let orphan = outboxStore?.firstProcessingJob() ?? unclaimed {
                 activeJob = orphan
                 manifest = orphan.manifest
                 totalBytes = orphan.manifest.totalBytes
@@ -292,7 +280,7 @@ final class ShareTransferCoordinator: ObservableObject {
                 buildItemProgress()
                 state = .failed(TransferStateStore.interruptMessage)
                 errorMessage = TransferStateStore.interruptMessage
-                detailText = "Unterbrochener Share-Auftrag wurde gefunden."
+                detailText = "Unterbrochener Transfer wurde gefunden."
                 canRetry = true
                 persistState(.interrupted, error: TransferStateStore.interruptMessage)
                 finishLiveActivity(status: .failed, detail: TransferStateStore.interruptMessage, keepVisibleFor: nil)
@@ -306,13 +294,13 @@ final class ShareTransferCoordinator: ObservableObject {
         switch reconciled.phase {
         case .completed, .cancelled:
             stateStore.clear()
-            inboxStore?.deleteJob(transferId: saved.jobTransferID)
+            outboxStore?.deleteJob(transferId: saved.jobTransferID)
             liveActivity.endAllOrphans()
             return
         case .failed, .interrupted:
-            guard let job = inboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
+            guard let job = outboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
                 stateStore.clear()
-                inboxStore?.deleteJob(transferId: saved.jobTransferID)
+                outboxStore?.deleteJob(transferId: saved.jobTransferID)
                 liveActivity.endAllOrphans()
                 return
             }
@@ -332,7 +320,7 @@ final class ShareTransferCoordinator: ObservableObject {
             finishLiveActivity(status: .failed, detail: message, keepVisibleFor: nil)
         case .claimed, .scanning, .deviceSelected, .connecting, .awaitingSAS, .authenticated, .transferring:
             // reconcileAfterRelaunch converts these to .interrupted; this branch is defensive.
-            guard let job = inboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
+            guard let job = outboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
                 stateStore.clear()
                 liveActivity.endAllOrphans()
                 return
@@ -352,25 +340,42 @@ final class ShareTransferCoordinator: ObservableObject {
         }
     }
 
-    private func pickUpPendingShareJob(preferredTransferID: String?) {
-        guard activeJob == nil else { return }
-        guard let inboxStore else {
-            state = .failed(ShareHandoffError.appGroupUnavailable.localizedDescription)
-            errorMessage = ShareHandoffError.appGroupUnavailable.localizedDescription
+    /// Stages files picked from the Files app in the local outbox and starts
+    /// the normal device-selection flow. Hashing/copying runs off the main
+    /// thread so large selections do not freeze the UI.
+    func prepareInAppFiles(_ urls: [URL]) {
+        guard !isPreparingFiles else { return }
+        prepareError = nil
+        guard !urls.isEmpty else {
+            prepareError = "Es wurden keine Dateien ausgewählt."
             return
         }
-        let result = inboxStore.claimNextJob(preferredTransferId: preferredTransferID)
-        if result.rejectedInvalidCount > 0 && result.job == nil {
-            let message = "Ungültige oder manipulierte Share-Aufträge wurden verworfen."
-            state = .failed(message)
-            errorMessage = message
-            detailText = message
-            canRetry = false
-        }
-        guard let job = result.job else {
+        guard activeJob == nil, incomingOffer == nil, incomingReceiver == nil else {
+            prepareError = "Es läuft bereits eine Übertragung. Bitte schließe sie zuerst ab."
             return
         }
-        activateJob(job)
+        isPreparingFiles = true
+        Task { @MainActor [weak self] in
+            let staged: InAppStageResult = await Task.detached(priority: .userInitiated) {
+                do {
+                    let store = try ShareInboxStore.applicationSupportStore()
+                    let job = try ShareOutgoingJobBuilder.stageFiles(urls: urls, store: store, limits: .app)
+                    return .success(job)
+                } catch {
+                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    return .failure(message)
+                }
+            }.value
+            guard let self else { return }
+            self.isPreparingFiles = false
+            switch staged {
+            case .success(let job):
+                self.prepareError = nil
+                self.activateJob(job)
+            case .failure(let message):
+                self.prepareError = message
+            }
+        }
     }
 
     private func activateJob(_ job: ClaimedShareJob) {
@@ -390,9 +395,9 @@ final class ShareTransferCoordinator: ObservableObject {
         transferredBytes = 0
         buildItemProgress()
         state = .claimed
-        detailText = "\(job.manifest.items.count) Inhalt(e) aus dem Share-Sheet übernommen."
+        detailText = "\(job.manifest.items.count) Datei(en) ausgewählt. Die sichere Übergabe wird vorbereitet."
         persistState(.claimed)
-        beginLiveActivity(jobID: job.manifest.transferId, status: .connecting, detail: "Auftrag übernommen")
+        beginLiveActivity(jobID: job.manifest.transferId, status: .connecting, detail: "Dateien werden vorbereitet")
         let jobID = job.manifest.transferId
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -480,6 +485,48 @@ final class ShareTransferCoordinator: ObservableObject {
         failOutgoing("SAS-Verifizierung abgelehnt. Es wurde keine Datei übertragen.", keepJob: true, sendCancel: false)
     }
 
+    /// Starts the transfer only after the user explicitly taps the share button.
+    func beginTransferFromUser() {
+        guard case .authenticated = state, activeJob != nil, outgoingMachine == nil else { return }
+        guard IOSFileTransferAuthorization.canExchangeFileData(
+            canSend: bluetooth.canSend,
+            isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
+            areApplicationFramesReady: bluetooth.areApplicationFramesReady,
+            hasAuthenticatedSession: bluetooth.authenticatedSessionID != nil
+        ) else {
+            failOutgoing("Sichere Sitzung ist nicht bereit; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
+            return
+        }
+        errorMessage = nil
+        canRetry = false
+        beginSendingActiveJob()
+    }
+
+    /// Lets the user pick another nearby device before the first file is sent.
+    func rescanForDevice() {
+        guard case .authenticated = state, activeJob != nil, outgoingMachine == nil else { return }
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        cancelSenderTimeout()
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        errorMessage = nil
+        canRetry = false
+        peerName = nil
+        buildItemProgress()
+        transferredBytes = completedBytesExcludingCurrent()
+        totalBytes = activeJob?.manifest.totalBytes ?? 0
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        bluetooth.stopScan()
+        beginScanForDevice()
+    }
+
     private func handleAuthenticatedSession(_ sessionID: UUID?) {
         guard let sessionID else { return }
         guard activeJob != nil, outgoingMachine == nil else { return }
@@ -498,22 +545,10 @@ final class ShareTransferCoordinator: ObservableObject {
         state = .authenticated(name)
         persistState(.authenticated)
         errorMessage = nil
-        detailText = "Sichere Noise-XX-Sitzung authentifiziert. Übertragung wird gestartet…"
-        updateLiveActivity(status: .connecting, detail: "Sichere Verbindung hergestellt", force: true)
-        if currentItemIndex == nil && outgoingMachine == nil {
-            Task { @MainActor [weak self] in
-                // Keep "Sichere Verbindung hergestellt" visible before the
-                // first file offer starts. Abort if anything changed meanwhile.
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let self,
-                      case .authenticated = self.state,
-                      self.activeJob != nil,
-                      self.outgoingMachine == nil,
-                      self.canSendFileData,
-                      self.bluetooth.authenticatedSessionID == sessionID else { return }
-                self.beginSendingActiveJob()
-            }
-        }
+        canRetry = false
+        detailText = "Sichere Noise-XX-Sitzung authentifiziert. Tippe auf „Jetzt teilen“, um die Übertragung zu starten."
+        updateLiveActivity(status: .readyToShare, detail: "Bereit zum Teilen", force: true)
+        bluetooth.stopScan()
     }
 
     private func scheduleConnectionTimeout() {
@@ -745,7 +780,7 @@ final class ShareTransferCoordinator: ObservableObject {
         buildItemProgress()
         transferredBytes = job.manifest.totalBytes
         stateStore?.clear()
-        inboxStore?.deleteJob(transferId: job.manifest.transferId)
+        outboxStore?.deleteJob(transferId: job.manifest.transferId)
         activeJob = nil
         state = .completed
         errorMessage = nil
@@ -781,7 +816,7 @@ final class ShareTransferCoordinator: ObservableObject {
         if keepJob, activeJob != nil {
             persistState(.failed, error: message)
         } else if let job = activeJob {
-            inboxStore?.deleteJob(transferId: job.manifest.transferId)
+            outboxStore?.deleteJob(transferId: job.manifest.transferId)
             stateStore?.clear()
             activeJob = nil
             canRetry = false
@@ -1350,7 +1385,7 @@ final class ShareTransferCoordinator: ObservableObject {
         canRetry = false
         detailText = "Transfer abgebrochen. Temporäre Übergabedaten wurden gelöscht."
         if let job {
-            inboxStore?.deleteJob(transferId: job.manifest.transferId)
+            outboxStore?.deleteJob(transferId: job.manifest.transferId)
         }
         stateStore?.clear()
         bluetooth.stopScan()
@@ -1398,7 +1433,6 @@ final class ShareTransferCoordinator: ObservableObject {
             detailText = nil
             errorMessage = nil
             canRetry = false
-            pickUpPendingShareJob(preferredTransferID: nil)
         default:
             break
         }

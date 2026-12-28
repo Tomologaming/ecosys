@@ -134,6 +134,50 @@ final class TransferSecurityBoundaryTests: XCTestCase {
         XCTAssertFalse(IOSFileTransferAuthorization.isActiveTransfer(activeTransferID: "id-a", messageTransferID: "id-b"))
     }
 
+    func testTrustPolicySkipsSASOnlyForPinnedRecentlyVerifiedKey() {
+        let now: Int64 = 1_800_000_000_000
+        XCTAssertFalse(IOSNoiseTrustPolicy.canSkipSAS(isPinned: false, lastVerifiedAtMillis: now - 1_000, nowMillis: now))
+        XCTAssertFalse(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: nil, nowMillis: now))
+        XCTAssertTrue(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now - 1_000, nowMillis: now))
+        XCTAssertTrue(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now - 15 * 60 * 1000, nowMillis: now))
+        XCTAssertFalse(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now - 15 * 60 * 1000 - 1, nowMillis: now))
+        XCTAssertFalse(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now + 1, nowMillis: now))
+        XCTAssertFalse(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now, nowMillis: now, windowSeconds: 0))
+        XCTAssertTrue(IOSNoiseTrustPolicy.canSkipSAS(isPinned: true, lastVerifiedAtMillis: now - 5_000, nowMillis: now, windowSeconds: 10))
+    }
+
+    func testTrustRecencyStoreIsBoundedAndIgnoresInvalidKeys() throws {
+        let suiteName = "EcosysTrustRecencyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = IOSNoiseTrustRecencyStore(defaults: defaults)
+        store.reset()
+        let key = Data(repeating: 0xAB, count: 32)
+        XCTAssertNil(store.lastVerifiedMillis(for: key))
+        store.recordVerified(key, atMillis: 1_234)
+        XCTAssertEqual(store.lastVerifiedMillis(for: key), 1_234)
+        let reloaded = IOSNoiseTrustRecencyStore(defaults: defaults)
+        XCTAssertEqual(reloaded.lastVerifiedMillis(for: key), 1_234)
+        let invalidKey = Data(repeating: 0x01, count: 31)
+        store.recordVerified(invalidKey, atMillis: 5)
+        XCTAssertNil(store.lastVerifiedMillis(for: invalidKey))
+        for index in 0..<200 {
+            var bytes = Data(repeating: 0, count: 32)
+            bytes[0] = UInt8(index)
+            store.recordVerified(bytes, atMillis: Int64(10_000 + index))
+        }
+        let stored = try XCTUnwrap(defaults.dictionary(forKey: "com.tomologaming.ecosys.noise.trust-recent.v1"))
+        XCTAssertEqual(stored.count, 128)
+        var newest = Data(repeating: 0, count: 32)
+        newest[0] = 199
+        XCTAssertEqual(store.lastVerifiedMillis(for: newest), 10_199)
+        var oldest = Data(repeating: 0, count: 32)
+        oldest[0] = 0
+        XCTAssertNil(store.lastVerifiedMillis(for: oldest))
+        store.reset()
+        XCTAssertNil(store.lastVerifiedMillis(for: key))
+    }
+
     // MARK: - Helpers
 
     private struct PendingPair {

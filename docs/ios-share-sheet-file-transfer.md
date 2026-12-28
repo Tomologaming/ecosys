@@ -5,54 +5,78 @@
 
 ## Implemented flow
 
-1. The Share Sheet extension imports selected files, images or text into the protected
-   App Group container `group.com.tomologaming.ecosys` under
-   `TransferInbox/staging/<uuid>/`.
-2. Each item is stored as `items/<item-uuid>.bin`. The original filename is only a
-   validated display field in `manifest.json` and is never used as a filesystem path.
-   The extension writes the manifest and atomically moves the complete directory to
-   `TransferInbox/pending/<transfer-id>/`. It does not use Bluetooth or Noise.
-3. The main app claims a pending job once with an atomic move to
-   `TransferInbox/processing/<transfer-id>/`, validates the manifest, item list, regular
-   files (no symlinks), sizes and SHA-256 digests before offering it.
-4. The main app scans for Ecosys devices (iPhones advertise their user-facing device
-   name alongside the private Ecosys service UUID; Bluetooth identifiers are discovery
-   keys only), selects a device, runs the existing CoreBluetooth Noise-XX handshake and
-   shows the SAS code for an unknown Noise static key. The user
-   must explicitly confirm or reject. Pinned Noise keys can use the existing secure
-   reconnect path. A selected device or a Bluetooth identifier is never a trust decision.
-5. Only after `canSend`, authenticated Noise frames and an active authenticated session
-   are all true does the coordinator send `file.offer`. Files are transferred per file
-   with an explicit `file.accept`, application-level `file.ack`, bounded retries and
-   authenticated `file.complete` confirmation.
-6. The receiver sends an offer to the UI, obtains explicit acceptance, writes bytes only
-   to a private quarantine `.part` file, verifies the exact size and SHA-256 in Rust, and
-   moves the verified file into `Documents/Received Files/` with collision-safe naming.
-   Quarantine data is deleted on cancel, error, discard or stale-launch cleanup.
+There are two entry points. Neither uses an App Group.
 
-## Share Extension activation and handoff
+**A. Share Extension ("Filesheet") small transfer view (foreground, no App Group):**
+
+1. The Share Sheet extension copies selected files, images or text into a private
+   temporary session directory (`tmp/EcosysShareSessions/<uuid>/Inbox`) using the same
+   staging → pending → processing store layout, and validates manifest, item list,
+   regular files (no symlinks), sizes and SHA-256 digests.
+2. The extension embeds a compact SwiftUI transfer view and runs the whole transfer
+   itself in the foreground: it scans for Ecosys iPhones, lets the user select a device,
+   runs the CoreBluetooth Noise-XX handshake, shows the SAS code only for an unknown or
+   not-recently-verified device, and waits for the big „Jetzt teilen“ button.
+3. SAS policy (`IOSNoiseTrustPolicy`): the code is skipped only when the remote Noise
+   static key is already pinned in the Keychain **and** the last successful authorization
+   was within 15 minutes (`IOSNoiseTrustRecencyStore`, local `UserDefaults`). A new
+   device, a missing stored key or an expired window always requires SAS on both devices.
+   A Bluetooth identifier is never a trust decision. The recency timestamp is recorded
+   only after a successful `authorize`.
+4. Only after the user taps „Jetzt teilen“ and `canSend`, authenticated Noise frames and
+   an active authenticated session are all true does the transfer model send
+   `file.offer`. Files are transferred per file with explicit `file.accept`,
+   application-level `file.ack`, bounded retries and authenticated `file.complete`
+   confirmation. The progress view warns the user not to close the sheet, switch apps or
+   lock the device.
+5. Closing or cancelling the sheet aborts the active transfer (with `file.cancel` when
+   the session is usable), deletes the private session directory and completes without
+   handing anything to the main app. The main app is not opened and not required.
+
+**B. Main app file picker (own files):**
+
+1. In the app the user picks files with `.fileImporter`; `ShareOutgoingJobBuilder`
+   stages them into a local outbox under `Application Support/Ecosys/OutgoingInbox`
+   (no App Group), validates names, regular-file type, limits and SHA-256, and claims the
+   job once.
+2. The main app scans for devices, authenticates via Noise XX/SAS under the same
+   15-minute rule, and then stops in `.authenticated` („Bereit zum Teilen“) with a live
+   session. It sends `file.offer` only after the user taps the big „Jetzt teilen“ button;
+   the progress view shows the same warning not to close the app or lock the screen.
+3. The receiver side is unchanged: an incoming offer is shown in the main-app UI, the
+   user accepts explicitly, bytes go only to a private quarantine `.part` file, Rust and
+   Swift verify the exact size and SHA-256, and only then is the file moved into
+   `Documents/Received Files/` with collision-safe naming. Quarantine data is deleted on
+   cancel, error, discard or stale-launch cleanup.
+
+## Share Extension activation, limits and staging
 
 - Supported inputs: normal files, images, movies and text. Images and files are imported
   through `NSItemProvider` file/data representations; plain text is represented as a
   `.txt` item so it uses the same authenticated file path.
 - Manifest fields: version, random transfer ID, creation timestamp, per-item random UUID,
   display filename, content type, byte count, SHA-256 and kind (`file`/`text`).
-- Limits: at most 32 items, 100 MiB per file, 1 MiB per text item and 512 MiB total;
-  manifest at most 64 KiB. Filenames reject path separators, `..`, leading dots, colons,
-  control characters, surrounding whitespace and names over 255 UTF-8 bytes. Content
-  types are restricted to an ASCII MIME token character set. Timestamps more than five
-  minutes in the future are rejected.
-- Closing the Share Sheet keeps a finalized pending job. Panic deletes only staging or a
-  still-pending job; a job already claimed by the main app is owned by the app coordinator.
-  Abandoned staging directories older than one hour are garbage-collected by the main app
-  on launch and by the extension at import start.
-- iOS does not guarantee that a Share Extension can launch its containing app.
-  `extensionContext.open(ecosys://transfer/<id>)` is a best-effort convenience. The
-  persistent App Group job and URL scheme guarantee that the app claims the job on launch,
-  foreground activation, `onOpenURL`, or when the user taps „Share-Auftrag prüfen“.
-- App Group storage uses `FileProtectionType.completeUntilFirstUserAuthentication` and is
-  excluded from backups. The main app revalidates every file and hash independently of
-  the extension.
+- Limits (`ShareOutgoingLimits`): the Share Extension accepts at most 10 items, 10 MiB per
+  file and 10 MiB total (foreground BLE transfer); the main app accepts at most 32 items,
+  100 MiB per file and 512 MiB total; text is capped at 1 MiB; manifest at most 64 KiB.
+  Filenames reject path separators, `..`, leading dots, colons, control characters,
+  surrounding whitespace and names over 255 UTF-8 bytes. Content types are restricted to
+  an ASCII MIME token character set. Timestamps more than five minutes in the future are
+  rejected.
+- Both entry points use the same `ShareInboxStore` staging layout
+  (`staging/<uuid>` → atomic `pending/<transfer-id>` → `processing/<transfer-id>`), but in
+  separate private roots: the extension in `tmp/EcosysShareSessions/<uuid>/Inbox` (deleted
+  when the sheet closes; stale session directories older than one hour are purged at
+  import start) and the app in `Application Support/Ecosys/OutgoingInbox` (stale staging
+  directories older than one hour are purged on launch). Stored items are
+  `items/<item-uuid>.bin`; the display filename never becomes a filesystem path. Staged
+  data uses `FileProtectionType.completeUntilFirstUserAuthentication`.
+- No App Group entitlement is configured for the app, Share Extension or widget, and the
+  `ecosys://` URL scheme has been removed. There is no extension-to-app handoff: the
+  extension transfers directly, and the app only transfers files picked inside the app.
+  `NSBluetoothAlwaysUsageDescription` is declared in both Info.plist files;
+  `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are enabled in the app
+  so documents are reachable in Files.
 
 ## Outgoing file protocol
 
@@ -165,8 +189,11 @@ cross-platform capability negotiation can restore mixed-platform BLE interoperab
   not guarantee background execution time. Live Activity updates are throttled by the
   coordinator because iOS limits update frequency; the system can hide or expire Live
   Activities based on user settings and resource conditions.
-- A Share Extension cannot reliably launch its host app on iOS; the job remains durable
-  in the App Group and is claimed on the next app launch/foreground/URL open.
+- The Share Extension transfer runs only while the sheet stays in the foreground and the
+  app is not switched away; closing the sheet or leaving it aborts the transfer and
+  deletes the private session files. The main app's own transfer is likewise explicit:
+  the user picks files, selects a device, and taps „Jetzt teilen“ before any file byte is
+  sent.
 
 ## Live Activity and UI
 
@@ -178,7 +205,7 @@ cross-platform capability negotiation can restore mixed-platform BLE interoperab
   and total bytes, percent, progress bar and optional cancel action.
 - Status changes update the activity; completion/failure/cancellation end it with a short
   dismissal policy. Progress updates are throttled and final state is forced.
-- Cancel intent writes the pending job ID to App Group defaults and posts a notification;
+- Cancel intent writes the pending job ID to `UserDefaults.standard` and posts a notification;
   the coordinator consumes it immediately or on next activation and only cancels when the
   ID matches the active transfer. Stale cancel requests never cancel a newer job.
 - UI states: Auftrag übernommen, Suche nach Geräten, Gerät ausgewählt, Verbindung wird
@@ -193,7 +220,10 @@ cross-platform capability negotiation can restore mixed-platform BLE interoperab
   centralized authorization gate (`canSend && isNoiseAuthenticated &&
   areApplicationFramesReady && hasAuthenticatedSession`).
 - BLE IDs/UUIDs are only discovery/rate-limit keys, never identity. Pins are remote Noise
-  static public keys in the device-only Keychain.
+  static public keys in the device-only Keychain. Without an App Group or shared keychain
+  access group, the Share Extension has its own Keychain identity and pin/recency store;
+  the main app and the extension do not share Noise pins with each other (each side's
+  first pairing with the other binary requires SAS).
 - SAS rejection, timeout or missing mutual confirmation never authorizes a session.
 - Error cases covered in code/UI: Bluetooth off/unavailable, device unreachable/timeout,
   mid-transfer disconnect, SAS rejected/timeout, invalid transfer ID, manipulated
@@ -213,7 +243,9 @@ Added XCTest coverage under `ios/EcosysTests/`:
 
 - `ShareHandoffTests`: manifest validation/path traversal/traversal names and symlinks,
   size limits, bounded copy, staging/pending/claim-once/delete lifecycle, duplicate
-  transfer ID rejection, tampered manifest/file rejection.
+  transfer ID rejection, tampered manifest/file rejection, local outgoing job builder
+  (limits, folder/symlink rejection, cleanup) and standard-defaults cancel-channel
+  round-trip.
 - `BLEFragmentationTests`: ATT-sized fragmentation, big-endian indices, reassembly and
   strict rejection of invalid/stale/out-of-order/overflow fragments.
 - `IOSFileTransferProtocolTests`: chunk math, protocol wire parser for all `file.*`
@@ -226,10 +258,11 @@ Added XCTest coverage under `ios/EcosysTests/`:
   round-trips/sanitization/rejection.
 - `TransferSecurityBoundaryTests`: SAS derivation/format, declined/missing confirmation
   rejection, tampered/foreign confirmation rejection, explicit mutual confirmation,
-  Noise-key pinning and pinned reconnect, file-data authorization boundaries.
+  Noise-key pinning and pinned reconnect, file-data authorization boundaries,
+  15-minute SAS-skip trust policy and bounded recency store.
 
 Rust core tests (`cargo test --manifest-path core/Cargo.toml --all-targets`) pass with
-49 tests, including file receiver duplicate handling and new file-message validation/FFI.
+62 tests, including file receiver duplicate handling and new file-message validation/FFI.
 
 **Not verified in the implementation environment:** This workspace has no macOS, Xcode,
 Swift compiler, iOS simulator, signing setup or physical iPhones. Therefore the iOS
