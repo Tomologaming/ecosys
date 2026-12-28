@@ -4,6 +4,7 @@ import Foundation
 enum TransferActivityStatus: String, Codable, Hashable, Sendable {
     case connecting
     case awaitingConfirmation
+    case readyToShare
     case waitingForAccept
     case transferring
     case verifying
@@ -15,6 +16,7 @@ enum TransferActivityStatus: String, Codable, Hashable, Sendable {
         switch self {
         case .connecting: return "Verbindung wird hergestellt"
         case .awaitingConfirmation: return "Wartet auf Bestätigung"
+        case .readyToShare: return "Bereit zum Teilen"
         case .waitingForAccept: return "Wartet auf Annahme"
         case .transferring: return "Wird übertragen"
         case .verifying: return "Abschluss wird geprüft"

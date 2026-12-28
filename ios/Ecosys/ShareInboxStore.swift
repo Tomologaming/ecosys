@@ -1,9 +1,9 @@
 import Foundation
 import CryptoKit
+import UniformTypeIdentifiers
 
 /// Constants shared by the app, the Share Extension and the unit tests.
 enum ShareHandoffConstants {
-    static let appGroupIdentifier = "group.com.tomologaming.ecosys"
     static let inboxDirectoryName = "TransferInbox"
     static let pendingDirectoryName = "pending"
     static let processingDirectoryName = "processing"
@@ -24,7 +24,6 @@ enum ShareHandoffConstants {
 }
 
 enum ShareHandoffError: Error, LocalizedError, Equatable {
-    case appGroupUnavailable
     case invalidTransferID
     case invalidManifest(String)
     case invalidFileName
@@ -43,8 +42,6 @@ enum ShareHandoffError: Error, LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .appGroupUnavailable:
-            return "Der geschützte Ecosys-Übergabeordner ist nicht verfügbar."
         case .invalidTransferID:
             return "Der Share-Auftrag hat eine ungültige Transfer-ID."
         case .invalidManifest(let reason):
@@ -60,7 +57,7 @@ enum ShareHandoffError: Error, LocalizedError, Equatable {
         case .tooManyItems:
             return "Der Share-Auftrag enthält zu viele Dateien."
         case .itemTooLarge:
-            return "Eine Datei überschreitet das Größenlimit von 100 MiB."
+            return "Eine Datei überschreitet das erlaubte Größenlimit."
         case .totalTooLarge:
             return "Der Share-Auftrag überschreitet das Gesamtgrößenlimit."
         case .unsafePath:
@@ -110,8 +107,8 @@ struct ShareHandoffManifest: Codable, Equatable, Sendable {
     }
 }
 
-/// Pure validation rules for the App Group handoff. The main app never trusts
-/// the extension or another process sharing the App Group container.
+/// Pure validation rules for local share staging and outgoing file jobs.
+/// The main app validates every staged job again before offering it.
 enum ShareHandoffValidator {
     static let allowedContentTypeCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-/")
 
@@ -339,7 +336,7 @@ enum ShareHandoffFileIO {
     }
 }
 
-struct ClaimedShareJob: Equatable {
+struct ClaimedShareJob: Equatable, Sendable {
     let manifest: ShareHandoffManifest
     let directoryURL: URL
     let itemURLs: [URL]
@@ -350,33 +347,36 @@ struct ShareInboxClaimResult {
     let rejectedInvalidCount: Int
 }
 
-/// Persistent App Group handoff store.
+/// Persistent local staging/outbox store. It never uses an App Group.
 ///
-/// Layout inside `group.com.tomologaming.ecosys/TransferInbox`:
-/// - `staging/<uuid>/`   extension writes here before the job is complete
-/// - `pending/<id>/`     finalized job, atomically moved here by the extension
-/// - `processing/<id>/`  atomically claimed by the main app, exactly once
+/// Layout inside a caller-provided local root (the app's Application Support
+/// outbox or the extension's private session directory):
+/// - `staging/<uuid>/`   files are written here before the job is complete
+/// - `pending/<id>/`     finalized job, validated and moved here
+/// - `processing/<id>/`  atomically claimed job, exactly once
 ///
-/// The extension never talks to Bluetooth or Noise. The main app claims the
-/// job, validates every file and removes it only after completion or explicit
-/// cancellation.
+/// Both the Share Extension and the main app validate every file and manifest
+/// before offering anything. Jobs are removed only after completion,
+/// cancellation or explicit failure cleanup.
 final class ShareInboxStore: @unchecked Sendable {
     let rootURL: URL
 
-    init(rootURL: URL? = nil) throws {
-        if let rootURL {
-            self.rootURL = rootURL.standardizedFileURL
-        } else {
-            guard let container = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: ShareHandoffConstants.appGroupIdentifier
-            ) else {
-                throw ShareHandoffError.appGroupUnavailable
-            }
-            self.rootURL = container
-                .appendingPathComponent(ShareHandoffConstants.inboxDirectoryName, isDirectory: true)
-                .standardizedFileURL
-        }
+    init(rootURL: URL) throws {
+        self.rootURL = rootURL.standardizedFileURL
         try prepareRoot()
+    }
+
+    /// Local outbox used by the main app for files picked from the Files app.
+    /// It lives in Application Support (protected, excluded from backups).
+    static func applicationSupportStore() throws -> ShareInboxStore {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let root = support.appendingPathComponent("Ecosys/OutgoingInbox", isDirectory: true)
+        return try ShareInboxStore(rootURL: root)
     }
 
     private var pendingURL: URL { rootURL.appendingPathComponent(ShareHandoffConstants.pendingDirectoryName, isDirectory: true) }
@@ -759,5 +759,138 @@ final class ShareInboxStore: @unchecked Sendable {
         }
         guard result.byteCount == item.byteCount else { throw ShareHandoffError.sizeMismatch }
         guard result.sha256 == item.sha256 else { throw ShareHandoffError.hashMismatch }
+    }
+}
+
+// MARK: - Local outgoing job builder (no App Group)
+
+struct ShareOutgoingLimits: Sendable {
+    let maxItems: Int
+    let maxFileBytes: Int64
+    let maxTotalBytes: Int64
+
+    /// Limits for files picked inside the main app.
+    static let app = ShareOutgoingLimits(
+        maxItems: ShareHandoffConstants.maxItems,
+        maxFileBytes: ShareHandoffConstants.maxFileBytes,
+        maxTotalBytes: ShareHandoffConstants.maxTotalBytes
+    )
+
+    /// The share-sheet transfer stays in the foreground and uses Bluetooth LE.
+    /// Large files are not realistic there, so count and total size are capped.
+    static let shareSheet = ShareOutgoingLimits(
+        maxItems: 10,
+        maxFileBytes: 10 * 1024 * 1024,
+        maxTotalBytes: 10 * 1024 * 1024
+    )
+}
+
+enum ShareOutgoingJobError: Error, LocalizedError, Equatable {
+    case noFiles
+    case tooManyItems(Int)
+    case itemTooLarge(Int64)
+    case totalTooLarge(Int64)
+    case folderNotSupported(String)
+    case symlinkRejected(String)
+    case unreadable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noFiles:
+            return "Es wurden keine Dateien ausgewählt."
+        case .tooManyItems(let max):
+            return "Es wurden zu viele Dateien ausgewählt (maximal \(max))."
+        case .itemTooLarge(let max):
+            return "Eine Datei ist zu groß (maximal \(ByteCountFormatter.string(fromByteCount: max, countStyle: .file)))."
+        case .totalTooLarge(let max):
+            return "Die Auswahl ist zu groß (maximal \(ByteCountFormatter.string(fromByteCount: max, countStyle: .file)))."
+        case .folderNotSupported(let name):
+            return "Ordner können nicht gesendet werden: \(name)."
+        case .symlinkRejected(let name):
+            return "Symbolische Links können nicht gesendet werden: \(name)."
+        case .unreadable(let name):
+            return "Die Datei kann nicht gelesen werden: \(name)."
+        }
+    }
+}
+
+/// Stages files picked from the Files app (or file URLs) into a local protected
+/// job: bounded streaming copy, SHA-256, sanitized display names and full
+/// manifest validation before the job is claimed.
+enum ShareOutgoingJobBuilder {
+    static func stageFiles(urls: [URL], store: ShareInboxStore, limits: ShareOutgoingLimits) throws -> ClaimedShareJob {
+        guard !urls.isEmpty else { throw ShareOutgoingJobError.noFiles }
+        guard urls.count <= limits.maxItems else { throw ShareOutgoingJobError.tooManyItems(limits.maxItems) }
+
+        let staging = try store.createStagingDirectory()
+        var items: [ShareHandoffItem] = []
+        var total: Int64 = 0
+        let manifestTransferID = UUID().uuidString.lowercased()
+        do {
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+                let rawName = url.lastPathComponent
+                let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey])
+                if values?.isSymbolicLink == true { throw ShareOutgoingJobError.symlinkRejected(rawName) }
+                if values?.isDirectory == true { throw ShareOutgoingJobError.folderNotSupported(rawName) }
+                guard values?.isRegularFile == true else { throw ShareOutgoingJobError.unreadable(rawName) }
+
+                let fileName = ShareHandoffValidator.sanitizeFileName(rawName)
+                guard ShareHandoffValidator.isValidFileName(fileName) else {
+                    throw ShareHandoffError.invalidFileName
+                }
+                let itemID = UUID().uuidString.lowercased()
+                let destination = try store.stagedItemURL(in: staging, itemID: itemID)
+                let perFileLimit = min(limits.maxFileBytes, ShareHandoffConstants.maxFileBytes)
+                let written: (byteCount: Int64, sha256: String)
+                do {
+                    written = try ShareHandoffFileIO.copyBounded(from: url, to: destination, maxBytes: perFileLimit)
+                } catch let error as ShareHandoffError where error == .itemTooLarge {
+                    throw ShareOutgoingJobError.itemTooLarge(perFileLimit)
+                }
+                let (sum, overflow) = total.addingReportingOverflow(written.byteCount)
+                guard !overflow, sum <= limits.maxTotalBytes else {
+                    throw ShareOutgoingJobError.totalTooLarge(limits.maxTotalBytes)
+                }
+                total = sum
+                items.append(ShareHandoffItem(
+                    id: itemID,
+                    fileName: fileName,
+                    contentType: contentType(for: fileName),
+                    byteCount: written.byteCount,
+                    sha256: written.sha256,
+                    kind: .file
+                ))
+            }
+
+            let manifest = ShareHandoffManifest(
+                version: ShareHandoffConstants.manifestVersion,
+                transferId: manifestTransferID,
+                createdAtMillis: ShareHandoffValidator.nowMillis(),
+                items: items
+            )
+            try ShareHandoffValidator.validate(manifest)
+            try store.finalizeStagingDirectory(staging, manifest: manifest)
+            let claim = store.claimNextJob(preferredTransferId: manifest.transferId)
+            guard let job = claim.job else {
+                store.deletePendingJob(transferId: manifest.transferId)
+                throw ShareHandoffError.ioFailure
+            }
+            return job
+        } catch {
+            store.discardStagingDirectory(staging)
+            throw error
+        }
+    }
+
+    static func contentType(for fileName: String) -> String {
+        let ext = (fileName as NSString).pathExtension
+        if !ext.isEmpty, let type = UTType(filenameExtension: ext), let mime = type.preferredMIMEType,
+           ShareHandoffValidator.isValidContentType(mime) {
+            return mime
+        }
+        return "application/octet-stream"
     }
 }

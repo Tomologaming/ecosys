@@ -1,213 +1,146 @@
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share Extension handoff UI.
+/// Share Extension for the small foreground transfer view ("Filesheet").
 ///
-/// The extension never scans for Bluetooth devices, never opens a Noise
-/// session and never transfers file bytes. It imports selected providers into
-/// the protected App Group inbox, validates names/sizes/SHA-256, writes a
-/// manifest and hands the job to the main app. The main app owns device
-/// selection, SAS verification and the authenticated transfer.
+/// No App Group is used. Selected providers are copied into a private,
+/// temporary session directory owned by this extension, validated (names,
+/// limits, SHA-256) and transferred directly from here over the authenticated
+/// Noise session. The main app is neither launched nor needed for the handoff.
 final class ShareViewController: UIViewController {
+    private let limits = ShareOutgoingLimits.shareSheet
+    private let ink = UIColor(red: 0.08, green: 0.16, blue: 0.23, alpha: 1)
+    private let blue = UIColor(red: 0.20, green: 0.48, blue: 0.82, alpha: 1)
+
+    private let importContainer = UIView()
+    private let gradient = CAGradientLayer()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let statusLabel = UILabel()
-    private let contentCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-    private let contentLabel = UILabel()
-    private let securityCard = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-    private let shieldView = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
-    private let openButton = UIButton(type: .system)
-    private let closeButton = UIButton(type: .system)
-    private let panicButton = UIButton(type: .system)
-    private let hintLabel = UILabel()
-    private let scrollView = UIScrollView()
     private let spinner = UIActivityIndicatorView(style: .large)
-    private let gradient = CAGradientLayer()
+    private let hintLabel = UILabel()
+    private let cancelButton = UIButton(type: .system)
 
-    private let accent = UIColor(red: 0.30, green: 0.78, blue: 0.98, alpha: 1)
-    private let muted = UIColor(red: 0.69, green: 0.77, blue: 0.86, alpha: 1)
-
-    private var inboxStore: ShareInboxStore?
+    private var localStore: ShareInboxStore?
+    private var sessionDirectory: URL?
     private var stagingDirectory: URL?
-    private var pendingTransferID: String?
     private var importedItems: [ShareHandoffItem] = []
     private var providersToImport: [NSItemProvider] = []
     private var currentProviderIndex = 0
     private var totalImportedBytes: Int64 = 0
     private var isCancelled = false
-    private var hasAttemptedAutoOpen = false
+    private var isClosing = false
+    private var hasShownImportError = false
+    private var transferModel: ShareSheetTransferModel?
+    private var hostingController: UIHostingController<ShareSheetTransferView>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        buildInterface()
+        buildImportInterface()
         beginImport()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        gradient.frame = view.bounds
+        gradient.frame = importContainer.bounds
     }
 
-    private func buildInterface() {
-        view.backgroundColor = UIColor(red: 0.035, green: 0.065, blue: 0.12, alpha: 1)
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        guard !isClosing else { return }
+        isCancelled = true
+        transferModel?.cancelTransfer()
+        transferModel?.teardown()
+        transferModel = nil
+        if let staging = stagingDirectory {
+            localStore?.discardStagingDirectory(staging)
+            stagingDirectory = nil
+        }
+        cleanupSession()
+    }
+
+    // MARK: - Import UI
+
+    private func buildImportInterface() {
+        view.backgroundColor = UIColor(red: 0.93, green: 0.96, blue: 0.98, alpha: 1)
+        importContainer.frame = view.bounds
+        importContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(importContainer)
+
         gradient.colors = [
-            UIColor(red: 0.035, green: 0.09, blue: 0.17, alpha: 1).cgColor,
-            UIColor(red: 0.055, green: 0.12, blue: 0.21, alpha: 1).cgColor,
-            UIColor(red: 0.025, green: 0.045, blue: 0.09, alpha: 1).cgColor
+            UIColor(red: 0.89, green: 0.94, blue: 0.98, alpha: 1).cgColor,
+            UIColor(red: 0.91, green: 0.96, blue: 0.93, alpha: 1).cgColor,
+            UIColor(red: 0.96, green: 0.95, blue: 0.91, alpha: 1).cgColor
         ]
         gradient.startPoint = CGPoint(x: 0, y: 0)
         gradient.endPoint = CGPoint(x: 1, y: 1)
-        view.layer.insertSublayer(gradient, at: 0)
+        importContainer.layer.insertSublayer(gradient, at: 0)
 
-        let brand = UIImageView(image: UIImage(systemName: "point.3.connected.trianglepath.dotted"))
-        brand.tintColor = accent
-        brand.contentMode = .scaleAspectFit
-        brand.translatesAutoresizingMaskIntoConstraints = false
-        brand.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        brand.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        let icon = UIImageView(image: UIImage(systemName: "point.3.connected.trianglepath.dotted"))
+        icon.tintColor = blue
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
         titleLabel.text = "Ecosys"
-        titleLabel.font = .systemFont(ofSize: 28, weight: .bold)
-        titleLabel.textColor = .white
-        subtitleLabel.text = "PRIVAT. DIREKT. DEINS."
-        subtitleLabel.font = .systemFont(ofSize: 10, weight: .bold)
-        subtitleLabel.textColor = accent
+        titleLabel.font = .systemFont(ofSize: 26, weight: .bold)
+        titleLabel.textColor = ink
+
+        let titleRow = UIStackView(arrangedSubviews: [icon, titleLabel])
+        titleRow.axis = .horizontal
+        titleRow.alignment = .center
+        titleRow.spacing = 8
+
         subtitleLabel.attributedText = NSAttributedString(
-            string: "PRIVAT. DIREKT. DEINS.",
-            attributes: [.kern: 2]
+            string: "PRIVAT. DIREKT. DEINS. · FILESHEET-TRANSFER",
+            attributes: [.kern: 1.2]
         )
+        subtitleLabel.font = .systemFont(ofSize: 10, weight: .bold)
+        subtitleLabel.textColor = ink.withAlphaComponent(0.6)
 
-        statusLabel.text = "Geteilte Inhalte werden sicher importiert …"
-        statusLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        statusLabel.textColor = muted
-        statusLabel.numberOfLines = 0
-
-        contentLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        contentLabel.textColor = .white
-        contentLabel.numberOfLines = 0
-        contentCard.layer.cornerRadius = 20
-        contentCard.clipsToBounds = true
-        contentCard.layer.borderWidth = 1
-        contentCard.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
-        contentCard.contentView.addSubview(contentLabel)
-        contentLabel.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            contentLabel.leadingAnchor.constraint(equalTo: contentCard.contentView.leadingAnchor, constant: 18),
-            contentLabel.trailingAnchor.constraint(equalTo: contentCard.contentView.trailingAnchor, constant: -18),
-            contentLabel.topAnchor.constraint(equalTo: contentCard.contentView.topAnchor, constant: 18),
-            contentLabel.bottomAnchor.constraint(equalTo: contentCard.contentView.bottomAnchor, constant: -18)
-        ])
-
-        shieldView.tintColor = accent
-        shieldView.contentMode = .scaleAspectFit
-        shieldView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
-
-        let securityTitle = UILabel()
-        securityTitle.text = "Sichere Übergabe an die Haupt-App"
-        securityTitle.font = .systemFont(ofSize: 14, weight: .semibold)
-        securityTitle.textColor = .white
-        let securityDetail = UILabel()
-        securityDetail.text = "Inhalte liegen nur im geschützten Ecosys-App-Group-Ordner. Geräteauswahl, Noise-XX-Handshake, SAS-Bestätigung und Dateiübertragung finden ausschließlich in der Ecosys-Haupt-App statt."
-        securityDetail.font = .systemFont(ofSize: 12)
-        securityDetail.textColor = muted
-        securityDetail.numberOfLines = 0
-        let securityStack = UIStackView(arrangedSubviews: [securityTitle, securityDetail])
-        securityStack.axis = .vertical
-        securityStack.spacing = 4
-        let securityRow = UIStackView(arrangedSubviews: [shieldView, securityStack])
-        securityRow.axis = .horizontal
-        securityRow.alignment = .center
-        securityRow.spacing = 12
-        securityRow.translatesAutoresizingMaskIntoConstraints = false
-        securityCard.layer.cornerRadius = 18
-        securityCard.clipsToBounds = true
-        securityCard.contentView.addSubview(securityRow)
-        NSLayoutConstraint.activate([
-            securityRow.leadingAnchor.constraint(equalTo: securityCard.contentView.leadingAnchor, constant: 16),
-            securityRow.trailingAnchor.constraint(equalTo: securityCard.contentView.trailingAnchor, constant: -16),
-            securityRow.topAnchor.constraint(equalTo: securityCard.contentView.topAnchor, constant: 14),
-            securityRow.bottomAnchor.constraint(equalTo: securityCard.contentView.bottomAnchor, constant: -14),
-            shieldView.widthAnchor.constraint(equalToConstant: 30),
-            shieldView.heightAnchor.constraint(equalToConstant: 30)
-        ])
-
-        spinner.color = accent
+        spinner.color = blue
         spinner.startAnimating()
 
-        styleButton(openButton, title: "In Ecosys öffnen", symbol: "arrow.up.forward.app.fill")
-        openButton.isEnabled = false
-        openButton.alpha = 0.48
-        openButton.addTarget(self, action: #selector(openHostApp), for: .touchUpInside)
+        statusLabel.text = "Inhalte werden vorbereitet …"
+        statusLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        statusLabel.textColor = ink.withAlphaComponent(0.82)
+        statusLabel.numberOfLines = 0
+        statusLabel.textAlignment = .center
 
-        styleButton(panicButton, title: "Panik · Auftrag löschen", symbol: "xmark.shield.fill", destructive: true)
-        panicButton.addTarget(self, action: #selector(panic), for: .touchUpInside)
-
-        closeButton.setTitle("Schließen · Auftrag bleibt erhalten", for: .normal)
-        closeButton.setTitleColor(muted, for: .normal)
-        closeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        closeButton.addTarget(self, action: #selector(closeShare), for: .touchUpInside)
-
-        hintLabel.text = "Die Haupt-App übernimmt den Auftrag auch dann, wenn sie vorher nicht geöffnet war. Schließen löscht den vorbereiteten Auftrag nicht."
+        hintLabel.text = "Kleine Übertragung direkt im Filesheet per Bluetooth: maximal \(limits.maxItems) Inhalte, \(formatLimit(limits.maxFileBytes)) pro Datei und \(formatLimit(limits.maxTotalBytes)) gesamt. Die Ecosys-App muss nicht geöffnet werden."
         hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        hintLabel.textColor = muted.withAlphaComponent(0.8)
+        hintLabel.textColor = ink.withAlphaComponent(0.55)
         hintLabel.numberOfLines = 0
         hintLabel.textAlignment = .center
 
-        let brandRow = UIStackView(arrangedSubviews: [brand, titleLabel])
-        brandRow.axis = .horizontal
-        brandRow.alignment = .center
-        brandRow.spacing = 10
-        let header = UIStackView(arrangedSubviews: [brandRow, subtitleLabel])
-        header.axis = .vertical
-        header.spacing = 5
+        cancelButton.setTitle("Abbrechen", for: .normal)
+        cancelButton.setTitleColor(.systemRed, for: .normal)
+        cancelButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        cancelButton.addTarget(self, action: #selector(closeWithoutTransfer), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [
-            header, statusLabel, spinner, contentCard, securityCard, openButton, hintLabel, panicButton, closeButton
-        ])
+        let stack = UIStackView(arrangedSubviews: [titleRow, subtitleLabel, spinner, statusLabel, hintLabel, cancelButton])
         stack.axis = .vertical
-        stack.alignment = .fill
-        stack.spacing = 16
-        stack.setCustomSpacing(26, after: header)
-        stack.setCustomSpacing(8, after: statusLabel)
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.setCustomSpacing(4, after: titleRow)
+        stack.setCustomSpacing(18, after: subtitleLabel)
+        stack.setCustomSpacing(8, after: spinner)
+        stack.setCustomSpacing(22, after: hintLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.alwaysBounceVertical = true
-        scrollView.showsVerticalScrollIndicator = false
-        view.addSubview(scrollView)
-        scrollView.addSubview(stack)
+        importContainer.addSubview(stack)
         NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 22),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -12),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -44),
-            openButton.heightAnchor.constraint(equalToConstant: 52),
-            panicButton.heightAnchor.constraint(equalToConstant: 48)
+            stack.centerYAnchor.constraint(equalTo: importContainer.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: importContainer.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: importContainer.trailingAnchor, constant: -28)
         ])
-        stack.alpha = 0
-        stack.transform = CGAffineTransform(translationX: 0, y: 14)
-        UIView.animate(withDuration: 0.45, delay: 0.03, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3) {
-            stack.alpha = 1
-            stack.transform = .identity
-        }
     }
 
-    private func styleButton(_ button: UIButton, title: String, symbol: String, destructive: Bool = false) {
-        var config = UIButton.Configuration.filled()
-        config.title = title
-        config.image = UIImage(systemName: symbol)
-        config.imagePadding = 9
-        config.cornerStyle = .large
-        config.baseBackgroundColor = destructive
-            ? UIColor.systemRed.withAlphaComponent(0.18)
-            : UIColor(red: 0.12, green: 0.48, blue: 0.68, alpha: 1)
-        config.baseForegroundColor = destructive ? UIColor.systemRed : .white
-        button.configuration = config
-        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+    private func formatLimit(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: bytes)
     }
 
     // MARK: - Import orchestration (main actor)
@@ -220,15 +153,15 @@ final class ShareViewController: UIViewController {
             finishImport(error: "Kein teilbarer Inhalt gefunden.")
             return
         }
-        guard providers.count <= ShareHandoffConstants.maxItems else {
-            finishImport(error: "Es wurden zu viele Inhalte ausgewählt (maximal \(ShareHandoffConstants.maxItems)).")
+        guard providers.count <= limits.maxItems else {
+            finishImport(error: "Es wurden zu viele Inhalte ausgewählt (maximal \(limits.maxItems)).")
             return
         }
         do {
-            let store = try ShareInboxStore()
-            store.purgeStaleStagingDirectories()
+            let (store, session) = try makeSessionStore()
+            localStore = store
+            sessionDirectory = session
             let staging = try store.createStagingDirectory()
-            inboxStore = store
             stagingDirectory = staging
             processNextProvider()
         } catch {
@@ -242,25 +175,25 @@ final class ShareViewController: UIViewController {
             finalizeImport()
             return
         }
-        guard let store = inboxStore, let staging = stagingDirectory else {
-            finishImport(error: ShareHandoffError.appGroupUnavailable.localizedDescription)
+        guard let store = localStore, let staging = stagingDirectory else {
+            finishImport(error: "Der temporäre Übergabeordner ist nicht verfügbar.")
             return
         }
         let provider = providersToImport[currentProviderIndex]
         let index = currentProviderIndex
 
-        Self.importProvider(provider: provider, index: index, staging: staging, store: store) { [weak self] result in
+        Self.importProvider(provider: provider, index: index, staging: staging, store: store, limits: limits) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self, !self.isCancelled else { return }
+                guard let self, !self.isCancelled, !self.hasShownImportError else { return }
                 switch result {
                 case .success(let item):
                     let nextTotal = self.totalImportedBytes + item.byteCount
-                    guard self.importedItems.count < ShareHandoffConstants.maxItems else {
-                        self.finishImport(error: ShareHandoffError.tooManyItems.localizedDescription)
+                    guard self.importedItems.count < self.limits.maxItems else {
+                        self.finishImport(error: "Es wurden zu viele Inhalte ausgewählt (maximal \(self.limits.maxItems)).")
                         return
                     }
-                    guard nextTotal <= ShareHandoffConstants.maxTotalBytes else {
-                        self.finishImport(error: ShareHandoffError.totalTooLarge.localizedDescription)
+                    guard nextTotal <= self.limits.maxTotalBytes else {
+                        self.finishImport(error: ShareOutgoingJobError.totalTooLarge(self.limits.maxTotalBytes).localizedDescription)
                         return
                     }
                     self.importedItems.append(item)
@@ -279,11 +212,11 @@ final class ShareViewController: UIViewController {
     private func updateImportProgress() {
         let processed = currentProviderIndex
         let total = providersToImport.count
-        statusLabel.text = "Inhalte werden geprüft und sicher importiert (\(min(processed + 1, total)) von \(total)) …"
+        statusLabel.text = "Inhalte werden geprüft und vorbereitet (\(min(processed + 1, total)) von \(total)) …"
     }
 
     private func finalizeImport() {
-        guard !isCancelled, let store = inboxStore, let staging = stagingDirectory else { return }
+        guard !isCancelled, let store = localStore, let staging = stagingDirectory else { return }
         guard !importedItems.isEmpty else {
             finishImport(error: "Kein unterstützter Datei-, Bild- oder Textinhalt gefunden.")
             return
@@ -296,37 +229,94 @@ final class ShareViewController: UIViewController {
         )
         do {
             try ShareHandoffValidator.validate(manifest)
+            guard manifest.totalBytes <= limits.maxTotalBytes else {
+                throw ShareOutgoingJobError.totalTooLarge(limits.maxTotalBytes)
+            }
             try store.finalizeStagingDirectory(staging, manifest: manifest)
             stagingDirectory = nil
-            pendingTransferID = manifest.transferId
-            spinner.stopAnimating()
-            statusLabel.text = "Auftrag übernommen. Übergabe an die Ecosys-Haupt-App ist vorbereitet."
-            let lines = manifest.items.map { item -> String in
-                let size = ByteCountFormatter.string(fromByteCount: item.byteCount, countStyle: .file)
-                return "• \(item.fileName) · \(size)"
+            let claim = store.claimNextJob(preferredTransferId: manifest.transferId)
+            guard let job = claim.job else {
+                store.deletePendingJob(transferId: manifest.transferId)
+                throw ShareHandoffError.ioFailure
             }
-            contentLabel.text = lines.joined(separator: "\n")
-            openButton.isEnabled = true
-            openButton.alpha = 1
-            hintLabel.text = "Wähle in der Ecosys-Haupt-App das Zielgerät. Schließen löscht den Auftrag nicht."
-            attemptOpenHostAppIfNeeded()
+            showTransfer(job)
         } catch {
             finishImport(error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
     }
 
     private func finishImport(error: String) {
+        guard !hasShownImportError else { return }
+        hasShownImportError = true
         spinner.stopAnimating()
-        if let store = inboxStore, let staging = stagingDirectory {
-            store.discardStagingDirectory(staging)
+        if let staging = stagingDirectory {
+            localStore?.discardStagingDirectory(staging)
+            stagingDirectory = nil
         }
-        stagingDirectory = nil
         importedItems = []
         totalImportedBytes = 0
         statusLabel.text = error
-        contentLabel.text = "Es wurde nichts an die Haupt-App übergeben."
-        openButton.isEnabled = false
-        openButton.alpha = 0.48
+        statusLabel.textColor = .systemRed
+        cancelButton.setTitle("Schließen", for: .normal)
+        hintLabel.text = "Es wurde nichts übertragen. Tippe auf „Schließen“, um zum Filesheet zurückzukehren."
+    }
+
+    // MARK: - Transfer view handoff
+
+    private func showTransfer(_ job: ClaimedShareJob) {
+        spinner.stopAnimating()
+        let bluetooth = BluetoothManager(restoreIdentifiers: false)
+        let model = ShareSheetTransferModel(job: job, bluetooth: bluetooth)
+        model.onDone = { [weak self] in self?.closeShare(cancelled: false) }
+        model.onCancel = { [weak self] in self?.closeShare(cancelled: true) }
+        transferModel = model
+
+        let host = UIHostingController(rootView: ShareSheetTransferView(model: model))
+        host.view.backgroundColor = .clear
+        addChild(host)
+        importContainer.removeFromSuperview()
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
+        hostingController = host
+        model.start()
+    }
+
+    private func makeSessionStore() throws -> (store: ShareInboxStore, session: URL) {
+        let manager = FileManager.default
+        let base = manager.temporaryDirectory.appendingPathComponent("EcosysShareSessions", isDirectory: true)
+        try manager.createDirectory(at: base, withIntermediateDirectories: true)
+        let cutoff = Date().addingTimeInterval(-3600)
+        if let entries = try? manager.contentsOfDirectory(
+            at: base,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: []
+        ) {
+            for entry in entries {
+                let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let modified, modified < cutoff {
+                    try? manager.removeItem(at: entry)
+                }
+            }
+        }
+        let session = base.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
+        try manager.createDirectory(at: session, withIntermediateDirectories: false)
+        let store = try ShareInboxStore(rootURL: session.appendingPathComponent("Inbox", isDirectory: true))
+        return (store, session)
+    }
+
+    private func cleanupSession() {
+        if let directory = sessionDirectory {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        sessionDirectory = nil
+        localStore = nil
     }
 
     // MARK: - Background provider import (no UI work on provider queues)
@@ -336,6 +326,7 @@ final class ShareViewController: UIViewController {
         index: Int,
         staging: URL,
         store: ShareInboxStore,
+        limits: ShareOutgoingLimits,
         completion: @escaping (Result<ShareHandoffItem, Error>) -> Void
     ) {
         let fileLikeTypes = provider.registeredTypeIdentifiers.filter { isFileLikeType($0) }
@@ -349,7 +340,8 @@ final class ShareViewController: UIViewController {
                             typeIdentifier: fileType,
                             index: index,
                             staging: staging,
-                            store: store
+                            store: store,
+                            limits: limits
                         )
                     }
                     DispatchQueue.main.async { completion(result) }
@@ -362,6 +354,7 @@ final class ShareViewController: UIViewController {
                         index: index,
                         staging: staging,
                         store: store,
+                        limits: limits,
                         completion: completion
                     )
                 }
@@ -373,6 +366,7 @@ final class ShareViewController: UIViewController {
             index: index,
             staging: staging,
             store: store,
+            limits: limits,
             completion: completion
         )
     }
@@ -382,6 +376,7 @@ final class ShareViewController: UIViewController {
         index: Int,
         staging: URL,
         store: ShareInboxStore,
+        limits: ShareOutgoingLimits,
         completion: @escaping (Result<ShareHandoffItem, Error>) -> Void
     ) {
         // 1. A provider may only expose a file URL.
@@ -402,7 +397,8 @@ final class ShareViewController: UIViewController {
                         typeIdentifier: provider.registeredTypeIdentifiers.first ?? UTType.data.identifier,
                         index: index,
                         staging: staging,
-                        store: store
+                        store: store,
+                        limits: limits
                     )
                 }
                 DispatchQueue.main.async { completion(result) }
@@ -428,7 +424,7 @@ final class ShareViewController: UIViewController {
                         throw ShareHandoffError.missingFile
                     }
                     guard Int64(data.count) <= ShareHandoffConstants.maxTextBytes else {
-                        throw ShareHandoffError.itemTooLarge
+                        throw ShareOutgoingJobError.itemTooLarge(ShareHandoffConstants.maxTextBytes)
                     }
                     let itemID = UUID().uuidString.lowercased()
                     let destination = try store.stagedItemURL(in: staging, itemID: itemID)
@@ -466,8 +462,8 @@ final class ShareViewController: UIViewController {
                 return
             }
             let result = Result<ShareHandoffItem, Error> {
-                guard Int64(data.count) <= ShareHandoffConstants.maxFileBytes else {
-                    throw ShareHandoffError.itemTooLarge
+                guard Int64(data.count) <= limits.maxFileBytes else {
+                    throw ShareOutgoingJobError.itemTooLarge(limits.maxFileBytes)
                 }
                 let type = UTType(dataType)
                 let fallbackExt = type?.preferredFilenameExtension ?? "bin"
@@ -483,7 +479,7 @@ final class ShareViewController: UIViewController {
                 let written = try ShareHandoffFileIO.writeBounded(
                     data,
                     to: destination,
-                    maxBytes: ShareHandoffConstants.maxFileBytes
+                    maxBytes: limits.maxFileBytes
                 )
                 return ShareHandoffItem(
                     id: itemID,
@@ -524,7 +520,8 @@ final class ShareViewController: UIViewController {
         typeIdentifier: String,
         index: Int,
         staging: URL,
-        store: ShareInboxStore
+        store: ShareInboxStore,
+        limits: ShareOutgoingLimits
     ) throws -> ShareHandoffItem {
         let type = UTType(typeIdentifier)
         let fallbackExt = type?.preferredFilenameExtension
@@ -540,7 +537,7 @@ final class ShareViewController: UIViewController {
         let written = try ShareHandoffFileIO.copyBounded(
             from: sourceURL,
             to: destination,
-            maxBytes: ShareHandoffConstants.maxFileBytes
+            maxBytes: limits.maxFileBytes
         )
         return ShareHandoffItem(
             id: itemID,
@@ -554,71 +551,34 @@ final class ShareViewController: UIViewController {
 
     // MARK: - Actions
 
-    private func hostAppURL() -> URL? {
-        guard let transferID = pendingTransferID,
-              ShareHandoffValidator.isValidTransferID(transferID) else {
-            return nil
-        }
-        var components = URLComponents()
-        components.scheme = "ecosys"
-        components.host = "transfer"
-        components.path = "/\(transferID)"
-        return components.url
+    @objc private func closeWithoutTransfer() {
+        closeShare(cancelled: true)
     }
 
-    private func attemptOpenHostAppIfNeeded() {
-        guard !hasAttemptedAutoOpen else { return }
-        hasAttemptedAutoOpen = true
-        guard let url = hostAppURL() else { return }
-        // Best effort only. iOS does not guarantee that a Share Extension may
-        // open its containing app; the App Group job remains pending either way
-        // and is picked up the next time the main app becomes active.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, !self.isCancelled else { return }
-            self.extensionContext?.open(url, completionHandler: { _ in })
-        }
-    }
-
-    @objc private func openHostApp() {
-        guard let url = hostAppURL() else { return }
-        extensionContext?.open(url, completionHandler: { [weak self] success in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if !success {
-                    self.hintLabel.text = "iOS hat das automatische Öffnen nicht erlaubt. Öffne die Ecosys-App manuell; der Auftrag wartet dort sicher."
-                }
-            }
-        })
-    }
-
-    @objc private func closeShare() {
+    private func closeShare(cancelled: Bool) {
+        guard !isClosing else { return }
+        isClosing = true
         isCancelled = true
-        // Closing must keep a finalized pending job. Only an unfinished staging
-        // directory is cleaned up here.
-        if pendingTransferID == nil, let store = inboxStore, let staging = stagingDirectory {
-            store.discardStagingDirectory(staging)
+        if let staging = stagingDirectory {
+            localStore?.discardStagingDirectory(staging)
+            stagingDirectory = nil
         }
-        stagingDirectory = nil
-        extensionContext?.completeRequest(returningItems: nil)
-    }
-
-    @objc private func panic() {
-        isCancelled = true
-        if let store = inboxStore {
-            if let staging = stagingDirectory {
-                store.discardStagingDirectory(staging)
-            }
-            if let transferID = pendingTransferID {
-                // Only delete a job that is still pending. A job already claimed
-                // by the main app belongs to the main app's transfer coordinator.
-                store.deletePendingJob(transferId: transferID)
-            }
+        transferModel?.cancelTransfer()
+        transferModel?.teardown()
+        transferModel = nil
+        hostingController?.willMove(toParent: nil)
+        hostingController?.view.removeFromSuperview()
+        hostingController?.removeFromParent()
+        hostingController = nil
+        cleanupSession()
+        if cancelled {
+            extensionContext?.cancelRequest(withError: NSError(
+                domain: "EcosysShare",
+                code: NSUserCancelledError,
+                userInfo: [NSLocalizedDescriptionKey: "Der Nutzer hat den Transfer abgebrochen."]
+            ))
+        } else {
+            extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         }
-        stagingDirectory = nil
-        pendingTransferID = nil
-        importedItems = []
-        totalImportedBytes = 0
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        extensionContext?.cancelRequest(withError: NSError(domain: "EcosysShare", code: NSUserCancelledError))
     }
 }

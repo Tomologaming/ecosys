@@ -41,7 +41,7 @@ protocol.
 | Platform | Rust binding and protected identity | Live Noise pairing | Authenticated application frames |
 |---|---|---|---|
 | Android | Implemented (JNI + Keystore) | Implemented over RFCOMM | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, receive-side UI routing, encrypted text/receipts and consent-gated file send/receive implemented |
-| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, encrypted text send, delivery receipts and iPhone-to-iPhone Share-Sheet file transfer with Swift BLE fragmentation (source/unit tests; Xcode/CI and physical validation pending) |
+| iOS/iPadOS | Implemented (C ABI + Keychain) | Implemented over CoreBluetooth | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, encrypted text send, delivery receipts and iPhone-to-iPhone Share-Sheet file transfer with Swift BLE fragmentation (compact Share Extension foreground view without App Group, in-app file picker with explicit „Jetzt teilen“, 15-minute SAS skip rule for pinned keys; source/unit tests, Xcode/CI and physical validation pending) |
 | Windows | Implemented (C ABI + .NET + DPAPI) | Implemented over RFCOMM and BLE GATT | Authenticated frames + `ecosys/1` validation, peer binding, replay protection, receive-side UI routing, encrypted text/receipts, BLE fragmentation and consent-gated file send/receive over RFCOMM and BLE implemented |
 | Web | None | Not implemented | Disabled |
 

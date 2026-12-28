@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 struct ContentView: View {
@@ -7,6 +8,8 @@ struct ContentView: View {
     @StateObject private var transferCoordinator: ShareTransferCoordinator
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @State private var draftMessage = ""
+    @State private var isFileImporterPresented = false
+    @State private var fileSelectionError: String?
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -28,6 +31,7 @@ struct ContentView: View {
                     hero
                     statusCard
                     TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
+                    fileSendSection
                     securityCard
                     deviceCard
                     if !transferCoordinator.isTransferFlowActive {
@@ -53,8 +57,102 @@ struct ContentView: View {
                 transferCoordinator.handleScenePhaseActive()
             }
         }
-        .onOpenURL { url in
-            transferCoordinator.handleIncomingURL(url)
+        .fileImporter(
+            isPresented: $isFileImporterPresented,
+            allowedContentTypes: [.data, .content],
+            allowsMultipleSelection: true,
+            onCompletion: handleFileSelection
+        )
+    }
+
+    // MARK: - In-app file selection
+
+    private var isFileSendBusy: Bool {
+        transferCoordinator.isTransferFlowActive || transferCoordinator.isPreparingFiles
+    }
+
+    private var fileSendSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("DATEIEN SENDEN")
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt per Bluetooth.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(ink.opacity(0.68))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    tapHaptic()
+                    fileSelectionError = nil
+                    isFileImporterPresented = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "folder.fill.badge.plus")
+                        Text("Dateien auswählen")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(17)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        LinearGradient(
+                            colors: isFileSendBusy
+                                ? [Color(red: 0.55, green: 0.62, blue: 0.60), Color(red: 0.45, green: 0.53, blue: 0.51)]
+                                : [blue, Color(red: 0.13, green: 0.38, blue: 0.70)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isFileSendBusy)
+                .opacity(isFileSendBusy ? 0.6 : 1)
+                .accessibilityHint("Öffnet die Dateiauswahl. Die Dateien werden nur verschlüsselt per Bluetooth übertragen.")
+
+                if transferCoordinator.isPreparingFiles {
+                    HStack(spacing: 9) {
+                        ProgressView().tint(blue)
+                        Text("Dateien werden geprüft und vorbereitet…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ink.opacity(0.7))
+                    }
+                }
+
+                if let message = fileSelectionError ?? transferCoordinator.prepareError {
+                    Text(message)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text(transferCoordinator.isTransferFlowActive
+                     ? "Während einer laufenden Übertragung ist die Dateiauswahl gesperrt."
+                     : "Danach wählst du das Zielgerät. Bei einem neuen Gerät wird der Sicherheitscode auf beiden Geräten verglichen; erst mit „Jetzt teilen“ startet die Übertragung.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ink.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
+    }
+
+    private func handleFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            fileSelectionError = nil
+            tapHaptic()
+            transferCoordinator.prepareInAppFiles(urls)
+        case .failure(let error):
+            let nsError = error as NSError
+            if (nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) || error is CancellationError {
+                return
+            }
+            fileSelectionError = error.localizedDescription
         }
     }
 

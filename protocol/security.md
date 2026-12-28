@@ -139,17 +139,24 @@ Validated receive-side hello, text and delivery-receipt messages are displayed o
 
 The iPhone-to-iPhone path is implemented in source and adds the following security controls:
 
-- The Share Extension only stages selected files/images/text in the App Group container
-  `group.com.tomologaming.ecosys` with a validated manifest, bounded copies, SHA-256 hashes,
-  unsafe-filename/path/symlink rejection and atomic move from staging to pending. It never
-  uses Bluetooth or Noise.
-- The main app claims a pending job exactly once, revalidates manifest and file hashes, and
-  deletes temporary handoff data after success or explicit cancellation. Duplicate transfer
-  IDs and duplicate claims are rejected; closing the Share Sheet keeps a finalized job.
-- Device selection, Noise-XX handshake, SAS comparison and explicit confirm/reject are in
-  the main app. Unknown Noise static keys require explicit mutual SAS confirmation; pinned
-  Noise static keys may use the secure reconnect path. Bluetooth identifiers are discovery
-  and rate-limit keys only.
+- No App Group is used. The Share Extension stages selected files/images/text in its own
+  private temporary session directory with a validated manifest, bounded copies, SHA-256
+  hashes, unsafe-filename/path/symlink rejection and atomic move from staging to pending,
+  then runs the whole transfer itself in the foreground inside a compact SwiftUI view
+  (device selection, Noise XX, SAS, explicit „Jetzt teilen“ button, progress warning). The
+  session directory is deleted when the sheet closes; closing or leaving the sheet aborts
+  the transfer. The main app separately stages files picked via `.fileImporter` in
+  `Application Support/Ecosys/OutgoingInbox` (same layout, no App Group), claims the job
+  exactly once, revalidates manifest and hashes, and deletes temporary data after success
+  or explicit cancellation.
+- In both entry points unknown Noise static keys require explicit mutual SAS confirmation;
+  pinned Noise static keys skip SAS only within a 15-minute window after the last
+  successful authorization (`IOSNoiseTrustPolicy` + local `IOSNoiseTrustRecencyStore`,
+  recorded only after `authorize`). A missing stored key, expired window or future
+  timestamp always requires SAS. Bluetooth identifiers are discovery and rate-limit keys
+  only.
+- The Share Extension has its own foreground limits (10 items, 10 MiB per file, 10 MiB
+  total); the main app allows 32 items, 100 MiB per file and 512 MiB total.
 - File data is exchanged only when `canSend`, authenticated Noise frames and an active
   authenticated session are all present. `IOSFileTransferAuthorization` centralizes this
   gate. The Rust core validates/encodes `file.*` envelopes and binds sender IDs to the
@@ -177,8 +184,9 @@ The iPhone-to-iPhone path is implemented in source and adds the following securi
   files; mid-file resume is not part of the protocol.
 - ActivityKit Live Activity updates are display-only and do not guarantee background
   execution. iOS may throttle updates or suspend/terminate the app; background operation
-  is best effort without private APIs. The Share Extension's attempt to open the app is
-  best effort; the App Group job is durable for the next app launch/foreground/URL open.
+  is best effort without private APIs. The Share Extension has no App Group handoff and no
+  host-app launch: it transfers only in the foreground and cleans up its private session
+  directory on close. The Live Activity cancel fallback uses `UserDefaults.standard`.
 - Physical iPhone-to-iPhone validation (including background suspension, real CoreBluetooth
   ATT limits and Live Activity behavior) and Xcode/iOS CI compilation have not been
   performed in the implementation workspace; see `docs/ios-share-sheet-file-transfer.md`.

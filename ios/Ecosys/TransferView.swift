@@ -12,7 +12,7 @@ struct TransferView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("SHARE-SHEET-DATEIÜBERTRAGUNG")
+            sectionLabel("DATEIÜBERTRAGUNG")
             outgoingCard
             incomingCard
         }
@@ -46,37 +46,21 @@ struct TransferView: View {
     }
 
     private var idleContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: "square.and.arrow.up.on.square.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(blue)
-                    .frame(width: 42, height: 42)
-                    .liquidGlass(cornerRadius: 14)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Bereit für Share-Sheet-Übertragungen")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ink)
-                    Text("Wähle in einer App Dateien, Bilder oder Text und öffne das Ecosys-Share-Sheet. Die Haupt-App übernimmt den sicheren Transfer.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.65))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Button {
-                coordinator.handleScenePhaseActive()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "tray.and.arrow.down.fill")
-                    Text("Share-Auftrag prüfen")
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
+        HStack(spacing: 12) {
+            Image(systemName: "square.and.arrow.up.on.square.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(blue)
+                .frame(width: 42, height: 42)
                 .liquidGlass(cornerRadius: 14)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Bereit für Dateiübertragungen")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ink)
+                Text("Wähle unten Dateien aus, um sie sicher an ein anderes Ecosys-Gerät zu senden. Eingehende Dateiangebote erscheinen hier.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ink.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(blue)
         }
     }
 
@@ -178,7 +162,7 @@ struct TransferView: View {
             EmptyView()
 
         case .claimed:
-            infoPill("Auftrag übernommen. Die sichere Übergabe wird vorbereitet.", symbol: "tray.and.arrow.down.fill", color: blue)
+            infoPill("Dateien werden vorbereitet. Die Gerätesuche startet gleich.", symbol: "tray.and.arrow.down.fill", color: blue)
 
         case .scanning:
             scanContent
@@ -210,13 +194,22 @@ struct TransferView: View {
             sasContent(code: code, deviceName: deviceName)
 
         case .authenticated(let name):
-            VStack(alignment: .leading, spacing: 9) {
-                infoPill("Sichere Noise-XX-Sitzung mit \(name) authentifiziert. Dateien werden nur über diesen verschlüsselten Kanal gesendet.", symbol: "lock.shield.fill", color: green)
-                cancelButton(title: "Transfer abbrechen")
+            VStack(alignment: .leading, spacing: 10) {
+                infoPill("Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, wird die Übertragung gestartet.", symbol: "lock.shield.fill", color: green)
+                shareNowButton()
+                Button {
+                    coordinator.rescanForDevice()
+                } label: {
+                    actionLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(blue)
+                cancelButton(title: "Abbrechen")
             }
 
         case .transferring:
             VStack(alignment: .leading, spacing: 9) {
+                warningBanner("App nicht schließen und Bildschirm nicht sperren – sonst bricht die Übertragung ab.")
                 infoPill("Datei wird übertragen. Jeder Datenblock benötigt eine authentifizierte Anwendungsbestätigung.", symbol: "arrow.up.doc.fill", color: blue)
                 cancelButton(title: "Transfer abbrechen")
             }
@@ -424,6 +417,53 @@ struct TransferView: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    private func shareNowButton() -> some View {
+        Button {
+            coordinator.beginTransferFromUser()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "paperplane.fill")
+                Text("Jetzt teilen")
+                Spacer(minLength: 0)
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 12, weight: .bold))
+            }
+            .font(.system(size: 17, weight: .bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 17)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [blue, Color(red: 0.13, green: 0.38, blue: 0.70)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!bluetooth.canSend)
+        .opacity(bluetooth.canSend ? 1 : 0.55)
+        .accessibilityHint("Startet die verschlüsselte Dateiübertragung an das ausgewählte Gerät.")
+    }
+
+    private func warningBanner(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(orange)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ink.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private func infoPill(_ text: String, symbol: String, color: Color) -> some View {

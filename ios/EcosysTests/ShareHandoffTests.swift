@@ -142,8 +142,15 @@ final class ShareHandoffTests: XCTestCase {
 
     // MARK: - File IO limits
 
-    func testCancelChannelUsesSameAppGroupAsHandoff() {
-        XCTAssertEqual(TransferActivityCancelChannel.appGroupIdentifier, ShareHandoffConstants.appGroupIdentifier)
+    func testCancelChannelRoundTripsThroughStandardDefaults() {
+        let key = TransferActivityCancelChannel.defaultsKey
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        TransferActivityCancelChannel.requestCancel(jobID: "job-123")
+        XCTAssertEqual(TransferActivityCancelChannel.consumePendingCancel(), "job-123")
+        XCTAssertNil(TransferActivityCancelChannel.consumePendingCancel())
+        TransferActivityCancelChannel.requestCancel(jobID: "")
+        XCTAssertNil(TransferActivityCancelChannel.consumePendingCancel())
     }
 
     func testBoundedCopyAndWriteEnforceLimitsAndCleanUp() throws {
@@ -320,6 +327,88 @@ final class ShareHandoffTests: XCTestCase {
             XCTAssertEqual(error as? ShareHandoffError, .invalidItemID)
         }
         store.discardStagingDirectory(staging)
+    }
+
+    // MARK: - Local outgoing job builder (no App Group)
+
+    func testOutgoingJobBuilderStagesFilesWithHashNamesAndLimits() throws {
+        let store = try ShareInboxStore(rootURL: tempRoot.appendingPathComponent("Outbox"))
+        let first = tempRoot.appendingPathComponent("report.pdf")
+        let second = tempRoot.appendingPathComponent("foto 1.JPG")
+        let firstData = Data("pdf-bytes".utf8)
+        let secondData = Data("jpeg-bytes".utf8)
+        try firstData.write(to: first)
+        try secondData.write(to: second)
+
+        let job = try ShareOutgoingJobBuilder.stageFiles(urls: [first, second], store: store, limits: .app)
+        XCTAssertEqual(job.manifest.items.count, 2)
+        XCTAssertEqual(job.manifest.items[0].fileName, "report.pdf")
+        XCTAssertEqual(job.manifest.items[1].fileName, "foto 1.JPG")
+        XCTAssertEqual(job.manifest.items[0].contentType, "application/pdf")
+        XCTAssertEqual(job.manifest.items[1].contentType, "image/jpeg")
+        XCTAssertEqual(job.manifest.totalBytes, Int64(firstData.count + secondData.count))
+        XCTAssertEqual(try Data(contentsOf: job.itemURLs[0]), firstData)
+        XCTAssertEqual(try Data(contentsOf: job.itemURLs[1]), secondData)
+        XCTAssertEqual(job.manifest.items[0].sha256, ShareHandoffFileIO.sha256Hex(of: firstData))
+        XCTAssertNoThrow(try ShareHandoffValidator.validate(job.manifest))
+        XCTAssertNil(store.claimNextJob().job)
+        XCTAssertEqual(store.loadProcessingJob(transferId: job.manifest.transferId)?.manifest, job.manifest)
+    }
+
+    func testOutgoingJobBuilderRejectsEmptyTooManyAndTooLargeSelections() throws {
+        let outboxRoot = tempRoot.appendingPathComponent("Outbox")
+        let store = try ShareInboxStore(rootURL: outboxRoot)
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(urls: [], store: store, limits: .app)) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .noFiles)
+        }
+        let urls = (0..<3).map { index -> URL in
+            let url = tempRoot.appendingPathComponent("file-\(index).bin")
+            try? Data(repeating: UInt8(index + 1), count: 8).write(to: url)
+            return url
+        }
+        let tinyLimits = ShareOutgoingLimits(maxItems: 2, maxFileBytes: 16, maxTotalBytes: 24)
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(urls: urls, store: store, limits: tinyLimits)) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .tooManyItems(2))
+        }
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(
+            urls: [urls[0]],
+            store: store,
+            limits: ShareOutgoingLimits(maxItems: 10, maxFileBytes: 4, maxTotalBytes: 24)
+        )) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .itemTooLarge(4))
+        }
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(
+            urls: [urls[0], urls[1]],
+            store: store,
+            limits: ShareOutgoingLimits(maxItems: 10, maxFileBytes: 16, maxTotalBytes: 12)
+        )) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .totalTooLarge(12))
+        }
+        XCTAssertNil(store.claimNextJob().job)
+        let stagingRoot = outboxRoot.appendingPathComponent(ShareHandoffConstants.stagingDirectoryName, isDirectory: true)
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: stagingRoot.path)) ?? []
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testOutgoingJobBuilderRejectsFoldersAndSymlinks() throws {
+        let outboxRoot = tempRoot.appendingPathComponent("Outbox")
+        let store = try ShareInboxStore(rootURL: outboxRoot)
+        let folder = tempRoot.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(urls: [folder], store: store, limits: .app)) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .folderNotSupported("folder"))
+        }
+        let target = tempRoot.appendingPathComponent("target.txt")
+        try Data("target".utf8).write(to: target)
+        let link = tempRoot.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        XCTAssertThrowsError(try ShareOutgoingJobBuilder.stageFiles(urls: [link], store: store, limits: .app)) { error in
+            XCTAssertEqual(error as? ShareOutgoingJobError, .symlinkRejected("link.txt"))
+        }
+        XCTAssertNil(store.claimNextJob().job)
+        let stagingRoot = outboxRoot.appendingPathComponent(ShareHandoffConstants.stagingDirectoryName, isDirectory: true)
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: stagingRoot.path)) ?? []
+        XCTAssertTrue(leftovers.isEmpty)
     }
 
     // MARK: - Helpers

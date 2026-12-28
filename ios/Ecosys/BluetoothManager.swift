@@ -102,6 +102,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private let peerStore: KnownPeers
+    private let trustRecency = IOSNoiseTrustRecencyStore()
     private var central: CBCentralManager!
     private var connected: CBPeripheral?
     private var txCharacteristic: CBCharacteristic?
@@ -138,23 +139,24 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var incomingReassembler = BLEFragmentCodec.Reassembler()
     private var scanUsesServiceFilter = false
 
-    override init() {
+    /// The main app uses state restoration identifiers for background BLE.
+    /// The Share Extension runs foreground-only and opts out so both processes
+    /// never compete for the same CoreBluetooth restoration slot.
+    init(restoreIdentifiers: Bool = true) {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
         super.init()
         knownPeers = peerStore.list
         onSecurePayloadReceived = { [weak self] payload in
             self?.handleSecurePayload(payload)
         }
-        central = CBCentralManager(
-            delegate: self,
-            queue: .main,
-            options: [CBCentralManagerOptionRestoreIdentifierKey: BluetoothManager.centralRestoreIdentifier]
-        )
-        peripheralManager = CBPeripheralManager(
-            delegate: self,
-            queue: .main,
-            options: [CBPeripheralManagerOptionRestoreIdentifierKey: BluetoothManager.peripheralRestoreIdentifier]
-        )
+        let centralOptions: [String: Any]? = restoreIdentifiers
+            ? [CBCentralManagerOptionRestoreIdentifierKey: BluetoothManager.centralRestoreIdentifier]
+            : nil
+        let peripheralOptions: [String: Any]? = restoreIdentifiers
+            ? [CBPeripheralManagerOptionRestoreIdentifierKey: BluetoothManager.peripheralRestoreIdentifier]
+            : nil
+        central = CBCentralManager(delegate: self, queue: .main, options: centralOptions)
+        peripheralManager = CBPeripheralManager(delegate: self, queue: .main, options: peripheralOptions)
     }
 
     // MARK: - Scanning
@@ -570,18 +572,27 @@ final class BluetoothManager: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: pairingTimeout)
 
             let trustedKeys = try noiseIdentityStore.trustedStaticKeys()
-            if trustedKeys.contains(pending.remoteStaticKey) {
-                // A pinned peer proves its identity by sending the encrypted
-                // confirmation automatically. This also lets a peer that lost
-                // its pin during an interrupted first pairing recover safely.
+            let isPinned = trustedKeys.contains(pending.remoteStaticKey)
+            let nowMillis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+            let skipSAS = IOSNoiseTrustPolicy.canSkipSAS(
+                isPinned: isPinned,
+                lastVerifiedAtMillis: trustRecency.lastVerifiedMillis(for: pending.remoteStaticKey),
+                nowMillis: nowMillis
+            )
+            if skipSAS {
+                // Only a stored key from a previously confirmed pairing that was
+                // verified within the recent window skips the code comparison.
+                // The peer proves possession by sending the encrypted confirmation.
                 let confirmation = try pending.sendConfirmation(localUserConfirmed: true)
                 localPairingConfirmed = true
                 try sendNoiseControl(confirmation)
-                status = "Bekannter Noise-Schlüssel erkannt; warte auf verschlüsselte Gegenbestätigung…"
+                status = "Bekanntes Gerät, vor Kurzem bestätigt; warte auf verschlüsselte Gegenbestätigung…"
                 authorizeNoiseSessionIfReady()
             } else {
                 pendingPairingCode = pending.pairingCode
-                status = "Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
+                status = isPinned
+                    ? "Bekanntes Gerät, letzte Bestätigung liegt länger zurück. Vergleiche den SAS-Code auf beiden Geräten."
+                    : "Neues Gerät. Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
             }
         } catch {
             failNoiseHandshake("Noise-XX-Abschluss fehlgeschlagen: \(error.localizedDescription)")
@@ -591,6 +602,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private func authorizeNoiseSessionIfReady() {
         guard let pending = pendingNoiseSession else { return }
         guard localPairingConfirmed && remotePairingConfirmed else { return }
+        let remoteStaticKey = pending.remoteStaticKey
         do {
             let session = try pending.authorize(using: noiseIdentityStore)
             pendingNoiseSession = nil
@@ -602,6 +614,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             areApplicationFramesReady = true
             authenticatedSessionID = UUID()
             lastSecurityError = nil
+            trustRecency.recordVerified(remoteStaticKey)
             status = "Noise XX authentifiziert · verschlüsselte BLE-Frames bereit."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")

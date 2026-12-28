@@ -14,7 +14,7 @@ Plattformen angebunden und mit dem Live-Transport verbunden. Aktueller Stand (28
   iOS führt inzwischen auch den Noise-XX-Handshake und die SAS-/Pairing-Bestätigung über
   CoreBluetooth aus.
 - Die Web-Brücke kann per Web Bluetooth ein BLE-Gerät auswählen und verbinden.
-- Die Web-Brücke kann Dateien/Text/Bilder lokal auswählen; die iOS Share Extension übergibt ausgewählte Inhalte über die App Group an die iPhone-zu-iPhone-Übertragung.
+- Die Web-Brücke kann Dateien/Text/Bilder lokal auswählen; die iOS Share Extension überträgt ausgewählte Inhalte direkt im Filesheet (ohne App Group) an ein anderes Ecosys-iPhone, und die Ecosys-App sendet selbst ausgewählte Dateien über denselben authentifizierten Kanal.
 
 Eine erfolgreiche Transportverbindung bedeutet nicht, dass die Gegenstelle authentifiziert ist
 oder dass App-Daten übertragen werden dürfen. Auf iOS kann die Noise-Sitzung authentifiziert

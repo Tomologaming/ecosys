@@ -27,18 +27,11 @@
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
     </array>
-    <key>CFBundleURLTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleURLName</key>
-            <string>com.tomologaming.ecosys.transfer</string>
-            <key>CFBundleURLSchemes</key>
-            <array>
-                <string>ecosys</string>
-            </array>
-        </dict>
-    </array>
     <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <true/>
+    <key>UIFileSharingEnabled</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Ecosys verwendet Bluetooth, um Geräte direkt miteinander zu verbinden.</string>
