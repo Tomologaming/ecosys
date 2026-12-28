@@ -631,7 +631,7 @@ final class ShareSheetTransferModel: ObservableObject {
 
     private func handleIncomingAccept(_ transferID: String) {
         guard let offer = outgoingOffer, offer.transferID == transferID, var machine = outgoingMachine else {
-            handleUnexpectedTransferID(transferID)
+            handleUnexpectedTransferID()
             return
         }
         let effect = machine.handle(.accepted)
@@ -649,7 +649,7 @@ final class ShareSheetTransferModel: ObservableObject {
 
     private func handleIncomingAck(_ transferID: String, index: UInt32) {
         guard let offer = outgoingOffer, offer.transferID == transferID, var machine = outgoingMachine else {
-            handleUnexpectedTransferID(transferID)
+            handleUnexpectedTransferID()
             return
         }
         let effect = machine.handle(.ack(index: index))
@@ -684,7 +684,7 @@ final class ShareSheetTransferModel: ObservableObject {
 
     private func handleIncomingComplete(_ transferID: String, sha256: String) {
         guard let offer = outgoingOffer, offer.transferID == transferID, var machine = outgoingMachine else {
-            handleUnexpectedTransferID(transferID)
+            handleUnexpectedTransferID()
             return
         }
         let effect = machine.handle(.complete(sha256: sha256))
@@ -717,7 +717,7 @@ final class ShareSheetTransferModel: ObservableObject {
         }
     }
 
-    private func handleUnexpectedTransferID(_ transferID: String) {
+    private func handleUnexpectedTransferID() {
         guard outgoingMachine != nil else { return }
         failOutgoing("Ungültige Transfer-ID empfangen. Die Übertragung wurde sicher abgebrochen.", sendCancel: true)
     }
