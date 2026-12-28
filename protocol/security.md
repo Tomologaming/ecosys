@@ -1,7 +1,7 @@
 # Ecosys Security and Pairing Protocol
 
 **Status:** Normative target design, partially implemented. The implementation snapshot below is
-as of 3 December 2026.
+as of 28 December 2026.
 **Canonical architecture:** `VERSCHLÜSSLUNG.MD` and ADR-001.
 
 ## Security goals
@@ -126,14 +126,63 @@ closes the session. There is no transition from a failed handshake to plaintext 
 
 ## Implementation status (4 December 2026)
 
-The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt/file encoders, the consent-gated `FileTransferReceiver` and a bounded delivery-receipt ledger.
+The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFIRM_PAIR, pinned-key authorization, an authorized SecureSession, authenticated frame helpers, bounded stream framing, BLE fragment framing, ecosys/1 schema validation, sender binding to the remote Noise static key, replay protection, bounded text/receipt/file encoders, the consent-gated `FileTransferReceiver` and a bounded delivery-receipt ledger.
 
-- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. RFCOMM connection attempts are throttled per Bluetooth address.
-- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID.
+- Android: JNI + Android Keystore; live RFCOMM Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated in Rust and routed to the Android UI only after sender binding and replay checks. Consent-gated file transfer runs over RFCOMM with private quarantine, Rust chunk validation, SHA-256 verification and failure cleanup. RFCOMM connection attempts are throttled per Bluetooth address.
+- iOS/iPadOS: Swift C ABI + device-only Keychain; live CoreBluetooth Noise XX/SAS and authenticated encrypted-frame I/O. Missing identity records fail closed if trust pins remain; BLE connection attempts are throttled per CoreBluetooth peer UUID. iPhone-to-iPhone Share-Sheet file transfer (quarantine, Rust receiver state machine, authenticated `file.*` protocol, BLE fragmentation) is implemented in source; Xcode/CI and physical-device validation remain pending.
 - Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. Consent-gated file transfer is implemented in both directions over RFCOMM and fragmented BLE: offers need explicit approval, chunks are validated and hashed by Rust before quarantine writes, SHA-256 and byte count are verified before publishing under a safe local name, and partial files are deleted on rejection, protocol error or disconnect. Authenticated BLE application frames are fragmented/reassembled with the shared Rust transport framing; handshake/control messages stay raw. RFCOMM and GATT connection attempts are throttled per OS device identifier.
 - Web Bluetooth: no Noise binding and no secure application-data path.
 
-Only validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Android, Windows and iOS implement consent-gated file transfer (Android RFCOMM, Windows RFCOMM/BLE, iOS BLE with shared Rust fragmentation); clipboard sharing remains disabled everywhere. Physical-device validation, cross-platform file-transfer interoperability tests, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
+Validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) implement consent-gated file transfer between each other (private quarantine, Rust receiver state machine, SHA-256 verification, failure cleanup, `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow); clipboard remains disabled. The iOS Share-Sheet transfer below uses a separate `file.offer`/`file.ack`/`file.finish`/`file.complete` flow and its own BLE framing, so mixed iOS-to-Windows/Android file transfer remains outstanding. Physical-device validation, cross-platform file-transfer interoperability tests, fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
+
+## iOS Share-Sheet file transfer (15 December 2026)
+
+The iPhone-to-iPhone path is implemented in source and adds the following security controls:
+
+- The Share Extension only stages selected files/images/text in the App Group container
+  `group.com.tomologaming.ecosys` with a validated manifest, bounded copies, SHA-256 hashes,
+  unsafe-filename/path/symlink rejection and atomic move from staging to pending. It never
+  uses Bluetooth or Noise.
+- The main app claims a pending job exactly once, revalidates manifest and file hashes, and
+  deletes temporary handoff data after success or explicit cancellation. Duplicate transfer
+  IDs and duplicate claims are rejected; closing the Share Sheet keeps a finalized job.
+- Device selection, Noise-XX handshake, SAS comparison and explicit confirm/reject are in
+  the main app. Unknown Noise static keys require explicit mutual SAS confirmation; pinned
+  Noise static keys may use the secure reconnect path. Bluetooth identifiers are discovery
+  and rate-limit keys only.
+- File data is exchanged only when `canSend`, authenticated Noise frames and an active
+  authenticated session are all present. `IOSFileTransferAuthorization` centralizes this
+  gate. The Rust core validates/encodes `file.*` envelopes and binds sender IDs to the
+  authenticated remote Noise key; an invalid envelope fails the session closed.
+- `file.offer`, `file.chunk`, `file.finish`, `file.cancel` and `file.error` are accepted
+  only with matching transfer IDs. One chunk is in flight; the receiver sends an
+  application-level `file.ack` only after Rust accepts the sequential chunk and quarantine
+  persistence succeeds (exact duplicate last chunks are acknowledged without writing twice).
+  BLE ATT acknowledgements are never treated as application acknowledgements. Offer, chunk
+  and finish retries are bounded (three attempts) with new message IDs.
+- The receiver uses the existing `IOSFileQuarantineReceiver`/Rust `FileTransferReceiver`.
+  The file is hashed and size-checked in quarantine and promoted to `Received Files` only
+  after verified `file.finish`; then `file.complete` is sent. The sender reports success only
+  after authenticated `file.complete` with matching digest. Cancel/error/disconnect deletes
+  quarantine data; no partial file is exposed or opened.
+- BLE messages (including handshake control messages) are fragmented as
+  `[flags][index:2 BE][payload]` so every write/notification respects the negotiated ATT
+  limit. Reassembly is strict and fails closed on gaps, duplicates, stale fragments,
+  reserved flags or oversize. Outbound transport buffering is bounded (one fragmented
+  message at a time, queue of eight). No plaintext or legacy fallback exists.
+- `Info.plist` declares `bluetooth-central`/`bluetooth-peripheral`; CoreBluetooth uses
+  restoration identifiers and `willRestoreState`. Noise keys remain memory-only, so a
+  restored link requires a fresh Noise-XX handshake. A terminated app reconciles persisted
+  job state as interrupted/failed and supports a clean retry from the start of unfinished
+  files; mid-file resume is not part of the protocol.
+- ActivityKit Live Activity updates are display-only and do not guarantee background
+  execution. iOS may throttle updates or suspend/terminate the app; background operation
+  is best effort without private APIs. The Share Extension's attempt to open the app is
+  best effort; the App Group job is durable for the next app launch/foreground/URL open.
+- Physical iPhone-to-iPhone validation (including background suspension, real CoreBluetooth
+  ATT limits and Live Activity behavior) and Xcode/iOS CI compilation have not been
+  performed in the implementation workspace; see `docs/ios-share-sheet-file-transfer.md`.
+
 
 ## Compatibility
 

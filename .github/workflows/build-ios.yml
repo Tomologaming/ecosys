@@ -115,9 +115,13 @@ jobs:
           APP="build/DerivedData/Build/Products/Release-iphoneos/Ecosys.app"
           test -d "$APP"
           test -d "$APP/PlugIns/EcosysShare.appex"
+          test -d "$APP/PlugIns/EcosysWidgets.appex"
           plutil -lint ios/ShareExtension/Info.plist
           plutil -lint ios/ShareExtension/ShareExtension.entitlements
+          plutil -lint ios/EcosysWidgets/Info.plist
+          plutil -lint ios/EcosysWidgets/EcosysWidgets.entitlements
           plutil -lint ios/Ecosys/Ecosys.entitlements
+          /usr/libexec/PlistBuddy -c 'Print :NSSupportsLiveActivities' "$APP/Info.plist" >/dev/null
           find "$APP" -type d -name "_CodeSignature" -prune -exec rm -rf {} +
           find "$APP" -type f -name "*.dylib" -exec codesign --remove-signature {} + 2>/dev/null || true
           find "$APP" -depth -type d -name "*.framework" -exec codesign --remove-signature {} + 2>/dev/null || true

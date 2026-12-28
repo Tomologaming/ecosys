@@ -27,6 +27,6 @@ Up to 4,096 message IDs are stored per session. A duplicate is rejected. The win
 A receipt means the peer technically received and validated the message. It is not a read receipt.
 
 ## BLE
-The stream frame decoder supports a two-byte big-endian length prefix. On BLE, Noise handshake and control messages stay raw and fail closed when they exceed the ATT limit. After Noise authentication, the shared Rust transport framing splits complete encrypted application frames into ordered packets (kinds `0x01` single, `0x02` first with 2-byte total length, `0x03` middle, `0x04` last; max frame 65,535 bytes) and reassembles them before decryption. Missing, reordered or mixed-kind packets fail closed.
+The stream frame decoder supports a two-byte big-endian length prefix. On Windows BLE, Noise handshake and control messages stay raw and fail closed when they exceed the ATT limit; after Noise authentication, the shared Rust transport framing splits complete encrypted application frames into ordered packets (kinds `0x01` single, `0x02` first with 2-byte total length, `0x03` middle, `0x04` last; max frame 65,535 bytes) and reassembles them before decryption. Missing, reordered or mixed-kind packets fail closed. iOS uses `[flags:1][fragment index:2 BE][payload]` (`BLEFragmentCodec`) for every Noise message; the two BLE formats are not compatible.
 
 [Protocol specification](https://github.com/Tomologaming/ecosys/blob/main/protocol/messages.md)

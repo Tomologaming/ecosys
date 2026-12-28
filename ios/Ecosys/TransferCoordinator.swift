@@ -1,0 +1,1623 @@
+import Foundation
+import Combine
+import SwiftUI
+
+enum TransferUIState: Equatable {
+    case idle
+    case claimed
+    case scanning
+    case deviceSelected(String)
+    case connecting(String)
+    case awaitingSAS(code: String, deviceName: String)
+    case authenticated(String)
+    case transferring
+    case completed
+    case failed(String)
+    case cancelled
+}
+
+struct TransferItemProgress: Identifiable, Equatable {
+    enum ItemState: Equatable {
+        case pending
+        case active
+        case completed
+        case failed
+    }
+
+    let id: String
+    let fileName: String
+    let byteCount: Int64
+    var state: ItemState
+}
+
+enum IncomingTransferState: Equatable {
+    case idle
+    case offer(IOSIncomingFileOffer, senderName: String)
+    case receiving(IOSIncomingFileOffer, receivedBytes: Int64)
+    case saved(fileName: String, url: URL)
+    case failed(String)
+    case cancelled
+}
+
+/// Main-app owner of the secure iOS-to-iOS share-sheet transfer flow.
+///
+/// The Share Extension only stages and validates content in the App Group.
+/// This coordinator claims the job, drives device selection and Noise/SAS
+/// authentication through `BluetoothManager`, sends/receives authenticated
+/// file messages through the Rust encoder/receiver and keeps UI plus Live
+/// Activity in sync. File bytes are never sent before `canSend` and a live
+/// authenticated Noise session are both true.
+@MainActor
+final class ShareTransferCoordinator: ObservableObject {
+    @Published private(set) var state: TransferUIState = .idle
+    @Published private(set) var manifest: ShareHandoffManifest?
+    @Published private(set) var itemProgress: [TransferItemProgress] = []
+    @Published private(set) var transferredBytes: Int64 = 0
+    @Published private(set) var totalBytes: Int64 = 0
+    @Published private(set) var peerName: String?
+    @Published private(set) var detailText: String?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var canRetry = false
+    @Published private(set) var incomingState: IncomingTransferState = .idle
+
+    let bluetooth: BluetoothManager
+    private let inboxStore: ShareInboxStore?
+    private let stateStore: TransferStateStore?
+    private let liveActivity = TransferLiveActivityManager()
+    private var cancellables = Set<AnyCancellable>()
+
+    // Outgoing job state
+    private var activeJob: ClaimedShareJob?
+    private var completedItemIDs: Set<String> = []
+    private var currentItemIndex: Int?
+    private var currentChunkSource: IOSFileChunkSource?
+    private var outgoingMachine: IOSFileSenderStateMachine?
+    private var outgoingOffer: IOSIncomingFileOffer?
+    private var currentChunkAcknowledgedBytes: Int64 = 0
+    private var senderTimeoutTask: Task<Void, Never>?
+    private var connectionTimeoutTask: Task<Void, Never>?
+    private var pendingPickupTask: Task<Void, Never>?
+
+    // Incoming job state
+    private var incomingReceiver: IOSFileQuarantineReceiver?
+    private var incomingOffer: IOSIncomingFileOffer?
+    private var incomingSenderName = "Ecosys-Gerät"
+    private var incomingReceivedBytes: Int64 = 0
+    private var recentCompletedTransfers: [String: String] = [:]
+    private var recentCompletedOrder: [String] = []
+
+    // Live Activity identity
+    private var liveJobID: String?
+
+    private let offerTimeoutSeconds: TimeInterval = 30
+    private let chunkAckTimeoutSeconds: TimeInterval = 60
+    private let finishTimeoutSeconds: TimeInterval = 30
+    private let connectionTimeoutSeconds: TimeInterval = 150
+
+    init(bluetooth: BluetoothManager) {
+        self.bluetooth = bluetooth
+        self.inboxStore = try? ShareInboxStore()
+        self.stateStore = try? TransferStateStore()
+        bindBluetooth()
+        bindNotifications()
+        bluetooth.onFileTransferMessage = { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.handleFileMessage(message)
+            }
+        }
+        reconcileOnLaunch()
+        consumePendingCancelIfNeeded()
+        schedulePendingPickupIfNeeded()
+    }
+
+    // MARK: - Computed view helpers
+
+    var headline: String {
+        switch state {
+        case .idle: return "Bereit für Share-Sheet-Übertragungen"
+        case .claimed: return "Auftrag übernommen"
+        case .scanning: return "Suche nach Geräten"
+        case .deviceSelected(let name): return "Gerät ausgewählt: \(name)"
+        case .connecting(let name): return "Verbindung wird aufgebaut: \(name)"
+        case .awaitingSAS: return "SAS-Verifizierung erforderlich"
+        case .authenticated: return "Sichere Verbindung hergestellt"
+        case .transferring: return "Datei wird übertragen"
+        case .completed: return "Transfer abgeschlossen"
+        case .failed: return "Transfer fehlgeschlagen"
+        case .cancelled: return "Transfer abgebrochen"
+        }
+    }
+
+    var overallProgress: Double {
+        guard totalBytes > 0 else {
+            return state == .completed ? 1.0 : 0.0
+        }
+        return min(max(Double(transferredBytes) / Double(totalBytes), 0.0), 1.0)
+    }
+
+    var percent: Int {
+        Int((overallProgress * 100.0).rounded(.down))
+    }
+
+    var currentFileName: String {
+        if let index = currentItemIndex, let manifest, manifest.items.indices.contains(index) {
+            return manifest.items[index].fileName
+        }
+        if let next = manifest?.items.first(where: { !completedItemIDs.contains($0.id) }) {
+            return next.fileName
+        }
+        return manifest?.items.last?.fileName ?? ""
+    }
+
+    var isJobActive: Bool {
+        activeJob != nil && state != .completed && state != .cancelled
+    }
+
+    var isManagingPairing: Bool {
+        guard isJobActive else { return false }
+        switch state {
+        case .connecting, .awaitingSAS, .authenticated, .transferring, .deviceSelected:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var hasPendingIncomingOffer: Bool {
+        if case .offer = incomingState { return true }
+        return false
+    }
+
+    var isTransferFlowActive: Bool {
+        if isJobActive || incomingOffer != nil || incomingReceiver != nil { return true }
+        switch incomingState {
+        case .offer, .receiving: return true
+        default: return false
+        }
+    }
+
+    // MARK: - Lifecycle and external events
+
+    func handleScenePhaseActive() {
+        consumePendingCancelIfNeeded()
+        schedulePendingPickupIfNeeded()
+    }
+
+    /// Delays the fallback pickup briefly so a cold-launch deep link delivered
+    /// via `onOpenURL` can claim its preferred pending job first.
+    private func schedulePendingPickupIfNeeded() {
+        guard activeJob == nil else { return }
+        pendingPickupTask?.cancel()
+        pendingPickupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, !Task.isCancelled, self.activeJob == nil else { return }
+            self.pickUpPendingShareJob(preferredTransferID: nil)
+        }
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "ecosys" else { return }
+        let components = url.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        let preferred = url.host?.lowercased() == "transfer" ? components.last : nil
+        pendingPickupTask?.cancel()
+        pickUpPendingShareJob(preferredTransferID: preferred)
+    }
+
+    private func bindNotifications() {
+        NotificationCenter.default.publisher(for: TransferActivityCancelChannel.notificationName)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] notification in
+                let jobID = notification.object as? String
+                Task { @MainActor [weak self] in
+                    guard let self, let jobID else { return }
+                    self.handleCancelRequest(jobID: jobID)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func bindBluetooth() {
+        bluetooth.pairingCodePublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] code in
+                Task { @MainActor [weak self] in self?.handlePairingCode(code) }
+            }
+            .store(in: &cancellables)
+
+        bluetooth.authenticatedSessionPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] sessionID in
+                Task { @MainActor [weak self] in self?.handleAuthenticatedSession(sessionID) }
+            }
+            .store(in: &cancellables)
+
+        bluetooth.transportConnectionPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.handleTransportConnected(self.bluetooth.isTransportConnected)
+                }
+            }
+            .store(in: &cancellables)
+
+        bluetooth.securityErrorPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] message in
+                Task { @MainActor [weak self] in self?.handleSecurityError(message) }
+            }
+            .store(in: &cancellables)
+
+        bluetooth.readyPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] ready in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if !ready {
+                        if self.activeJob != nil, self.isOutgoingActiveState {
+                            self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", keepJob: true, sendCancel: false)
+                        }
+                        if self.incomingOffer != nil || self.incomingReceiver != nil {
+                            self.failIncoming(
+                                "Bluetooth ist ausgeschaltet oder nicht verfügbar.",
+                                transferID: self.incomingOffer?.transferID,
+                                code: nil,
+                                sendError: false
+                            )
+                        }
+                        return
+                    }
+                    guard self.state == .scanning, self.activeJob != nil else { return }
+                    self.bluetooth.scanForTransfer()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Job pickup and recovery
+
+    private func reconcileOnLaunch() {
+        inboxStore?.purgeStaleStagingDirectories()
+        IOSFileQuarantineReceiver.purgeStaleQuarantineFiles()
+        guard let stateStore else {
+            liveActivity.endAllOrphans()
+            return
+        }
+        guard let saved = stateStore.load() else {
+            if let orphan = inboxStore?.firstProcessingJob() {
+                activeJob = orphan
+                manifest = orphan.manifest
+                totalBytes = orphan.manifest.totalBytes
+                transferredBytes = 0
+                buildItemProgress()
+                state = .failed(TransferStateStore.interruptMessage)
+                errorMessage = TransferStateStore.interruptMessage
+                detailText = "Unterbrochener Share-Auftrag wurde gefunden."
+                canRetry = true
+                persistState(.interrupted, error: TransferStateStore.interruptMessage)
+                finishLiveActivity(status: .failed, detail: TransferStateStore.interruptMessage, keepVisibleFor: nil)
+            } else {
+                liveActivity.endAllOrphans()
+            }
+            return
+        }
+
+        let reconciled = TransferStateStore.reconcileAfterRelaunch(saved)
+        switch reconciled.phase {
+        case .completed, .cancelled:
+            stateStore.clear()
+            inboxStore?.deleteJob(transferId: saved.jobTransferID)
+            liveActivity.endAllOrphans()
+            return
+        case .failed, .interrupted:
+            guard let job = inboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
+                stateStore.clear()
+                inboxStore?.deleteJob(transferId: saved.jobTransferID)
+                liveActivity.endAllOrphans()
+                return
+            }
+            activeJob = job
+            manifest = job.manifest
+            completedItemIDs = Set(saved.completedItemIDs)
+            totalBytes = job.manifest.totalBytes
+            transferredBytes = min(max(0, saved.bytesTransferred), totalBytes)
+            peerName = saved.peerName
+            buildItemProgress()
+            let message = reconciled.errorMessage ?? saved.errorMessage ?? "Der vorherige Transfer wurde unterbrochen."
+            state = .failed(message)
+            errorMessage = message
+            detailText = "Letzter Transferzustand wurde wiederhergestellt."
+            canRetry = true
+            persistState(reconciled.phase == .failed ? .failed : .interrupted, error: message)
+            finishLiveActivity(status: .failed, detail: message, keepVisibleFor: nil)
+        case .claimed, .scanning, .deviceSelected, .connecting, .awaitingSAS, .authenticated, .transferring:
+            // reconcileAfterRelaunch converts these to .interrupted; this branch is defensive.
+            guard let job = inboxStore?.loadProcessingJob(transferId: saved.jobTransferID) else {
+                stateStore.clear()
+                liveActivity.endAllOrphans()
+                return
+            }
+            activeJob = job
+            manifest = job.manifest
+            completedItemIDs = Set(saved.completedItemIDs)
+            totalBytes = job.manifest.totalBytes
+            transferredBytes = min(max(0, saved.bytesTransferred), totalBytes)
+            peerName = saved.peerName
+            buildItemProgress()
+            state = .failed(TransferStateStore.interruptMessage)
+            errorMessage = TransferStateStore.interruptMessage
+            canRetry = true
+            persistState(.interrupted, error: TransferStateStore.interruptMessage)
+            finishLiveActivity(status: .failed, detail: TransferStateStore.interruptMessage, keepVisibleFor: nil)
+        }
+    }
+
+    private func pickUpPendingShareJob(preferredTransferID: String?) {
+        guard activeJob == nil else { return }
+        guard let inboxStore else {
+            state = .failed(ShareHandoffError.appGroupUnavailable.localizedDescription)
+            errorMessage = ShareHandoffError.appGroupUnavailable.localizedDescription
+            return
+        }
+        let result = inboxStore.claimNextJob(preferredTransferId: preferredTransferID)
+        if result.rejectedInvalidCount > 0 && result.job == nil {
+            let message = "Ungültige oder manipulierte Share-Aufträge wurden verworfen."
+            state = .failed(message)
+            errorMessage = message
+            detailText = message
+            canRetry = false
+        }
+        guard let job = result.job else {
+            return
+        }
+        activateJob(job)
+    }
+
+    private func activateJob(_ job: ClaimedShareJob) {
+        activeJob = job
+        manifest = job.manifest
+        completedItemIDs = []
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        peerName = nil
+        errorMessage = nil
+        canRetry = false
+        totalBytes = job.manifest.totalBytes
+        transferredBytes = 0
+        buildItemProgress()
+        state = .claimed
+        detailText = "\(job.manifest.items.count) Inhalt(e) aus dem Share-Sheet übernommen."
+        persistState(.claimed)
+        beginLiveActivity(jobID: job.manifest.transferId, status: .connecting, detail: "Auftrag übernommen")
+        let jobID = job.manifest.transferId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self, self.activeJob?.manifest.transferId == jobID, self.state == .claimed else { return }
+            self.beginScanForDevice()
+        }
+    }
+
+    private func beginScanForDevice() {
+        guard activeJob != nil else { return }
+        connectionTimeoutTask?.cancel()
+        senderTimeoutTask?.cancel()
+        state = .scanning
+        errorMessage = nil
+        canRetry = false
+        detailText = "Suche nach einem Ecosys-iPhone in der Nähe…"
+        persistState(.scanning)
+        updateLiveActivity(status: .connecting, detail: "Suche nach Geräten…", force: true)
+        if bluetooth.isReady {
+            bluetooth.scanForTransfer()
+        }
+    }
+
+    // MARK: - Device selection and SAS
+
+    func selectDevice(_ device: EcosysDevice) {
+        guard activeJob != nil else { return }
+        switch state {
+        case .scanning, .deviceSelected:
+            break
+        default:
+            return
+        }
+        bluetooth.stopScan()
+        let name = sanitizedPeerName(device.name)
+        peerName = name
+        state = .deviceSelected(name)
+        detailText = "Gerät ausgewählt: \(name). Verbindung wird aufgebaut…"
+        persistState(.deviceSelected)
+        scheduleConnectionTimeout()
+        updateLiveActivity(status: .connecting, detail: "Verbinde mit \(name)…", force: true)
+
+        Task { @MainActor [weak self] in
+            // Keep "Gerät ausgewählt" visible long enough to be read; cancel or
+            // disconnect changes the state and aborts this transition.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self, self.activeJob != nil, case .deviceSelected = self.state else { return }
+            self.state = .connecting(name)
+            self.persistState(.connecting)
+            self.detailText = "Bluetooth-Verbindung und Noise-XX-Handshake werden aufgebaut…"
+            self.updateLiveActivity(status: .connecting, detail: "Verbindung wird hergestellt…", force: true)
+            self.bluetooth.connect(to: device)
+            if self.bluetooth.status.contains("Zu viele Pairing") {
+                self.failOutgoing(self.bluetooth.status, keepJob: true, sendCancel: false)
+            }
+        }
+    }
+
+    private func handlePairingCode(_ code: String?) {
+        guard activeJob != nil, let code else { return }
+        let deviceName = sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
+        state = .awaitingSAS(code: code, deviceName: deviceName)
+        persistState(.awaitingSAS)
+        errorMessage = nil
+        canRetry = false
+        detailText = "Vergleiche den Code auf beiden Geräten. Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen."
+        updateLiveActivity(status: .awaitingConfirmation, detail: "SAS-Code auf beiden Geräten vergleichen", force: true)
+    }
+
+    func confirmSAS() {
+        guard case .awaitingSAS = state else { return }
+        let deviceName = sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
+        bluetooth.confirmPairing()
+        state = .connecting(deviceName)
+        persistState(.connecting)
+        detailText = "Eigene SAS-Bestätigung gesendet. Warte auf die verschlüsselte Gegenbestätigung…"
+        updateLiveActivity(status: .connecting, detail: "Warte auf Gegenbestätigung…", force: true)
+    }
+
+    func rejectSAS() {
+        guard case .awaitingSAS = state else { return }
+        connectionTimeoutTask?.cancel()
+        bluetooth.rejectPairing()
+        bluetooth.disconnect()
+        failOutgoing("SAS-Verifizierung abgelehnt. Es wurde keine Datei übertragen.", keepJob: true, sendCancel: false)
+    }
+
+    private func handleAuthenticatedSession(_ sessionID: UUID?) {
+        guard let sessionID else { return }
+        guard activeJob != nil, outgoingMachine == nil else { return }
+        guard IOSFileTransferAuthorization.canExchangeFileData(
+            canSend: bluetooth.canSend,
+            isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
+            areApplicationFramesReady: bluetooth.areApplicationFramesReady,
+            hasAuthenticatedSession: bluetooth.authenticatedSessionID == sessionID
+        ) else {
+            return
+        }
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        let name = sanitizedPeerName(bluetooth.connectedName ?? peerName ?? "Ecosys-iPhone")
+        peerName = name
+        state = .authenticated(name)
+        persistState(.authenticated)
+        errorMessage = nil
+        detailText = "Sichere Noise-XX-Sitzung authentifiziert. Übertragung wird gestartet…"
+        updateLiveActivity(status: .connecting, detail: "Sichere Verbindung hergestellt", force: true)
+        if currentItemIndex == nil && outgoingMachine == nil {
+            Task { @MainActor [weak self] in
+                // Keep "Sichere Verbindung hergestellt" visible before the
+                // first file offer starts. Abort if anything changed meanwhile.
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self,
+                      case .authenticated = self.state,
+                      self.activeJob != nil,
+                      self.outgoingMachine == nil,
+                      self.canSendFileData,
+                      self.bluetooth.authenticatedSessionID == sessionID else { return }
+                self.beginSendingActiveJob()
+            }
+        }
+    }
+
+    private func scheduleConnectionTimeout() {
+        connectionTimeoutTask?.cancel()
+        let nanoseconds = UInt64(connectionTimeoutSeconds * 1_000_000_000)
+        connectionTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self?.handleConnectionTimeout()
+        }
+    }
+
+    private func handleConnectionTimeout() {
+        guard activeJob != nil else { return }
+        if isOutgoingActiveState {
+            failOutgoing("Verbindung oder SAS-Bestätigung hat das Zeitlimit überschritten.", keepJob: true, sendCancel: false)
+        }
+        if incomingOffer != nil || incomingReceiver != nil {
+            failIncoming("Verbindung oder Bestätigung hat das Zeitlimit überschritten.", transferID: incomingOffer?.transferID, code: nil, sendError: false)
+        }
+    }
+
+    private func handleSecurityError(_ message: String?) {
+        guard let message, !message.isEmpty else { return }
+        if activeJob != nil, isOutgoingActiveState {
+            failOutgoing(message, keepJob: true, sendCancel: false)
+        }
+        if incomingOffer != nil || incomingReceiver != nil {
+            failIncoming(message, transferID: incomingOffer?.transferID, code: nil, sendError: false)
+        }
+    }
+
+    private func handleTransportConnected(_ connected: Bool) {
+        guard !connected else { return }
+        if activeJob != nil, isOutgoingActiveState {
+            failOutgoing("Bluetooth-Verbindung wurde während des Transfers getrennt.", keepJob: true, sendCancel: false)
+        }
+        if incomingOffer != nil || incomingReceiver != nil {
+            failIncoming("Bluetooth-Verbindung wurde während des Empfangs getrennt.", transferID: incomingOffer?.transferID, code: nil, sendError: false)
+        }
+    }
+
+    private var isOutgoingActiveState: Bool {
+        switch state {
+        case .deviceSelected, .connecting, .awaitingSAS, .authenticated, .transferring:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Outgoing transfer
+
+    private func beginSendingActiveJob() {
+        guard let job = activeJob else { return }
+        guard IOSFileTransferAuthorization.canExchangeFileData(
+            canSend: bluetooth.canSend,
+            isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
+            areApplicationFramesReady: bluetooth.areApplicationFramesReady,
+            hasAuthenticatedSession: bluetooth.authenticatedSessionID != nil
+        ) else {
+            failOutgoing("Sichere Sitzung ist nicht bereit; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
+            return
+        }
+        guard outgoingMachine == nil else { return }
+        guard let nextIndex = nextPendingItemIndex(in: job.manifest) else {
+            completeJob()
+            return
+        }
+        state = .transferring
+        persistState(.transferring)
+        startFile(at: nextIndex)
+    }
+
+    private func nextPendingItemIndex(in manifest: ShareHandoffManifest) -> Int? {
+        manifest.items.enumerated().first(where: { !completedItemIDs.contains($0.element.id) })?.offset
+    }
+
+    private func startFile(at index: Int) {
+        guard let job = activeJob, job.manifest.items.indices.contains(index), job.itemURLs.indices.contains(index) else {
+            failOutgoing("Der Share-Auftrag ist nicht mehr verfügbar.", keepJob: true, sendCancel: false)
+            return
+        }
+        cancelSenderTimeout()
+        let item = job.manifest.items[index]
+        do {
+            let source = try IOSFileChunkSource(url: job.itemURLs[index])
+            guard source.size == UInt64(item.byteCount) else {
+                throw ShareHandoffError.sizeMismatch
+            }
+            guard source.sha256 == item.sha256 else {
+                throw ShareHandoffError.hashMismatch
+            }
+            currentChunkSource?.close()
+            currentChunkSource = source
+            currentItemIndex = index
+            currentChunkAcknowledgedBytes = 0
+            completedItemIDs.remove(item.id)
+            markItem(index, .active)
+            buildItemProgress(preservingActiveIndex: index)
+            transferredBytes = completedBytesExcludingCurrent()
+            totalBytes = job.manifest.totalBytes
+            let offer = IOSIncomingFileOffer(
+                transferID: IOSFileTransferRules.randomTransferID(),
+                fileName: item.fileName,
+                size: source.size,
+                chunks: source.chunks,
+                sha256: source.sha256
+            )
+            var machine = IOSFileSenderStateMachine(offer: offer, maxAttempts: 3)
+            let effect = machine.handle(.start)
+            outgoingMachine = machine
+            outgoingOffer = offer
+            errorMessage = nil
+            canRetry = false
+            detailText = "Biete \(item.fileName) an (\(formatBytes(Int64(source.size)))). Warte auf Annahme durch den Empfänger…"
+            updateLiveActivity(status: .waitingForAccept, detail: "Warte auf Annahme durch Empfänger", force: true)
+            try executeSenderEffect(effect)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            failOutgoing("Datei konnte nicht vorbereitet werden: \(message)", keepJob: true, sendCancel: true)
+        }
+    }
+
+    private func executeSenderEffect(_ effect: IOSFileSenderEffect) throws {
+        guard let offer = outgoingOffer, var machine = outgoingMachine else {
+            if case .succeeded = effect {
+                completeJob()
+            }
+            return
+        }
+        switch effect {
+        case .none:
+            return
+
+        case .sendOffer:
+            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            let envelope = try IOSFileMessageEncoder.offer(localPublicKey: try localPublicKey(), offer: offer)
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+            scheduleSenderTimeout(seconds: offerTimeoutSeconds)
+            detailText = "Biete \(offer.fileName) an. Warte auf Annahme…"
+
+        case .sendChunk(let index):
+            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            guard let source = currentChunkSource, index < offer.chunks else {
+                throw IOSFileChunkError.invalidIndex
+            }
+            let data = try source.readChunk(at: index)
+            let envelope = try IOSFileMessageEncoder.chunk(
+                localPublicKey: try localPublicKey(),
+                transferID: offer.transferID,
+                index: index,
+                data: data
+            )
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+            scheduleSenderTimeout(seconds: chunkAckTimeoutSeconds)
+            let totalChunks = max(1, Int(offer.chunks))
+            detailText = "Übertrage \(offer.fileName) · Block \(Int(index) + 1) von \(totalChunks)"
+            updateLiveActivity(status: .transferring, detail: detailText, force: false)
+
+        case .sendFinish:
+            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            let envelope = try IOSFileMessageEncoder.finish(
+                localPublicKey: try localPublicKey(),
+                transferID: offer.transferID,
+                sha256: offer.sha256
+            )
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+            scheduleSenderTimeout(seconds: finishTimeoutSeconds)
+            detailText = "Alle Datenblöcke bestätigt. Warte auf SHA-256-Abschlussprüfung des Empfängers…"
+            updateLiveActivity(status: .verifying, detail: "Abschluss wird geprüft", force: true)
+
+        case .succeeded:
+            try handleCurrentFileSucceeded()
+            return
+
+        case .cancelled:
+            failOutgoing("Übertragung abgebrochen.", keepJob: true, sendCancel: true)
+            return
+
+        case .failed(let code):
+            let message = senderFailureMessage(code)
+            outgoingMachine = machine
+            failOutgoing(message, keepJob: true, sendCancel: true)
+            return
+        }
+
+        outgoingMachine = machine
+    }
+
+    private func handleCurrentFileSucceeded() throws {
+        cancelSenderTimeout()
+        guard let manifest, let index = currentItemIndex, manifest.items.indices.contains(index) else {
+            completeJob()
+            return
+        }
+        let item = manifest.items[index]
+        completedItemIDs.insert(item.id)
+        markItem(index, .completed)
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        currentChunkAcknowledgedBytes = 0
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        transferredBytes = completedBytesExcludingCurrent()
+        persistState(.transferring)
+        updateLiveActivity(status: .transferring, detail: "\(item.fileName) abgeschlossen", force: true)
+
+        if nextPendingItemIndex(in: manifest) != nil {
+            beginSendingActiveJob()
+        } else {
+            completeJob()
+        }
+    }
+
+    private func completeJob() {
+        guard let job = activeJob else { return }
+        cancelSenderTimeout()
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        completedItemIDs = Set(job.manifest.items.map { $0.id })
+        buildItemProgress()
+        transferredBytes = job.manifest.totalBytes
+        stateStore?.clear()
+        inboxStore?.deleteJob(transferId: job.manifest.transferId)
+        activeJob = nil
+        state = .completed
+        errorMessage = nil
+        canRetry = false
+        detailText = "Alle Dateien wurden sicher übertragen und vom Empfänger per authentifizierter Abschlussbestätigung bestätigt."
+        finishLiveActivity(status: .completed, detail: "Alle Dateien übertragen", keepVisibleFor: 4)
+        bluetooth.stopScan()
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+    }
+
+    private func failOutgoing(_ message: String, keepJob: Bool, sendCancel: Bool) {
+        cancelSenderTimeout()
+        if sendCancel, let transferID = outgoingOffer?.transferID, canSendFileData {
+            sendFileCancel(transferID: transferID)
+        }
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        if let activeIndex = itemProgress.firstIndex(where: { $0.state == .active }) {
+            itemProgress[activeIndex].state = .failed
+        }
+        errorMessage = message
+        state = .failed(message)
+        canRetry = activeJob != nil
+        detailText = "Es wurde keine Datei als erfolgreich übertragen markiert."
+        if keepJob, activeJob != nil {
+            persistState(.failed, error: message)
+        } else if let job = activeJob {
+            inboxStore?.deleteJob(transferId: job.manifest.transferId)
+            stateStore?.clear()
+            activeJob = nil
+            canRetry = false
+        }
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        finishLiveActivity(status: .failed, detail: message, keepVisibleFor: 5)
+    }
+
+    private func cancelOutgoingByPeer(_ message: String) {
+        cancelSenderTimeout()
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        errorMessage = message
+        state = .cancelled
+        canRetry = activeJob != nil
+        detailText = "Die Übertragung wurde vom anderen Gerät abgebrochen. Es wurde keine Datei als erfolgreich markiert."
+        if activeJob != nil {
+            persistState(.failed, error: message)
+        }
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        finishLiveActivity(status: .cancelled, detail: message, keepVisibleFor: 4)
+    }
+
+    private func senderFailureMessage(_ code: String) -> String {
+        switch code {
+        case "timeout":
+            return "Zeitüberschreitung: Das andere Gerät hat nicht rechtzeitig bestätigt."
+        case "hash_mismatch":
+            return "Die SHA-256-Prüfsumme stimmt nicht überein."
+        case "protocol_error":
+            return "Die Gegenstelle hat gegen das Übertragungsprotokoll verstoßen."
+        case "connection_lost":
+            return "Die Bluetooth-Verbindung wurde getrennt."
+        case "invalid_offer":
+            return "Das Dateiangebot ist ungültig."
+        default:
+            return IOSFileTransferErrorCode(rawValue: code)?.userMessage ?? "Transferfehler: \(code)"
+        }
+    }
+
+    private func scheduleSenderTimeout(seconds: TimeInterval) {
+        cancelSenderTimeout()
+        let nanoseconds = UInt64(seconds * 1_000_000_000)
+        senderTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self?.senderTimedOut()
+        }
+    }
+
+    private func cancelSenderTimeout() {
+        senderTimeoutTask?.cancel()
+        senderTimeoutTask = nil
+    }
+
+    private func senderTimedOut() {
+        guard var machine = outgoingMachine else { return }
+        let effect = machine.handle(.timeout)
+        outgoingMachine = machine
+        switch effect {
+        case .none:
+            return
+        case .sendOffer, .sendChunk, .sendFinish:
+            detailText = "Keine Bestätigung empfangen. Begrenzter Wiederholungsversuch…"
+            do {
+                try executeSenderEffect(effect)
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                failOutgoing("Wiederholung fehlgeschlagen: \(message)", keepJob: true, sendCancel: true)
+            }
+        case .failed:
+            do {
+                try executeSenderEffect(effect)
+            } catch {
+                failOutgoing(senderFailureMessage("timeout"), keepJob: true, sendCancel: true)
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Incoming file messages on sender side
+
+    private func handleIncomingAccept(_ transferID: String) {
+        guard let offer = outgoingOffer, offer.transferID == transferID,
+              var machine = outgoingMachine else {
+            handleUnexpectedTransferID(transferID)
+            return
+        }
+        let effect = machine.handle(.accepted)
+        guard effect != .none else { return }
+        cancelSenderTimeout()
+        outgoingMachine = machine
+        detailText = "Annahme empfangen. Übertragung startet…"
+        updateLiveActivity(status: .transferring, detail: "Übertragung startet", force: true)
+        do {
+            try executeSenderEffect(effect)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            failOutgoing("Übertragung konnte nicht gestartet werden: \(message)", keepJob: true, sendCancel: true)
+        }
+    }
+
+    private func handleIncomingAck(_ transferID: String, index: UInt32) {
+        guard let offer = outgoingOffer, offer.transferID == transferID,
+              var machine = outgoingMachine else {
+            handleUnexpectedTransferID(transferID)
+            return
+        }
+        let effect = machine.handle(.ack(index: index))
+        if case .failed = effect {
+            outgoingMachine = machine
+            do { try executeSenderEffect(effect) } catch { failOutgoing(senderFailureMessage("protocol_error"), keepJob: true, sendCancel: true) }
+            return
+        }
+        guard effect != .none else {
+            // Duplicate/stale ack: ignore without advancing bytes or
+            // cancelling the active timeout for the current chunk.
+            return
+        }
+        cancelSenderTimeout()
+        outgoingMachine = machine
+        if let length = IOSFileTransferRules.chunkLength(forFileSize: offer.size, index: index) {
+            currentChunkAcknowledgedBytes += Int64(length)
+        }
+        transferredBytes = min(totalBytes, completedBytesExcludingCurrent() + currentChunkAcknowledgedBytes)
+        persistState(.transferring)
+        updateLiveActivity(status: .transferring, detail: "Block \(Int(index) + 1) von \(max(1, Int(offer.chunks))) bestätigt", force: false)
+        do {
+            try executeSenderEffect(effect)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            failOutgoing("Nächster Block konnte nicht gesendet werden: \(message)", keepJob: true, sendCancel: true)
+        }
+    }
+
+    private func handleIncomingComplete(_ transferID: String, sha256: String) {
+        guard let offer = outgoingOffer, offer.transferID == transferID,
+              var machine = outgoingMachine else {
+            handleUnexpectedTransferID(transferID)
+            return
+        }
+        let effect = machine.handle(.complete(sha256: sha256))
+        guard effect != .none else { return }
+        cancelSenderTimeout()
+        outgoingMachine = machine
+        do {
+            try executeSenderEffect(effect)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            failOutgoing(message, keepJob: true, sendCancel: false)
+        }
+    }
+
+    private func handleUnexpectedTransferID(_ transferID: String) {
+        if activeJob != nil, isOutgoingActiveState {
+            failOutgoing("Ungültige Transfer-ID empfangen. Die Übertragung wurde sicher abgebrochen.", keepJob: true, sendCancel: true)
+        } else if incomingOffer != nil {
+            failIncoming(
+                "Ungültige Transfer-ID empfangen. Die Übertragung wurde sicher abgebrochen.",
+                transferID: transferID,
+                code: .invalidTransfer,
+                sendError: canSendFileData
+            )
+        }
+    }
+
+    // MARK: - Incoming transfer (receiver)
+
+    private func handleIncomingOffer(_ offer: IOSIncomingFileOffer) {
+        guard canSendFileData else { return }
+
+        if let existing = incomingOffer {
+            if existing.transferID == offer.transferID {
+                if let receiver = incomingReceiver, receiver.isAccepted {
+                    // Accept was lost; re-send it for the already accepted offer.
+                    sendFileAccept(transferID: offer.transferID)
+                }
+            } else {
+                sendFileError(transferID: offer.transferID, code: .busy, message: "Auf diesem Gerät läuft bereits eine Übertragung.")
+            }
+            return
+        }
+        if activeJob != nil || backupOutgoingActive {
+            sendFileError(transferID: offer.transferID, code: .busy, message: "Auf diesem Gerät läuft bereits eine Übertragung.")
+            return
+        }
+        do {
+            let receiver = try IOSFileQuarantineReceiver(offer: offer)
+            incomingOffer = offer
+            incomingReceiver = receiver
+            incomingSenderName = sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät", fallback: "Ecosys-Gerät")
+            incomingReceivedBytes = 0
+            incomingState = .offer(offer, senderName: incomingSenderName)
+            detailText = "Eingehendes Dateiangebot von \(incomingSenderName): \(offer.fileName)."
+            startIncomingLiveActivity(offer: offer, status: .awaitingConfirmation, detail: "Wartet auf deine Bestätigung", canCancel: true)
+        } catch {
+            sendFileError(transferID: offer.transferID, code: .invalidTransfer, message: "Das Dateiangebot ist ungültig.")
+        }
+    }
+
+    private var backupOutgoingActive: Bool {
+        outgoingMachine != nil || isOutgoingActiveState
+    }
+
+    private var canSendFileData: Bool {
+        IOSFileTransferAuthorization.canExchangeFileData(
+            canSend: bluetooth.canSend,
+            isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
+            areApplicationFramesReady: bluetooth.areApplicationFramesReady,
+            hasAuthenticatedSession: bluetooth.authenticatedSessionID != nil
+        )
+    }
+
+    func acceptIncomingOffer() {
+        guard let offer = incomingOffer, let receiver = incomingReceiver else { return }
+        guard case .offer = incomingState else { return }
+        guard canSendFileData else {
+            failIncoming("Sichere Sitzung ist nicht bereit. Die Datei wurde nicht angenommen.", transferID: offer.transferID, code: .protocolError, sendError: false)
+            return
+        }
+        do {
+            try receiver.accept()
+        } catch let error as IOSFileQuarantineReceiver.StoreError where error == .insufficientSpace {
+            sendFileError(transferID: offer.transferID, code: .noSpace, message: "Nicht genügend Speicherplatz.")
+            failIncoming("Auf diesem Gerät ist nicht genügend Speicherplatz frei.", transferID: offer.transferID, code: nil, sendError: false)
+            return
+        } catch {
+            sendFileError(transferID: offer.transferID, code: .ioFailure, message: "Quarantäne konnte nicht erstellt werden.")
+            failIncoming("Die Datei konnte nicht in Quarantäne vorbereitet werden.", transferID: offer.transferID, code: nil, sendError: false)
+            return
+        }
+        incomingState = .receiving(offer, receivedBytes: 0)
+        updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
+        errorMessage = nil
+        sendFileAccept(transferID: offer.transferID)
+    }
+
+    func rejectIncomingOffer() {
+        guard let offer = incomingOffer else { return }
+        sendFileCancel(transferID: offer.transferID)
+        let bytes = incomingReceivedBytes
+        incomingReceiver?.discard()
+        incomingReceiver = nil
+        incomingOffer = nil
+        incomingReceivedBytes = 0
+        incomingState = .cancelled
+        finishLiveActivity(status: .cancelled, detail: "Dateiangebot abgelehnt", keepVisibleFor: 2, incomingOfferOverride: offer, incomingBytesOverride: bytes)
+    }
+
+    func cancelIncomingTransfer() {
+        let offer = incomingOffer
+        let bytes = incomingReceivedBytes
+        if let offer {
+            sendFileCancel(transferID: offer.transferID)
+        }
+        incomingReceiver?.discard()
+        incomingReceiver = nil
+        incomingOffer = nil
+        incomingReceivedBytes = 0
+        incomingState = .cancelled
+        if activeJob == nil && (bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil) {
+            bluetooth.disconnect()
+        }
+        finishLiveActivity(status: .cancelled, detail: "Empfang abgebrochen", keepVisibleFor: 2, incomingOfferOverride: offer, incomingBytesOverride: bytes)
+    }
+
+    private func handleIncomingChunk(_ transferID: String, index: UInt32, data: Data) {
+        guard let offer = incomingOffer, let receiver = incomingReceiver else {
+            sendFileError(transferID: transferID, code: .invalidTransfer, message: "Keine aktive Übertragung.")
+            return
+        }
+        guard transferID == offer.transferID else {
+            failIncoming(
+                "Ungültige Transfer-ID empfangen.",
+                transferID: transferID,
+                code: .invalidTransfer,
+                sendError: canSendFileData
+            )
+            return
+        }
+        guard case .receiving = incomingState else {
+            failIncoming(
+                "Datenblock vor ausdrücklicher Annahme empfangen.",
+                transferID: offer.transferID,
+                code: .declined,
+                sendError: canSendFileData
+            )
+            return
+        }
+        do {
+            let wrote = try receiver.appendChunk(index: index, base64: data.base64EncodedString())
+            if wrote {
+                let upperBound = UInt64(index + 1) * UInt64(IOSFileTransferRules.chunkBytes)
+                incomingReceivedBytes = Int64(min(upperBound, offer.size))
+            }
+            incomingState = .receiving(offer, receivedBytes: incomingReceivedBytes)
+            updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
+            sendFileAck(transferID: offer.transferID, index: index)
+        } catch {
+            let code: IOSFileTransferErrorCode = (error as? IOSFileQuarantineReceiver.StoreError) == .invalidChunk ? .invalidChunk : .ioFailure
+            failIncoming(
+                "Datenblock ungültig oder nicht in der richtigen Reihenfolge. Die Quarantänedatei wurde gelöscht.",
+                transferID: offer.transferID,
+                code: code,
+                sendError: canSendFileData
+            )
+        }
+    }
+
+    private func handleIncomingFinish(_ transferID: String, sha256: String) {
+        guard let offer = incomingOffer, let receiver = incomingReceiver else {
+            if let completedSha = recentCompletedTransfers[transferID], completedSha == sha256, canSendFileData {
+                sendFileComplete(transferID: transferID, sha256: sha256)
+            } else {
+                sendFileError(transferID: transferID, code: .invalidTransfer, message: "Keine aktive Übertragung.")
+            }
+            return
+        }
+        guard transferID == offer.transferID else {
+            failIncoming("Ungültige Transfer-ID empfangen.", transferID: transferID, code: .invalidTransfer, sendError: canSendFileData)
+            return
+        }
+        guard sha256 == offer.sha256 else {
+            failIncoming("Die angekündigte SHA-256-Prüfsumme stimmt nicht mit dem Angebot überein.", transferID: offer.transferID, code: .hashMismatch, sendError: canSendFileData)
+            return
+        }
+        guard case .receiving = incomingState else {
+            failIncoming("Abschluss vor Annahme empfangen.", transferID: offer.transferID, code: .protocolError, sendError: canSendFileData)
+            return
+        }
+        do {
+            let url = try receiver.finish()
+            rememberCompletedTransfer(transferID: offer.transferID, sha256: offer.sha256)
+            sendFileComplete(transferID: offer.transferID, sha256: offer.sha256)
+            incomingReceivedBytes = Int64(offer.size)
+            incomingReceiver = nil
+            incomingOffer = nil
+            incomingState = .saved(fileName: offer.fileName, url: url)
+            detailText = "Datei verifiziert und in „Received Files“ gespeichert: \(offer.fileName)"
+            finishLiveActivity(
+                status: .completed,
+                detail: "Datei gespeichert: \(offer.fileName)",
+                keepVisibleFor: 4,
+                incomingOfferOverride: offer,
+                incomingBytesOverride: Int64(offer.size)
+            )
+        } catch {
+            let isVerificationFailure = (error as? IOSFileQuarantineReceiver.StoreError) == .invalidChunk
+            let code: IOSFileTransferErrorCode = isVerificationFailure ? .hashMismatch : .ioFailure
+            let message = isVerificationFailure
+                ? "Datei konnte nicht verifiziert werden. Die Quarantänedatei wurde gelöscht."
+                : "Datei konnte nicht sicher veröffentlicht werden. Die Quarantänedatei wurde gelöscht."
+            failIncoming(
+                message,
+                transferID: offer.transferID,
+                code: code,
+                sendError: canSendFileData
+            )
+        }
+    }
+
+    private func rememberCompletedTransfer(transferID: String, sha256: String) {
+        recentCompletedTransfers[transferID] = sha256
+        recentCompletedOrder.append(transferID)
+        while recentCompletedOrder.count > 8 {
+            let oldest = recentCompletedOrder.removeFirst()
+            recentCompletedTransfers.removeValue(forKey: oldest)
+        }
+    }
+
+    private func handleIncomingCancel(_ transferID: String) {
+        if let offer = outgoingOffer, offer.transferID == transferID {
+            cancelOutgoingByPeer("Der Empfänger hat die Übertragung abgebrochen.")
+            return
+        }
+        if let offer = incomingOffer, offer.transferID == transferID {
+            let bytes = incomingReceivedBytes
+            incomingReceiver?.discard()
+            incomingReceiver = nil
+            incomingOffer = nil
+            incomingReceivedBytes = 0
+            incomingState = .cancelled
+            finishLiveActivity(status: .cancelled, detail: "Vom anderen Gerät abgebrochen", keepVisibleFor: 3, incomingOfferOverride: offer, incomingBytesOverride: bytes)
+            return
+        }
+    }
+
+    private func handleIncomingError(_ transferID: String, code: IOSFileTransferErrorCode, message: String?) {
+        let text = message?.isEmpty == false ? "\(code.userMessage) (\(message!))" : code.userMessage
+        if let offer = outgoingOffer, offer.transferID == transferID {
+            if code == .cancelled || code == .declined {
+                cancelOutgoingByPeer(text)
+            } else {
+                failOutgoing(text, keepJob: true, sendCancel: false)
+            }
+            return
+        }
+        if let offer = incomingOffer, offer.transferID == transferID {
+            failIncoming(text, transferID: transferID, code: nil, sendError: false)
+            return
+        }
+        if code == .busy || code == .unsupported {
+            detailText = text
+        }
+    }
+
+    private func failIncoming(
+        _ message: String,
+        transferID: String?,
+        code: IOSFileTransferErrorCode?,
+        sendError: Bool
+    ) {
+        let offerForLive = incomingOffer
+        let bytesForLive = incomingReceivedBytes
+        incomingReceiver?.discard()
+        incomingReceiver = nil
+        incomingOffer = nil
+        incomingReceivedBytes = 0
+        incomingState = .failed(message)
+        errorMessage = message
+        if sendError, let transferID, let code, canSendFileData {
+            sendFileError(transferID: transferID, code: code, message: message)
+        }
+        finishLiveActivity(
+            status: .failed,
+            detail: message,
+            keepVisibleFor: 4,
+            incomingOfferOverride: offerForLive,
+            incomingBytesOverride: bytesForLive
+        )
+    }
+
+    // MARK: - Message dispatch
+
+    private func handleFileMessage(_ message: IOSFileTransferWire) {
+        switch message {
+        case .offer(let offer):
+            handleIncomingOffer(offer)
+        case .accept(let transferID):
+            handleIncomingAccept(transferID)
+        case .reject(let transferID), .cancel(let transferID):
+            handleIncomingCancel(transferID)
+        case .chunk(let transferID, let index, let data):
+            handleIncomingChunk(transferID, index: index, data: data)
+        case .ack(let transferID, let index):
+            handleIncomingAck(transferID, index: index)
+        case .finish(let transferID, let sha256):
+            handleIncomingFinish(transferID, sha256: sha256)
+        case .complete(let transferID, let sha256):
+            handleIncomingComplete(transferID, sha256: sha256)
+        case .error(let transferID, let code, let message):
+            handleIncomingError(transferID, code: code, message: message)
+        }
+    }
+
+    // MARK: - Outgoing envelope helpers
+
+    private func localPublicKey() throws -> Data {
+        try IOSNoiseIdentityStore().loadOrCreateIdentity().publicKey
+    }
+
+    private func sendFileAccept(transferID: String) {
+        guard canSendFileData else { return }
+        do {
+            let envelope = try IOSFileMessageEncoder.accept(localPublicKey: try localPublicKey(), transferID: transferID)
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+        } catch {
+            failIncoming("Annahme konnte nicht sicher gesendet werden.", transferID: transferID, code: .protocolError, sendError: false)
+        }
+    }
+
+    private func sendFileAck(transferID: String, index: UInt32) {
+        guard canSendFileData else { return }
+        do {
+            let envelope = try IOSFileMessageEncoder.ack(localPublicKey: try localPublicKey(), transferID: transferID, index: index)
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+        } catch {
+            failIncoming("Bestätigung konnte nicht sicher gesendet werden.", transferID: transferID, code: .protocolError, sendError: false)
+        }
+    }
+
+    private func sendFileComplete(transferID: String, sha256: String) {
+        guard canSendFileData else { return }
+        do {
+            let envelope = try IOSFileMessageEncoder.complete(localPublicKey: try localPublicKey(), transferID: transferID, sha256: sha256)
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+        } catch {
+            // The sender will time out and retry; the file is already verified.
+            detailText = "Abschlussbestätigung konnte nicht gesendet werden."
+        }
+    }
+
+    private func sendFileCancel(transferID: String) {
+        guard canSendFileData else { return }
+        do {
+            let envelope = try IOSFileMessageEncoder.cancel(localPublicKey: try localPublicKey(), transferID: transferID)
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+        } catch {
+            // Best effort; local cleanup still happens.
+        }
+    }
+
+    private func sendFileError(transferID: String, code: IOSFileTransferErrorCode, message: String?) {
+        guard canSendFileData else { return }
+        do {
+            let envelope = try IOSFileMessageEncoder.error(
+                localPublicKey: try localPublicKey(),
+                transferID: transferID,
+                code: code,
+                message: message
+            )
+            try bluetooth.sendAuthenticatedEnvelope(envelope)
+        } catch {
+            // Best effort; the peer also sees the timeout/disconnect.
+        }
+    }
+
+    // MARK: - User actions
+
+    func cancelTransfer() {
+        // If only an incoming offer/transfer is active, handle that path.
+        if activeJob == nil {
+            if incomingOffer != nil || incomingReceiver != nil {
+                cancelIncomingTransfer()
+            } else {
+                state = .cancelled
+                detailText = "Kein aktiver Transfer."
+            }
+            return
+        }
+        let transferID = outgoingOffer?.transferID
+        if let transferID, canSendFileData {
+            sendFileCancel(transferID: transferID)
+        }
+        if let offer = incomingOffer {
+            sendFileCancel(transferID: offer.transferID)
+            incomingReceiver?.discard()
+            incomingReceiver = nil
+            incomingOffer = nil
+            incomingState = .cancelled
+        }
+        cancelSenderTimeout()
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        let job = activeJob
+        activeJob = nil
+        state = .cancelled
+        errorMessage = nil
+        canRetry = false
+        detailText = "Transfer abgebrochen. Temporäre Übergabedaten wurden gelöscht."
+        if let job {
+            inboxStore?.deleteJob(transferId: job.manifest.transferId)
+        }
+        stateStore?.clear()
+        bluetooth.stopScan()
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        finishLiveActivity(status: .cancelled, detail: "Transfer abgebrochen", keepVisibleFor: 2)
+    }
+
+    func retryTransfer() {
+        guard let job = activeJob else { return }
+        cancelSenderTimeout()
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        errorMessage = nil
+        canRetry = false
+        peerName = nil
+        buildItemProgress()
+        transferredBytes = completedBytesExcludingCurrent()
+        totalBytes = job.manifest.totalBytes
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        bluetooth.stopScan()
+        beginScanForDevice()
+    }
+
+    func dismissFinishedTransfer() {
+        guard activeJob == nil else { return }
+        switch state {
+        case .completed, .failed, .cancelled:
+            state = .idle
+            manifest = nil
+            itemProgress = []
+            completedItemIDs = []
+            transferredBytes = 0
+            totalBytes = 0
+            peerName = nil
+            detailText = nil
+            errorMessage = nil
+            canRetry = false
+            pickUpPendingShareJob(preferredTransferID: nil)
+        default:
+            break
+        }
+    }
+
+    func dismissIncomingResult() {
+        switch incomingState {
+        case .saved, .failed, .cancelled:
+            incomingState = .idle
+        default:
+            break
+        }
+    }
+
+    func handleCancelRequest(jobID: String) {
+        guard !jobID.isEmpty else { return }
+        if let manifest, manifest.transferId == jobID, activeJob != nil {
+            cancelTransfer()
+            return
+        }
+        if let offer = incomingOffer, offer.transferID == jobID {
+            cancelIncomingTransfer()
+            return
+        }
+        // Stale cancel requests for older jobs must never cancel a newer job.
+    }
+
+    private func consumePendingCancelIfNeeded() {
+        if let jobID = TransferActivityCancelChannel.consumePendingCancel() {
+            handleCancelRequest(jobID: jobID)
+        }
+    }
+
+    // MARK: - Persistence helpers
+
+    private func persistState(_ phase: PersistedTransferState.Phase, error: String? = nil) {
+        guard let stateStore, let job = activeJob else { return }
+        let snapshot = PersistedTransferState(
+            jobTransferID: job.manifest.transferId,
+            phase: phase,
+            completedItemIDs: Array(completedItemIDs).sorted(),
+            currentItemIndex: currentItemIndex ?? 0,
+            bytesTransferred: min(max(0, transferredBytes), max(0, totalBytes)),
+            totalBytes: max(0, totalBytes),
+            peerName: peerName.map { sanitizedPeerName($0, fallback: "Ecosys-Gerät") },
+            errorMessage: error ?? errorMessage
+        )
+        try? stateStore.save(snapshot)
+    }
+
+    // MARK: - UI progress helpers
+
+    private func buildItemProgress(preservingActiveIndex: Int? = nil) {
+        guard let manifest else {
+            itemProgress = []
+            return
+        }
+        itemProgress = manifest.items.enumerated().map { index, item in
+            let itemState: TransferItemProgress.ItemState
+            if completedItemIDs.contains(item.id) {
+                itemState = .completed
+            } else if let active = preservingActiveIndex, active == index {
+                itemState = .active
+            } else if let active = currentItemIndex, active == index, outgoingMachine != nil {
+                itemState = .active
+            } else {
+                itemState = .pending
+            }
+            return TransferItemProgress(id: item.id, fileName: item.fileName, byteCount: item.byteCount, state: itemState)
+        }
+    }
+
+    private func markItem(_ index: Int, _ state: TransferItemProgress.ItemState) {
+        guard itemProgress.indices.contains(index) else { return }
+        itemProgress[index].state = state
+    }
+
+    private func completedBytesExcludingCurrent() -> Int64 {
+        guard let manifest else { return 0 }
+        var sum: Int64 = 0
+        for (index, item) in manifest.items.enumerated() where completedItemIDs.contains(item.id) {
+            if currentItemIndex == index && outgoingMachine != nil { continue }
+            sum += item.byteCount
+        }
+        return sum
+    }
+
+    private func sanitizedPeerName(_ raw: String, fallback: String = "Ecosys-iPhone") -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = ""
+        for character in trimmed {
+            let piece = String(character)
+            if result.utf8.count + piece.utf8.count > 128 { break }
+            result.append(character)
+        }
+        return result.isEmpty ? fallback : result
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: max(0, bytes))
+    }
+
+    // MARK: - Live Activity helpers
+
+    private func outgoingLiveState(
+        status: TransferActivityStatus,
+        detail: String?,
+        canCancel: Bool = true,
+        transferred: Int64? = nil,
+        fileName: String? = nil,
+        fullCompletion: Bool = false
+    ) -> TransferActivityAttributes.ContentState {
+        let total = max(0, totalBytes)
+        let rawTransferred = transferred ?? transferredBytes
+        let bytes = fullCompletion ? total : min(max(0, rawTransferred), total)
+        let items = manifest?.items ?? []
+        let currentIndex = fullCompletion ? max(0, items.count - 1) : (currentItemIndex ?? 0)
+        let name = fileName ?? (currentFileName.isEmpty ? "Ecosys-Datei" : currentFileName)
+        return TransferActivityAttributes.ContentState(
+            status: status,
+            peerName: peerName ?? "Ecosys-Gerät",
+            fileName: name,
+            transferredBytes: bytes,
+            totalBytes: total,
+            itemIndex: currentIndex,
+            itemCount: max(1, items.count),
+            detail: detail,
+            canCancel: canCancel
+        )
+    }
+
+    private func beginLiveActivity(jobID: String, status: TransferActivityStatus, detail: String?) {
+        let content = outgoingLiveState(status: status, detail: detail, canCancel: true)
+        liveJobID = jobID
+        liveActivity.start(jobID: jobID, state: content)
+    }
+
+    private func updateLiveActivity(status: TransferActivityStatus, detail: String?, force: Bool = false) {
+        guard let jobID = manifest?.transferId else { return }
+        let content = outgoingLiveState(status: status, detail: detail, canCancel: true)
+        if liveJobID == jobID {
+            liveActivity.update(state: content, force: force)
+        } else {
+            liveJobID = jobID
+            liveActivity.start(jobID: jobID, state: content)
+        }
+    }
+
+    private func startIncomingLiveActivity(
+        offer: IOSIncomingFileOffer,
+        status: TransferActivityStatus,
+        detail: String?,
+        canCancel: Bool
+    ) {
+        let content = TransferActivityAttributes.ContentState(
+            status: status,
+            peerName: incomingSenderName,
+            fileName: offer.fileName,
+            transferredBytes: incomingReceivedBytes,
+            totalBytes: Int64(offer.size),
+            itemIndex: 0,
+            itemCount: 1,
+            detail: detail,
+            canCancel: canCancel
+        )
+        liveJobID = offer.transferID
+        liveActivity.start(jobID: offer.transferID, state: content)
+    }
+
+    private func updateIncomingLiveActivity(status: TransferActivityStatus, detail: String?) {
+        guard let jobID = liveJobID else { return }
+        let offer = incomingOffer
+        let content = TransferActivityAttributes.ContentState(
+            status: status,
+            peerName: incomingSenderName,
+            fileName: offer?.fileName ?? currentFileName,
+            transferredBytes: incomingReceivedBytes,
+            totalBytes: Int64(offer?.size ?? UInt64(max(0, totalBytes))),
+            itemIndex: 0,
+            itemCount: 1,
+            detail: detail,
+            canCancel: incomingOffer != nil
+        )
+        liveActivity.update(state: content, force: false)
+    }
+
+    private func finishLiveActivity(
+        status: TransferActivityStatus,
+        detail: String?,
+        keepVisibleFor: TimeInterval?,
+        incomingOfferOverride: IOSIncomingFileOffer? = nil,
+        incomingBytesOverride: Int64? = nil
+    ) {
+        let total = max(0, totalBytes)
+        let content: TransferActivityAttributes.ContentState
+        if let offer = incomingOfferOverride ?? incomingOffer {
+            content = TransferActivityAttributes.ContentState(
+                status: status,
+                peerName: incomingSenderName,
+                fileName: offer.fileName,
+                transferredBytes: incomingBytesOverride ?? incomingReceivedBytes,
+                totalBytes: Int64(offer.size),
+                itemIndex: 0,
+                itemCount: 1,
+                detail: detail,
+                canCancel: false
+            )
+        } else {
+            content = outgoingLiveState(
+                status: status,
+                detail: detail,
+                canCancel: false,
+                transferred: status == .completed ? total : transferredBytes,
+                fullCompletion: status == .completed
+            )
+        }
+        liveJobID = nil
+        liveActivity.finish(state: content, keepVisibleFor: keepVisibleFor)
+    }
+}

@@ -1,6 +1,6 @@
 # M2 security migration: fail-closed transports and platform bindings
 
-**Status snapshot (28 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt/file messages to its UI. User-initiated text messaging, automatic delivery receipts and consent-gated file transfer (Android RFCOMM, Windows RFCOMM/BLE, iOS BLE with shared Rust fragmentation) are integrated; clipboard remains disabled. BLE handshake/control messages stay raw, while authenticated application frames are fragmented/reassembled. Protocol v1 has no chunk ACK, cancel, resume or delivery confirmation.
+**Status snapshot (28 December 2026):** Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE use the shared Rust Noise frame API in both directions. Each platform validates decrypted `ecosys/1` envelopes, binds sender IDs to the authenticated remote static key, applies per-session replay protection and routes validated hello/text/receipt/file messages to its UI. User-initiated text messaging, automatic delivery receipts and consent-gated file transfer are integrated: Android RFCOMM and Windows RFCOMM/BLE use the shared `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow (no chunk ACK, cancel, resume or delivery confirmation), while iOS implements an iPhone-to-iPhone Share-Sheet flow (`file.offer`/`ack`/`finish`/`complete`, own Swift BLE fragmentation) in source pending Xcode/CI and physical validation. The two flows are not yet unified, and cross-platform iOS file transfer is outstanding; clipboard remains disabled.
 
 **Decision:** See [ADR-002](adr/ADR-002-fail-closed-legacy-transports.md).
 
@@ -14,7 +14,7 @@ peer and does not permit application messages. There is no plaintext fallback.
 |---|---|---|---|---|
 | Android | RFCOMM | JNI + Android Keystore | Implemented | Validated receive routing plus encrypted text send and automatic delivery receipts; clipboard/files disabled |
 | Windows | RFCOMM + BLE GATT | C ABI + .NET wrapper + DPAPI CurrentUser | Implemented | Validated receive routing plus encrypted text send and automatic delivery receipts; clipboard/files disabled |
-| iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented | Receive-side validated hello/text/receipt routing; outbound content disabled |
+| iOS/iPadOS | CoreBluetooth central/peripheral | Swift C ABI + device-only Keychain | Implemented | Validated hello/text/receipt/file routing; encrypted text, automatic receipts and iPhone-to-iPhone Share-Sheet file transfer implemented in source (Xcode/CI and physical validation pending) |
 | Web | Web Bluetooth GATT | None | Not implemented | Blocked |
 
 The Windows P-256 DeviceIdentity remains legacy display identity material. It is not the Noise
@@ -26,7 +26,7 @@ The intended state progression is:
 
 disconnected → transport_connected → handshaking → pairing_pending → authorization_granted → authenticated
 
-The authenticated Noise state alone does not open the app-data gate: each client must also mark both encrypted frame directions ready. The native clients now do so only after authorization and then pass application frames through Rust decrypt/validate operations before UI dispatch. This receive-side integration does not enable user-initiated sending, clipboard or files.
+The authenticated Noise state alone does not open the app-data gate: each client must also mark both encrypted frame directions ready. The native clients do so only after authorization and then pass application frames through Rust decrypt/validate operations before UI dispatch. User-initiated text sending, automatic receipts and consent-gated file transfer are implemented as described below; clipboard remains disabled.
 
 The state gate is a guardrail, not a cryptographic primitive. Local connection history and legacy
 approval flags do not replace a Noise static-key pin. For a known peer, the remote Noise key must
@@ -37,10 +37,13 @@ encrypted mutual CONFIRM_PAIR.
 
 - Android: JNI owns the Rust handles; Android Keystore wraps the long-term X25519 private key and
   authenticates the trust-pin record. The RFCOMM driver exchanges bounded two-byte-length-prefixed
-  Noise messages, displays the SAS for new peers and requires encrypted mutual confirmation. The
-  retained secure session is not yet connected to an application-frame reader/writer.
+  Noise messages, displays the SAS for new peers and requires encrypted mutual confirmation.
+  The retained secure session drives authenticated RFCOMM frame I/O, validated message routing
+  and consent-gated file transfer.
 - iOS: Swift owns the C-ABI handles; Keychain stores the static keypair and device-only remote
-  pins. The implementation does not claim Secure Enclave non-exportability.
+  pins. The implementation does not claim Secure Enclave non-exportability. The BLE path uses
+  authenticated frame I/O, `BLEFragmentCodec` transport framing and the Share-Sheet file
+  coordinator.
 - Windows: the Windows C ABI forwards to the same Rust FFI implementation; .NET owns each opaque
   handle, and DPAPI CurrentUser protects the identity and trust-pin records. The Windows Bluetooth transport now drives the Rust binding through RFCOMM and BLE GATT. The app-frame reader/writer validates and routes supported messages; outbound text and receipt frames use the same Rust Noise session.
 

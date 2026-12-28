@@ -14,7 +14,7 @@ Plattformen angebunden und mit dem Live-Transport verbunden. Aktueller Stand (28
   iOS führt inzwischen auch den Noise-XX-Handshake und die SAS-/Pairing-Bestätigung über
   CoreBluetooth aus.
 - Die Web-Brücke kann per Web Bluetooth ein BLE-Gerät auswählen und verbinden.
-- Die Web-Brücke und iOS Share Extension können Dateien/Text/Bilder lokal auswählen oder importieren.
+- Die Web-Brücke kann Dateien/Text/Bilder lokal auswählen; die iOS Share Extension übergibt ausgewählte Inhalte über die App Group an die iPhone-zu-iPhone-Übertragung.
 
 Eine erfolgreiche Transportverbindung bedeutet nicht, dass die Gegenstelle authentifiziert ist
 oder dass App-Daten übertragen werden dürfen. Auf iOS kann die Noise-Sitzung authentifiziert
@@ -26,7 +26,7 @@ werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunde
 |---|---|---|---|
 | Android | Rust JNI + Android Keystore | Live RFCOMM Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (RFCOMM, Zustimmung, Quarantäne, SHA-256) aktiv; Zwischenablage gesperrt |
 | Windows | Rust C ABI + .NET + DPAPI CurrentUser | Live RFCOMM und BLE GATT Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (RFCOMM/BLE mit gemeinsamer Rust-Fragmentierung) aktiv; Zwischenablage gesperrt |
-| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Text- und Dateiversand (BLE mit gemeinsamer Rust-Fragmentierung) aktiv; Zwischenablage gesperrt |
+| iOS/iPadOS | Swift C ABI + device-only Keychain | Live CoreBluetooth Noise XX/SAS | Validierter Empfang und UI-Routing für Hello/Text/Receipts/Dateien; verschlüsselter Textversand und iPhone-zu-iPhone-Share-Sheet-Dateiübertragung (eigene Swift-BLE-Fragmentierung, Quarantäne, SHA-256; Xcode/CI- und Gerätevalidierung ausstehend); Zwischenablage gesperrt |
 | Web | Keine Noise-Bindung | Nicht implementiert | Gesperrt |
 
 ## Was aktuell bewusst gesperrt ist
@@ -34,11 +34,11 @@ werden; die Sitzung ist aber noch nicht mit dem Anwendungsdaten-Framing verbunde
 | Funktion | Aktueller Zustand |
 |---|---|
 | Zwischenablage | Deaktiviert; kein Klartext-Fallback |
-| Bilder und iOS Share Extension Versand | Import nur lokal; keine Übertragung |
+| Bilder | Kein gesonderter Bildkanal; die iOS Share Extension nutzt den Dateipfad nur für iPhone-zu-iPhone |
 | Web-Bluetooth-Nutzdaten | Senden deaktiviert; keine Datei-Chunks werden geschrieben; eingehende Daten werden vor ECS1/JSON verworfen |
 | Web-Bluetooth-Dateiversand | Senden deaktiviert; keine Datei-Chunks werden geschrieben |
 | Web-Bluetooth-Dateieingang | Eingehende Daten werden vor ECS1/JSON verworfen |
-| iOS Share Extension | Importiert Inhalte lokal; keine Übertragung |
+| iOS Share Extension (andere Ziele) | Nur iPhone-zu-iPhone über verschlüsselte BLE-Sitzung; kein Versand an Windows/Android; lokale Ablage nur als Staging |
 | Historische Peer-Freigaben | Lokale UI-Freigaben, keine kryptografische Identität oder Noise-Key-Pins |
 
 Alte Clients und dieser Branch sind absichtlich nicht mehr anwendungsdaten-kompatibel. Ein
@@ -67,8 +67,10 @@ Die folgenden Punkte sind inzwischen umgesetzt; aktueller Stand siehe `README.md
    Interoperabilität validieren.
 
 Erst nachdem beide Endpunkte denselben authentifizierten Noise-Kanal verwenden und jeden
-App-Frame über die Rust SecureSession verschlüsseln/authentifizieren, dürfen Zwischenablage,
-Dateiübertragung und Share-Extension-Senden wieder aktiviert werden.
+App-Frame über die Rust SecureSession verschlüsseln/authentifizieren, dürfen sensible
+Nutzdaten übertragen werden. Dateiübertragung ist in den oben beschriebenen, getrennten
+Abläufen für Windows/Android (RFCOMM/BLE) und iOS (Share Sheet, iPhone-zu-iPhone) umgesetzt;
+Zwischenablage und plattformübergreifende Dateiübertragung mit iOS bleiben offen.
 
 ## Validierung
 

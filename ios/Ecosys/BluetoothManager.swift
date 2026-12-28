@@ -2,7 +2,6 @@ import Foundation
 import CoreBluetooth
 import UIKit
 import Combine
-import CryptoKit
 
 struct EcosysDevice: Identifiable {
     let id: UUID
@@ -10,6 +9,26 @@ struct EcosysDevice: Identifiable {
     let detail: String
     let icon: String
     let peripheral: CBPeripheral
+}
+
+enum EcosysBLETransportError: Error, LocalizedError {
+    case transportBusy
+    case messageTooLarge
+    case invalidPacketLimit(Int)
+    case noActiveTransport
+
+    var errorDescription: String? {
+        switch self {
+        case .transportBusy:
+            return "Der BLE-Sendepuffer ist ausgelastet."
+        case .messageTooLarge:
+            return "Die Noise-Nachricht ist zu groß."
+        case .invalidPacketLimit(let limit):
+            return "Das ausgehandelte BLE-Schreiblimit (\(limit) Bytes) ist zu klein."
+        case .noActiveTransport:
+            return "Kein aktiver BLE-Transport für das Senden verfügbar."
+        }
+    }
 }
 
 final class BluetoothManager: NSObject, ObservableObject {
@@ -30,12 +49,19 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var pendingPairingCode: String?
     @Published private(set) var isNoiseAuthenticated = false
     @Published private(set) var areApplicationFramesReady = false
-    @Published private(set) var incomingFile = IOSIncomingFileState()
-    @Published private(set) var outgoingFile = IOSOutgoingFileState()
-    @Published private(set) var pendingFileOffer: IOSIncomingFileOffer?
+    /// Changes whenever a fresh Noise session becomes authorized or is closed.
+    @Published private(set) var authenticatedSessionID: UUID?
+    /// Last fail-closed security/handshake error, if any. Cleared on a fresh
+    /// handshake, successful authorization or manual reset.
+    @Published private(set) var lastSecurityError: String?
 
     /// Authenticated payloads are valid only during this synchronous callback.
     var onSecurePayloadReceived: ((Data) -> Void)?
+
+    /// Parsed file-transfer messages from an authenticated, peer-bound envelope.
+    /// The parsed value already contains copied bytes; it is safe to hand it to
+    /// the main-actor transfer coordinator after the plaintext buffer is wiped.
+    var onFileTransferMessage: ((IOSFileTransferWire) -> Void)?
 
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
@@ -49,6 +75,31 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     /// The BLE transport is connected, but this alone never authorizes messages.
     var isTransportConnected: Bool { connectedName != nil || hasPeerSubscriber }
+
+    /// Emits whenever transport availability inputs change. Subscribers read
+    /// `isTransportConnected` to get the combined current state.
+    var transportConnectionPublisher: AnyPublisher<Void, Never> {
+        Publishers.Merge(
+            $connectedName.map { _ in Void() },
+            $hasPeerSubscriber.map { _ in Void() }
+        ).eraseToAnyPublisher()
+    }
+
+    var pairingCodePublisher: AnyPublisher<String?, Never> {
+        $pendingPairingCode.eraseToAnyPublisher()
+    }
+
+    var authenticatedSessionPublisher: AnyPublisher<UUID?, Never> {
+        $authenticatedSessionID.eraseToAnyPublisher()
+    }
+
+    var securityErrorPublisher: AnyPublisher<String?, Never> {
+        $lastSecurityError.eraseToAnyPublisher()
+    }
+
+    var readyPublisher: AnyPublisher<Bool, Never> {
+        $isReady.eraseToAnyPublisher()
+    }
 
     private let peerStore: KnownPeers
     private var central: CBCentralManager!
@@ -71,43 +122,21 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var peripheralTxCharacteristic: CBMutableCharacteristic?
     private var peripheralRxCharacteristic: CBMutableCharacteristic?
 
-    private struct IOSBleWriteItem {
-        let packet: Data
-        let completion: ((Error?) -> Void)?
-    }
-    private enum FileTransferError: LocalizedError {
-        case invalidOffer
-        case notReady
-        case fileTooLarge
-        case fileChanged
-        case invalidName
+    private static let centralRestoreIdentifier = "com.tomologaming.ecosys.ble.central.v1"
+    private static let peripheralRestoreIdentifier = "com.tomologaming.ecosys.ble.peripheral.v1"
 
-        var errorDescription: String? {
-            switch self {
-            case .invalidOffer: return "Das Dateiangebot ist ungültig."
-            case .notReady: return "Der sichere Dateikanal ist nicht verfügbar."
-            case .fileTooLarge: return "Die Datei ist größer als 100 MB und kann nicht übertragen werden."
-            case .fileChanged: return "Die Datei hat sich während des Sendens verändert."
-            case .invalidName: return "Der Dateiname ist für die Übertragung nicht erlaubt."
-            }
-        }
-    }
-
-    private var bleAssembler: IOSBleFrameReassembler?
-    private var bleWriteQueue: [IOSBleWriteItem] = []
-    private var bleCentralWriteInFlight = false
-    private var bleCentralInFlightCompletion: ((Error?) -> Void)?
-    private var incomingReceiver: IOSFileQuarantineReceiver?
-    private var activeIncomingOffer: IOSIncomingFileOffer?
-    private var receivedChunkCount: UInt32 = 0
-    private var outgoingTransferID: String?
-    private var outgoingDigest = ""
-    private var outgoingChunkCount: UInt32 = 0
-    private var outgoingSentChunks: UInt32 = 0
-    private var outgoingFileURL: URL?
-    private var outgoingFileHandle: FileHandle?
-    private var outgoingSecurityScoped = false
-    private var outgoingPreparationID: String?
+    // Transport fragmentation and bounded output queue. Only one message is
+    // fragmented and written at a time; at most eight small control envelopes
+    // may wait behind it. A 32 KiB file chunk is one Noise message split into
+    // negotiated ATT-sized fragments, not eight copies of the chunk.
+    private let maximumQueuedTransportMessages = 8
+    private var queuedTransportMessages: [Data] = []
+    private var outgoingFragments: [Data] = []
+    private var outgoingFragmentIndex = 0
+    private var isAwaitingCentralWrite = false
+    private var isAwaitingPeripheralReady = false
+    private var incomingReassembler = BLEFragmentCodec.Reassembler()
+    private var scanUsesServiceFilter = false
 
     override init() {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
@@ -116,8 +145,16 @@ final class BluetoothManager: NSObject, ObservableObject {
         onSecurePayloadReceived = { [weak self] payload in
             self?.handleSecurePayload(payload)
         }
-        central = CBCentralManager(delegate: self, queue: .main)
-        peripheralManager = CBPeripheralManager(delegate: self, queue: .main)
+        central = CBCentralManager(
+            delegate: self,
+            queue: .main,
+            options: [CBCentralManagerOptionRestoreIdentifierKey: BluetoothManager.centralRestoreIdentifier]
+        )
+        peripheralManager = CBPeripheralManager(
+            delegate: self,
+            queue: .main,
+            options: [CBPeripheralManagerOptionRestoreIdentifierKey: BluetoothManager.peripheralRestoreIdentifier]
+        )
     }
 
     // MARK: - Scanning
@@ -129,10 +166,11 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
         devices.removeAll()
         isScanning = true
+        scanUsesServiceFilter = false
         status = "Suche nach Ecosys-Geräten…"
-        // Do not filter at the controller level. Some Windows BLE stacks omit the
-        // service UUID from the first advertisement even though the service is
-        // present. We validate the service after discovery instead.
+        central.stopScan()
+        // Do not filter at the controller level for the manual scan. Some
+        // Windows BLE stacks omit the service UUID from the first advertisement.
         central.scanForPeripherals(withServices: nil, options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
@@ -141,7 +179,27 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    private func stopScan() {
+    /// Service-filtered scan used while a share-sheet transfer is active. A
+    /// service filter is required for CoreBluetooth background scanning.
+    func scanForTransfer() {
+        guard central.state == .poweredOn else {
+            status = "Bluetooth ist nicht verfügbar"
+            return
+        }
+        devices.removeAll()
+        isScanning = true
+        scanUsesServiceFilter = true
+        status = "Suche nach Ecosys-iPhones…"
+        central.stopScan()
+        central.scanForPeripherals(withServices: [Self.serviceUUID], options: [
+            CBCentralManagerScanOptionAllowDuplicatesKey: false
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            self?.stopScan()
+        }
+    }
+
+    func stopScan() {
         if central.state == .poweredOn {
             central.stopScan()
         }
@@ -184,7 +242,8 @@ final class BluetoothManager: NSObject, ObservableObject {
         resetNoiseState()
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
-        status = hasPeerSubscriber ? "Windows-Gerät verbunden" : "Bluetooth bereit"
+        hasPeerSubscriber = false
+        status = "Bluetooth bereit"
     }
 
     // MARK: - Sending
@@ -217,30 +276,13 @@ final class BluetoothManager: NSObject, ObservableObject {
             lastMessage = "Authentifizierter Ping empfangen."
         case "pong":
             lastMessage = "Authentifizierter Pong empfangen."
-        case "file.start":
-            guard let transferID = payload["transferId"] as? String,
-                  let fileName = payload["fileName"] as? String,
-                  let size = (payload["size"] as? NSNumber)?.uint64Value,
-                  let chunks = (payload["chunks"] as? NSNumber)?.uint32Value,
-                  let sha256 = payload["sha256"] as? String else { return }
-            handleIncomingFileOffer(IOSIncomingFileOffer(
-                transferID: transferID, fileName: fileName, size: size, chunks: chunks, sha256: sha256
-            ))
-        case "file.accept":
-            guard let transferID = payload["transferId"] as? String else { return }
-            handleFileAccept(transferID: transferID)
-        case "file.reject":
-            guard let transferID = payload["transferId"] as? String else { return }
-            handleFileReject(transferID: transferID)
-        case "file.chunk":
-            guard let transferID = payload["transferId"] as? String,
-                  let index = (payload["index"] as? NSNumber)?.uint32Value,
-                  let data = payload["data"] as? String else { return }
-            handleIncomingFileChunk(transferID: transferID, index: index, base64: data)
-        case "file.complete":
-            guard let transferID = payload["transferId"] as? String,
-                  let sha256 = payload["sha256"] as? String else { return }
-            handleIncomingFileComplete(transferID: transferID, sha256: sha256)
+        case "file.offer", "file.start", "file.accept", "file.reject", "file.chunk",
+             "file.ack", "file.finish", "file.complete", "file.cancel", "file.error":
+            guard let message = IOSFileTransferWireParser.parse(envelope: envelope) else {
+                failNoiseHandshake("Ungültige Datei-Nachricht verworfen; sichere Sitzung wurde geschlossen.")
+                return
+            }
+            onFileTransferMessage?(message)
         default:
             break
         }
@@ -289,7 +331,12 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    private func maximumApplicationWriteLength() -> Int {
+    /// Negotiated ATT payload limit for the currently active BLE role.
+    var negotiatedTransportPacketLimit: Int {
+        currentTransportPacketLimit()
+    }
+
+    private func currentTransportPacketLimit() -> Int {
         if noiseRole == .initiator, let peripheral = connected {
             return peripheral.maximumWriteValueLength(for: .withResponse)
         }
@@ -297,88 +344,126 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     /// Sends an already validated envelope inside an authenticated Noise frame.
-    /// Application frames are split into ATT-sized BLE packets after encryption.
-    private func sendSecurePayload(
-        _ payload: Data,
-        outgoingTextID: String? = nil,
-        completion: ((Error?) -> Void)? = nil
-    ) throws {
+    /// The encrypted frame is split into ATT-sized fragments by the bounded
+    /// transport queue; each fragment never exceeds the negotiated limit.
+    func sendAuthenticatedEnvelope(_ envelope: Data) throws {
+        try sendSecurePayload(envelope)
+    }
+
+    private func sendSecurePayload(_ payload: Data, outgoingTextID: String? = nil) throws {
         guard canExchangeAuthenticatedFrames, let session = secureNoiseSession else {
             throw IOSNoiseError.missingHandle
         }
-        let maxPacket = maximumApplicationWriteLength()
-        guard maxPacket >= 4 else {
-            throw NSError(domain: "EcosysBLE", code: 6, userInfo: [NSLocalizedDescriptionKey: "Das ausgehandelte BLE-Schreiblimit ist zu klein für verschlüsselte Rahmen."])
+        guard !payload.isEmpty, payload.count <= 60 * 1024, payload.count + 16 <= 65_535 else {
+            throw NSError(domain: "EcosysBLE", code: 6, userInfo: [NSLocalizedDescriptionKey: "Application envelope exceeds the protocol size limit."])
         }
         var frame = try session.encryptFrame(payload)
         defer { frame.resetBytes(in: 0..<frame.count) }
-        let writer = try IOSBleFrameWriter(frame: frame)
-        var packets: [Data] = []
-        while let packet = try writer.nextPacket(maxPacket: maxPacket) {
-            packets.append(packet)
-        }
-        guard !packets.isEmpty else { throw IOSNoiseError.invalidBuffer }
-        do {
-            try enqueueBlePackets(packets, completion: completion)
-        } catch {
-            failNoiseHandshake("Sicherer Versand fehlgeschlagen: \(error.localizedDescription)")
-            throw error
-        }
+        try sendNoiseControl(frame)
         if let outgoingTextID {
             try session.recordOutgoingText(outgoingTextID)
         }
     }
 
-    private func enqueueBlePackets(_ packets: [Data], completion: ((Error?) -> Void)?) throws {
-        guard !packets.isEmpty else {
-            completion?(nil)
-            return
+    private func enqueueTransportMessage(_ message: Data) throws {
+        guard !message.isEmpty else { throw IOSNoiseError.invalidBuffer }
+        guard message.count <= BLEFragmentCodec.maxMessageBytes else {
+            throw EcosysBLETransportError.messageTooLarge
         }
-        guard noiseRole != nil else {
-            throw NSError(domain: "EcosysBLE", code: 2, userInfo: [NSLocalizedDescriptionKey: "Kein aktiver BLE-Kanal für Noise-Nachrichten verfügbar."])
+        guard queuedTransportMessages.count < maximumQueuedTransportMessages else {
+            throw EcosysBLETransportError.transportBusy
         }
-        for (index, packet) in packets.enumerated() {
-            bleWriteQueue.append(IOSBleWriteItem(
-                packet: packet,
-                completion: index == packets.count - 1 ? completion : nil
-            ))
-        }
-        pumpBleWrites()
+        queuedTransportMessages.append(message)
+        playOutgoingTransportQueue()
     }
 
-    private func pumpBleWrites() {
-        guard let role = noiseRole, !bleWriteQueue.isEmpty else { return }
-        if role == .initiator {
-            guard !bleCentralWriteInFlight, let peripheral = connected, let characteristic = txCharacteristic else { return }
-            let item = bleWriteQueue.removeFirst()
-            bleCentralWriteInFlight = true
-            bleCentralInFlightCompletion = item.completion
-            peripheral.writeValue(item.packet, for: characteristic, type: .withResponse)
-            return
+    private func playOutgoingTransportQueue() {
+        guard noiseRole != nil else { return }
+        do {
+            try pumpOutgoingTransportQueue()
+        } catch {
+            handleTransportSendFailure(error)
         }
-        guard hasPeerSubscriber, let characteristic = peripheralRxCharacteristic, let central = activePeripheralCentral else { return }
-        while !bleWriteQueue.isEmpty {
-            let item = bleWriteQueue.removeFirst()
-            let sent = peripheralManager.updateValue(item.packet, for: characteristic, onSubscribedCentrals: [central])
-            if sent {
-                item.completion?(nil)
-            } else {
-                bleWriteQueue.insert(item, at: 0)
+    }
+
+    private func pumpOutgoingTransportQueue() throws {
+        var sentThisTurn = 0
+        while true {
+            if outgoingFragments.isEmpty || outgoingFragmentIndex >= outgoingFragments.count {
+                outgoingFragments = []
+                outgoingFragmentIndex = 0
+                guard !queuedTransportMessages.isEmpty else { return }
+                let message = queuedTransportMessages.removeFirst()
+                let limit = currentTransportPacketLimit()
+                guard limit >= BLEFragmentCodec.headerBytes + 1 else {
+                    throw EcosysBLETransportError.invalidPacketLimit(limit)
+                }
+                outgoingFragments = try BLEFragmentCodec.fragment(message, maxPacketBytes: limit)
+                outgoingFragmentIndex = 0
+            }
+
+            if noiseRole == .initiator {
+                guard let peripheral = connected, let characteristic = txCharacteristic else {
+                    throw EcosysBLETransportError.noActiveTransport
+                }
+                guard !isAwaitingCentralWrite else { return }
+                guard outgoingFragmentIndex < outgoingFragments.count else { continue }
+                isAwaitingCentralWrite = true
+                peripheral.writeValue(
+                    outgoingFragments[outgoingFragmentIndex],
+                    for: characteristic,
+                    type: .withResponse
+                )
                 return
             }
+
+            guard noiseRole == .responder,
+                  hasPeerSubscriber,
+                  let characteristic = peripheralRxCharacteristic,
+                  let central = activePeripheralCentral else {
+                throw EcosysBLETransportError.noActiveTransport
+            }
+            if isAwaitingPeripheralReady { return }
+            guard outgoingFragmentIndex < outgoingFragments.count else { continue }
+            let fragment = outgoingFragments[outgoingFragmentIndex]
+            if peripheralManager.updateValue(fragment, for: characteristic, onSubscribedCentrals: [central]) {
+                outgoingFragmentIndex += 1
+                sentThisTurn += 1
+                if outgoingFragmentIndex >= outgoingFragments.count {
+                    outgoingFragments = []
+                    outgoingFragmentIndex = 0
+                }
+                // Yield periodically so CoreBluetooth callbacks and the UI stay responsive.
+                if sentThisTurn >= 16 {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.playOutgoingTransportQueue()
+                    }
+                    return
+                }
+                continue
+            }
+            isAwaitingPeripheralReady = true
+            return
         }
     }
 
-    private func drainBleWrites(error: Error?) {
-        let pending = bleWriteQueue
-        bleWriteQueue.removeAll()
-        let centralCompletion = bleCentralInFlightCompletion
-        bleCentralWriteInFlight = false
-        bleCentralInFlightCompletion = nil
-        for item in pending {
-            item.completion?(error)
-        }
-        centralCompletion?(error)
+    private func handleTransportSendFailure(_ error: Error) {
+        guard noiseRole != nil else { return }
+        queuedTransportMessages.removeAll()
+        outgoingFragments.removeAll()
+        outgoingFragmentIndex = 0
+        isAwaitingCentralWrite = false
+        isAwaitingPeripheralReady = false
+        failNoiseHandshake("BLE-Senden fehlgeschlagen: \(error.localizedDescription)")
+    }
+
+    private func resetTransportQueues() {
+        queuedTransportMessages.removeAll()
+        outgoingFragments.removeAll()
+        outgoingFragmentIndex = 0
+        isAwaitingCentralWrite = false
+        isAwaitingPeripheralReady = false
+        incomingReassembler.reset()
     }
 
     func confirmPairing() {
@@ -397,7 +482,8 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     func rejectPairing() {
         resetNoiseState()
-        status = "SAS-Kopplung abgelehnt. Die Bluetooth-Verbindung bleibt ohne sichere Sitzung."
+        lastSecurityError = "SAS-Kopplung abgelehnt. Die Bluetooth-Verbindung bleibt ohne sichere Sitzung."
+        status = lastSecurityError ?? "SAS-Kopplung abgelehnt."
     }
 
     private func startNoiseHandshake(role: IOSNoiseRole) {
@@ -406,6 +492,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             let handshake = try IOSNoiseHandshake(role: role, identityStore: noiseIdentityStore)
             noiseHandshake = handshake
             noiseRole = role
+            lastSecurityError = nil
             status = role == .initiator
                 ? "Noise-XX-Handshake gestartet…"
                 : "Warte auf Noise-XX-Handshake…"
@@ -422,28 +509,16 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
+    /// Queues a Noise handshake/control message or encrypted frame. The
+    /// bounded transport queue splits it into fragments no larger than the
+    /// negotiated BLE write/notification limit and respects CoreBluetooth
+    /// backpressure instead of writing unbounded data into the BLE buffer.
     private func sendNoiseControl(_ message: Data) throws {
         guard !message.isEmpty else { throw IOSNoiseError.invalidBuffer }
-        if noiseRole == .initiator, let peripheral = connected, txCharacteristic != nil {
-            let maximum = peripheral.maximumWriteValueLength(for: .withResponse)
-            guard message.count <= maximum else {
-                throw NSError(domain: "EcosysBLE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das ausgehandelte BLE-Schreiblimit (\(maximum) Bytes)."])
-            }
-        } else if noiseRole == .responder {
-            guard hasPeerSubscriber, peripheralRxCharacteristic != nil else {
-                throw NSError(domain: "EcosysBLE", code: 2, userInfo: [NSLocalizedDescriptionKey: "Kein BLE-Empfänger für die Noise-Nachricht verfügbar."])
-            }
-            guard let activePeripheralCentral else {
-                throw NSError(domain: "EcosysBLE", code: 5, userInfo: [NSLocalizedDescriptionKey: "Kein aktiver BLE-Empfänger registriert."])
-            }
-            let maximum = activePeripheralCentral.maximumUpdateValueLength
-            guard message.count <= maximum else {
-                throw NSError(domain: "EcosysBLE", code: 3, userInfo: [NSLocalizedDescriptionKey: "Noise-Nachricht überschreitet das BLE-Benachrichtigungslimit (\(maximum) Bytes)."])
-            }
-        } else {
-            throw NSError(domain: "EcosysBLE", code: 2, userInfo: [NSLocalizedDescriptionKey: "Kein BLE-Empfänger für die Noise-Nachricht verfügbar."])
+        guard noiseRole != nil else {
+            throw EcosysBLETransportError.noActiveTransport
         }
-        try enqueueBlePackets([message], completion: nil)
+        try enqueueTransportMessage(message)
     }
 
     private func receiveNoiseControl(_ message: Data) {
@@ -525,7 +600,8 @@ final class BluetoothManager: NSObject, ObservableObject {
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
             areApplicationFramesReady = true
-            bleAssembler = try? IOSBleFrameReassembler()
+            authenticatedSessionID = UUID()
+            lastSecurityError = nil
             status = "Noise XX authentifiziert · verschlüsselte BLE-Frames bereit."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
@@ -534,11 +610,12 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     private func failNoiseHandshake(_ message: String) {
         resetNoiseState()
+        lastSecurityError = message
         lastMessage = message
         status = message
     }
 
-    private func resetNoiseState(fileAbortReason: String = "Verbindung getrennt – Dateiübertragung abgebrochen, Teil-Datei gelöscht.") {
+    private func resetNoiseState() {
         handshakeTimeout?.cancel()
         handshakeTimeout = nil
         noiseHandshake = nil
@@ -551,504 +628,13 @@ final class BluetoothManager: NSObject, ObservableObject {
         pendingPairingCode = nil
         isNoiseAuthenticated = false
         areApplicationFramesReady = false
-        bleAssembler = nil
-        drainBleWrites(error: IOSNoiseError.missingHandle)
-        abortFileTransfers(reason: fileAbortReason)
+        authenticatedSessionID = nil
+        lastSecurityError = nil
+        resetTransportQueues()
     }
 
     /// Before authorization, BLE bytes are exclusively Noise handshake/control messages.
     /// Afterwards, only Rust-authenticated encrypted frames reach the payload callback.
-    // MARK: - Files
-
-    /// Picks a local file, hashes it off the main thread and sends a bounded offer.
-    func sendFile(from url: URL) {
-        guard canExchangeAuthenticatedFrames else {
-            status = "Dateiversand erst nach authentifiziertem Noise-Kanal möglich."
-            return
-        }
-        guard outgoingFile.stage != .preparing, outgoingFile.stage != .waitingForAccept,
-              outgoingFile.stage != .sending, activeIncomingOffer == nil else {
-            status = "Bitte die laufende Dateiübertragung zuerst abschließen."
-            return
-        }
-        let transferID = UUID().uuidString
-        outgoingPreparationID = transferID
-        outgoingTransferID = transferID
-        outgoingFile = IOSOutgoingFileState(
-            stage: .preparing, fileName: url.lastPathComponent, size: 0, sentBytes: 0,
-            statusText: "Datei wird geprüft und gelesen…"
-        )
-        let scoped = url.startAccessingSecurityScopedResource()
-        let preparationID = transferID
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result: Result<(URL, UInt64, String), Error>
-            do {
-                let values = try url.resourceValues(forKeys: [.fileSizeKey, .nameKey])
-                guard let size = values.fileSize.map({ UInt64($0) }) else {
-                    throw FileTransferError.fileChanged
-                }
-                guard size <= IOSFileTransferRules.maxFileBytes else {
-                    throw FileTransferError.fileTooLarge
-                }
-                let digest = try Self.sha256Hex(of: url)
-                result = .success((url, size, digest))
-            } catch {
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                result = .failure(error)
-            }
-            DispatchQueue.main.async {
-                guard let self else {
-                    if scoped, case .success(let (successURL, _, _)) = result {
-                        successURL.stopAccessingSecurityScopedResource()
-                    }
-                    return
-                }
-                guard self.outgoingPreparationID == preparationID else {
-                    if scoped, case .success(let (successURL, _, _)) = result {
-                        successURL.stopAccessingSecurityScopedResource()
-                    }
-                    return
-                }
-                self.finishPreparingOutgoingFile(result: result, scoped: scoped)
-            }
-        }
-    }
-
-    private func finishPreparingOutgoingFile(result: Result<(URL, UInt64, String), Error>, scoped: Bool) {
-        outgoingPreparationID = nil
-        switch result {
-        case .failure(let error):
-            outgoingFileURL = nil
-            outgoingTransferID = nil
-            outgoingFile = IOSOutgoingFileState(
-                stage: .failed, fileName: outgoingFile.fileName, size: 0, sentBytes: 0,
-                statusText: "Datei konnte nicht vorbereitet werden: \(error.localizedDescription)"
-            )
-        case .success(let (url, size, digest)):
-            guard let transferID = outgoingTransferID, canExchangeAuthenticatedFrames,
-                  let identity = try? noiseIdentityStore.loadOrCreateIdentity() else {
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                outgoingFileURL = nil
-                outgoingDigest = ""
-                outgoingTransferID = nil
-                outgoingFile.stage = .failed
-                outgoingFile.statusText = FileTransferError.notReady.localizedDescription
-                return
-            }
-            let fileName = IOSFileTransferRules.safeOfferFileName(url.lastPathComponent)
-            guard IOSFileTransferRules.isValidFileName(fileName) else {
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                outgoingFileURL = nil
-                outgoingDigest = ""
-                outgoingTransferID = nil
-                outgoingFile.stage = .failed
-                outgoingFile.statusText = FileTransferError.invalidName.localizedDescription
-                return
-            }
-            let chunks = IOSFileTransferRules.chunkCount(for: size)
-            do {
-                let messageID = UUID().uuidString
-                let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-                let envelope = try IOSNoiseMessageEncoder.fileOffer(
-                    localPublicKey: identity.publicKey, messageID: messageID, timestampMs: timestamp,
-                    transferID: transferID, fileName: fileName, size: size, chunks: chunks, sha256: digest
-                )
-                outgoingFileURL = url
-                outgoingSecurityScoped = scoped
-                outgoingDigest = digest
-                outgoingChunkCount = chunks
-                outgoingSentChunks = 0
-                outgoingFile = IOSOutgoingFileState(
-                    stage: .waitingForAccept, fileName: fileName, size: size, sentBytes: 0,
-                    statusText: "Dateiangebot gesendet – warte auf Annahme…"
-                )
-                try sendSecurePayload(envelope) { [weak self] error in
-                    DispatchQueue.main.async {
-                        guard let self, self.outgoingTransferID == transferID,
-                              self.outgoingFile.stage == .waitingForAccept else { return }
-                        if let error {
-                            self.abortOutgoingFile(reason: "Dateiangebot konnte nicht gesendet werden: \(error.localizedDescription)")
-                        }
-                    }
-                }
-            } catch {
-                if scoped { url.stopAccessingSecurityScopedResource() }
-                outgoingFileURL = nil
-                outgoingDigest = ""
-                outgoingTransferID = nil
-                outgoingFile.stage = .failed
-                outgoingFile.statusText = "Dateiangebot konnte nicht gesendet werden: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    /// Explicit user consent; only now is a bounded quarantine file created.
-    func acceptIncomingFile() {
-        guard let offer = pendingFileOffer, activeIncomingOffer == nil else { return }
-        guard canExchangeAuthenticatedFrames, let identity = try? noiseIdentityStore.loadOrCreateIdentity() else {
-            rejectIncomingFile()
-            return
-        }
-        var newReceiver: IOSFileQuarantineReceiver?
-        do {
-            let receiver = try IOSFileQuarantineReceiver(offer: offer)
-            newReceiver = receiver
-            try receiver.accept()
-            let messageID = UUID().uuidString
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let envelope = try IOSNoiseMessageEncoder.fileAccept(
-                localPublicKey: identity.publicKey, messageID: messageID,
-                timestampMs: timestamp, transferID: offer.transferID
-            )
-            incomingReceiver = receiver
-            activeIncomingOffer = offer
-            receivedChunkCount = 0
-            pendingFileOffer = nil
-            incomingFile = IOSIncomingFileState(
-                stage: .receiving, offer: offer, receivedBytes: 0, savedPath: nil,
-                statusText: "Annahme gesendet – warte auf Dateidaten…"
-            )
-            do {
-                try sendSecurePayload(envelope) { [weak self] error in
-                    DispatchQueue.main.async {
-                        guard let self, let error else { return }
-                        if self.activeIncomingOffer?.transferID == offer.transferID {
-                            self.abortIncomingFile(reason: "Datei konnte nicht angenommen werden: \(error.localizedDescription)")
-                        }
-                    }
-                }
-            } catch {
-                abortIncomingFile(reason: "Datei konnte nicht angenommen werden: \(error.localizedDescription)")
-            }
-        } catch {
-            newReceiver?.discard()
-            pendingFileOffer = nil
-            incomingFile.stage = .failed
-            incomingFile.offer = offer
-            incomingFile.statusText = "Datei konnte nicht angenommen werden: \(error.localizedDescription)"
-        }
-    }
-
-    func rejectIncomingFile() {
-        guard let offer = pendingFileOffer else { return }
-        pendingFileOffer = nil
-        if activeIncomingOffer == nil {
-            incomingFile.stage = .rejected
-            incomingFile.offer = offer
-            incomingFile.statusText = "Dateiangebot abgelehnt."
-        }
-        guard canExchangeAuthenticatedFrames, let identity = try? noiseIdentityStore.loadOrCreateIdentity() else { return }
-        do {
-            let messageID = UUID().uuidString
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let envelope = try IOSNoiseMessageEncoder.fileReject(
-                localPublicKey: identity.publicKey, messageID: messageID,
-                timestampMs: timestamp, transferID: offer.transferID
-            )
-            try sendSecurePayload(envelope)
-        } catch {
-            status = "Ablehnung konnte nicht gesendet werden: \(error.localizedDescription)"
-        }
-    }
-
-    private func handleIncomingFileOffer(_ offer: IOSIncomingFileOffer) {
-        guard canExchangeAuthenticatedFrames else { return }
-        guard activeIncomingOffer == nil, pendingFileOffer == nil else {
-            sendFileReject(transferID: offer.transferID)
-            return
-        }
-        guard IOSFileTransferRules.isValidFileName(offer.fileName) else {
-            sendFileReject(transferID: offer.transferID)
-            return
-        }
-        guard offer.size <= IOSFileTransferRules.maxFileBytes,
-              UInt64(offer.chunks) == IOSFileTransferRules.chunkCount(for: offer.size),
-              offer.sha256.count == 64,
-              offer.sha256.allSatisfy({ $0.isHexDigit }) else {
-            sendFileReject(transferID: offer.transferID)
-            return
-        }
-        pendingFileOffer = offer
-        incomingFile.stage = .offerPending
-        incomingFile.offer = offer
-        incomingFile.receivedBytes = 0
-        incomingFile.savedPath = nil
-        incomingFile.statusText = "Dateiangebot von \(connectedName ?? "Gegenstelle"): \(offer.fileName) (\(IOSFileTransferRules.formatSize(offer.size))) – warte auf Entscheidung."
-    }
-
-    private func sendFileReject(transferID: String) {
-        guard canExchangeAuthenticatedFrames, let identity = try? noiseIdentityStore.loadOrCreateIdentity() else { return }
-        do {
-            let messageID = UUID().uuidString
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let envelope = try IOSNoiseMessageEncoder.fileReject(
-                localPublicKey: identity.publicKey, messageID: messageID,
-                timestampMs: timestamp, transferID: transferID
-            )
-            try sendSecurePayload(envelope)
-        } catch {
-            status = "Ablehnung konnte nicht gesendet werden: \(error.localizedDescription)"
-        }
-    }
-
-    private func handleFileAccept(transferID: String) {
-        guard outgoingTransferID == transferID else { return }
-        switch outgoingFile.stage {
-        case .waitingForAccept:
-            break
-        case .sending:
-            abortOutgoingFile(reason: "Ungültige doppelte Annahme – Dateiübertragung abgebrochen.")
-            return
-        default:
-            return
-        }
-        guard let handle = openOutgoingFileHandle(), outgoingFile.size == 0 || outgoingFileURL != nil else {
-            abortOutgoingFile(reason: FileTransferError.notReady.localizedDescription)
-            return
-        }
-        outgoingFileHandle = handle
-        outgoingFile.stage = .sending
-        outgoingFile.sentBytes = 0
-        outgoingFile.statusText = "Datei wird gesendet…"
-        if outgoingFile.size == 0 {
-            sendOutgoingFileComplete()
-            return
-        }
-        outgoingChunkSent()
-    }
-
-    private func openOutgoingFileHandle() -> FileHandle? {
-        guard let url = outgoingFileURL else { return nil }
-        do {
-            let handle = try FileHandle(forReadingFrom: url)
-            return handle
-        } catch {
-            return nil
-        }
-    }
-
-    private func handleFileReject(transferID: String) {
-        guard outgoingTransferID == transferID else { return }
-        guard outgoingFile.stage == .waitingForAccept || outgoingFile.stage == .sending else { return }
-        closeOutgoingHandle()
-        if outgoingSecurityScoped { outgoingFileURL?.stopAccessingSecurityScopedResource() }
-        outgoingSecurityScoped = false
-        outgoingFileURL = nil
-        outgoingDigest = ""
-        outgoingTransferID = nil
-        outgoingChunkCount = 0
-        outgoingSentChunks = 0
-        outgoingFile.stage = .rejected
-        outgoingFile.statusText = "Dateiangebot wurde von der Gegenstelle abgelehnt."
-        status = "Dateiangebot abgelehnt."
-    }
-
-    private func outgoingChunkSent() {
-        guard outgoingFile.stage == .sending, let handle = outgoingFileHandle else { return }
-        let index = outgoingSentChunks
-        guard index < outgoingChunkCount else { return }
-        let begin = UInt64(index) * UInt64(IOSFileTransferRules.chunkBytes)
-        let remaining = outgoingFile.size - begin
-        let expected = Int(min(UInt64(IOSFileTransferRules.chunkBytes), remaining))
-        guard let transferID = outgoingTransferID, !transferID.isEmpty,
-              canExchangeAuthenticatedFrames, let identity = try? noiseIdentityStore.loadOrCreateIdentity() else {
-            abortOutgoingFile(reason: FileTransferError.notReady.localizedDescription)
-            return
-        }
-        let chunk: Data
-        do {
-            guard let read = try handle.read(upToCount: expected), read.count == expected else {
-                abortOutgoingFile(reason: FileTransferError.fileChanged.localizedDescription)
-                return
-            }
-            chunk = read
-        } catch {
-            abortOutgoingFile(reason: "Datei konnte nicht gelesen werden: \(error.localizedDescription)")
-            return
-        }
-        do {
-            let messageID = UUID().uuidString
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let envelope = try IOSNoiseMessageEncoder.fileChunk(
-                localPublicKey: identity.publicKey, messageID: messageID,
-                timestampMs: timestamp, transferID: transferID, index: index, data: chunk
-            )
-            let nextIndex = index + 1
-            try sendSecurePayload(envelope) { [weak self] error in
-                DispatchQueue.main.async {
-                    guard let self, self.outgoingTransferID == transferID,
-                          self.outgoingFile.stage == .sending else { return }
-                    if let error {
-                        self.abortOutgoingFile(reason: "Dateiübertragung fehlgeschlagen: \(error.localizedDescription)")
-                        return
-                    }
-                    guard self.outgoingSentChunks == index else { return }
-                    self.outgoingSentChunks = nextIndex
-                    self.outgoingFile.sentBytes = min(UInt64(nextIndex) * UInt64(IOSFileTransferRules.chunkBytes), self.outgoingFile.size)
-                    self.outgoingFile.statusText = "Datei wird gesendet…"
-                    if nextIndex >= self.outgoingChunkCount {
-                        self.sendOutgoingFileComplete()
-                    } else {
-                        self.outgoingChunkSent()
-                    }
-                }
-            }
-        } catch {
-            abortOutgoingFile(reason: "Dateidaten konnten nicht gesendet werden: \(error.localizedDescription)")
-        }
-    }
-
-    private func sendOutgoingFileComplete() {
-        guard outgoingFile.stage == .sending, let transferID = outgoingTransferID, !transferID.isEmpty,
-              canExchangeAuthenticatedFrames, let identity = try? noiseIdentityStore.loadOrCreateIdentity() else {
-            abortOutgoingFile(reason: FileTransferError.notReady.localizedDescription)
-            return
-        }
-        closeOutgoingHandle()
-        do {
-            let messageID = UUID().uuidString
-            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let envelope = try IOSNoiseMessageEncoder.fileComplete(
-                localPublicKey: identity.publicKey, messageID: messageID,
-                timestampMs: timestamp, transferID: transferID, sha256: outgoingDigest
-            )
-            try sendSecurePayload(envelope) { [weak self] error in
-                DispatchQueue.main.async {
-                    guard let self, self.outgoingTransferID == transferID,
-                          self.outgoingFile.stage == .sending else { return }
-                    if let error {
-                        self.abortOutgoingFile(reason: "Abschluss konnte nicht gesendet werden: \(error.localizedDescription)")
-                        return
-                    }
-                    self.outgoingFile.sentBytes = self.outgoingFile.size
-                    self.outgoingFile.stage = .sent
-                    self.outgoingFile.statusText = "Datei gesendet – keine Zustellbestätigung in Protokoll v1."
-                    self.outgoingTransferID = nil
-                    if self.outgoingSecurityScoped { self.outgoingFileURL?.stopAccessingSecurityScopedResource() }
-                    self.outgoingSecurityScoped = false
-                    self.outgoingFileURL = nil
-                    self.outgoingDigest = ""
-                }
-            }
-        } catch {
-            abortOutgoingFile(reason: "Abschluss konnte nicht gesendet werden: \(error.localizedDescription)")
-        }
-    }
-
-    private func handleIncomingFileChunk(transferID: String, index: UInt32, base64: String) {
-        guard activeIncomingOffer?.transferID == transferID, let receiver = incomingReceiver else { return }
-        guard index == receivedChunkCount, index < (activeIncomingOffer?.chunks ?? 0),
-              let offer = activeIncomingOffer,
-              let data = Data(base64Encoded: base64, options: []), !data.isEmpty else {
-            abortIncomingFile(reason: "Ungültiges Dateisegment – Übertragung abgebrochen.")
-            return
-        }
-        let expectedLength = Int(min(UInt64(IOSFileTransferRules.chunkBytes), offer.size - UInt64(index) * UInt64(IOSFileTransferRules.chunkBytes)))
-        guard data.count == expectedLength else {
-            abortIncomingFile(reason: "Ungültiges Dateisegment – Übertragung abgebrochen.")
-            return
-        }
-        do {
-            try receiver.appendChunk(index: index, base64: base64)
-        } catch {
-            abortIncomingFile(reason: "Dateisegment konnte nicht geprüft werden – Übertragung abgebrochen.")
-            return
-        }
-        receivedChunkCount = index + 1
-        incomingFile.receivedBytes = min(UInt64(receivedChunkCount) * UInt64(IOSFileTransferRules.chunkBytes), offer.size)
-        incomingFile.statusText = "Datei wird empfangen…"
-    }
-
-    private func handleIncomingFileComplete(transferID: String, sha256: String) {
-        guard activeIncomingOffer?.transferID == transferID, let receiver = incomingReceiver, let offer = activeIncomingOffer else { return }
-        guard receivedChunkCount == offer.chunks else {
-            abortIncomingFile(reason: "Unvollständige Datei – Übertragung abgebrochen.")
-            return
-        }
-        guard sha256.lowercased() == offer.sha256.lowercased() else {
-            abortIncomingFile(reason: "Datei nicht verifiziert – Teil-Datei gelöscht.")
-            return
-        }
-        do {
-            let destination = try receiver.finish()
-            incomingReceiver = nil
-            activeIncomingOffer = nil
-            incomingFile.stage = .completed
-            incomingFile.receivedBytes = offer.size
-            incomingFile.savedPath = destination.path
-            incomingFile.statusText = "Datei verifiziert und gespeichert."
-        } catch {
-            abortIncomingFile(reason: "Datei konnte nicht gespeichert werden: \(error.localizedDescription)")
-        }
-    }
-
-    private func abortIncomingFile(reason: String) {
-        incomingReceiver?.discard()
-        incomingReceiver = nil
-        let offer = activeIncomingOffer
-        activeIncomingOffer = nil
-        receivedChunkCount = 0
-        guard offer != nil || incomingFile.stage == .receiving else { return }
-        incomingFile.stage = .aborted
-        incomingFile.statusText = reason
-    }
-
-    private func abortOutgoingFile(reason: String) {
-        closeOutgoingHandle()
-        if outgoingSecurityScoped { outgoingFileURL?.stopAccessingSecurityScopedResource() }
-        outgoingSecurityScoped = false
-        outgoingFileURL = nil
-        outgoingDigest = ""
-        outgoingTransferID = nil
-        outgoingPreparationID = nil
-        outgoingFile.stage = .failed
-        outgoingFile.statusText = reason
-    }
-
-    private func closeOutgoingHandle() {
-        try? outgoingFileHandle?.close()
-        outgoingFileHandle = nil
-    }
-
-    private func abortFileTransfers(reason: String) {
-        let hadIncoming = activeIncomingOffer != nil || pendingFileOffer != nil || incomingFile.stage == .receiving
-        let hadOutgoing = outgoingTransferID != nil || outgoingFile.stage == .preparing || outgoingFile.stage == .waitingForAccept || outgoingFile.stage == .sending
-        incomingReceiver?.discard()
-        incomingReceiver = nil
-        activeIncomingOffer = nil
-        pendingFileOffer = nil
-        receivedChunkCount = 0
-        closeOutgoingHandle()
-        if outgoingSecurityScoped { outgoingFileURL?.stopAccessingSecurityScopedResource() }
-        outgoingSecurityScoped = false
-        outgoingFileURL = nil
-        outgoingDigest = ""
-        outgoingTransferID = nil
-        outgoingPreparationID = nil
-        outgoingChunkCount = 0
-        outgoingSentChunks = 0
-        if hadIncoming {
-            incomingFile.stage = .aborted
-            incomingFile.statusText = reason
-        }
-        if hadOutgoing {
-            outgoingFile.stage = .aborted
-            outgoingFile.statusText = reason
-        }
-    }
-
-    private static func sha256Hex(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 64 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
     // MARK: - Known devices
 
     /// Legacy local approval only; never use this as a cryptographic identity check.
@@ -1083,6 +669,24 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     // MARK: - Receiving
 
+    /// Reassembles one BLE transport fragment stream before the Noise layer
+    /// sees a complete byte message. Invalid fragments fail closed.
+    private func receiveBLE(_ data: Data, from role: IOSNoiseRole) {
+        guard !data.isEmpty else { return }
+        guard noiseRole == role else {
+            status = "BLE-Daten eines nicht aktiven Verbindungswegs verworfen."
+            return
+        }
+        do {
+            if let message = try incomingReassembler.feed(data) {
+                receive(message, from: role)
+            }
+        } catch {
+            incomingReassembler.reset()
+            failNoiseHandshake("BLE-Fragment ungültig verworfen: \(error)")
+        }
+    }
+
     private func receive(_ data: Data, from role: IOSNoiseRole) {
         guard !data.isEmpty else { return }
         guard noiseRole == role else {
@@ -1090,20 +694,16 @@ final class BluetoothManager: NSObject, ObservableObject {
             return
         }
         if let session = secureNoiseSession {
-            // Reassemble ordered BLE fragments first; the Rust core authenticates the
-            // complete length-prefixed frame before any plaintext reaches the app.
+            // The Rust core authenticates the complete length-prefixed frame before any
+            // plaintext reaches the application callback. Never parse legacy JSON here.
             do {
-                guard let assembler = bleAssembler else {
-                    throw NSError(domain: "EcosysBLE", code: 7, userInfo: [NSLocalizedDescriptionKey: "BLE-Empfänger ist nicht bereit."])
-                }
-                guard let frame = try assembler.push(data) else { return }
-                var plaintext = try session.decryptFrame(frame)
+                var plaintext = try session.decryptFrame(data)
                 defer {
                     if !plaintext.isEmpty { plaintext.resetBytes(in: 0..<plaintext.count) }
                 }
                 try session.validateMessage(plaintext)
-                status = "Authentifizierter BLE-Frame empfangen."
                 onSecurePayloadReceived?(plaintext)
+                status = "Authentifizierter BLE-Frame empfangen."
             } catch {
                 failNoiseHandshake("Authentifizierter Frame ungültig: \(error.localizedDescription)")
             }
@@ -1155,7 +755,9 @@ extension BluetoothManager: CBCentralManagerDelegate {
         // Only show devices that advertise our private service UUID or explicitly
         // identify this app. Windows publishes the "Ecosys" local name for discovery.
         let hasEcosysName = advertisedName?.localizedCaseInsensitiveCompare("Ecosys") == .orderedSame
-        guard hasEcosysService || hasEcosysName else { return }
+        // A service-filtered background scan only returns matching peripherals;
+        // their overflow advertisement may omit the service UUID and local name.
+        guard hasEcosysService || hasEcosysName || scanUsesServiceFilter else { return }
 
         devices.append(EcosysDevice(
             id: peripheral.identifier,
@@ -1179,7 +781,9 @@ extension BluetoothManager: CBCentralManagerDelegate {
             connectedName = nil
             if noiseRole == .initiator { resetNoiseState() }
         }
-        status = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
+        let message = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
+        lastSecurityError = message
+        status = message
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -1188,10 +792,44 @@ extension BluetoothManager: CBCentralManagerDelegate {
         txCharacteristic = nil
         rxCharacteristic = nil
         connectedName = nil
-        if noiseRole == .initiator { resetNoiseState() }
-        status = error == nil
+        resetNoiseState()
+        let message = error == nil
             ? "Bluetooth-Verbindung getrennt"
             : "Bluetooth-Verbindung getrennt: \(error!.localizedDescription)"
+        lastSecurityError = message
+        status = message
+    }
+
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String : Any]) {
+        // CoreBluetooth may relaunch the app in the background. Noise session
+        // keys are intentionally memory-only, so any restored link starts
+        // without a secure session and must complete a fresh Noise XX handshake.
+        resetNoiseState()
+        if central.state == .poweredOn {
+            isReady = true
+        }
+        if let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] {
+            for peripheral in peripherals {
+                peripheral.delegate = self
+                guard connected == nil else { continue }
+                if peripheral.state == .connected {
+                    connected = peripheral
+                    connectedName = peripheral.name ?? "Ecosys device"
+                    status = "Bluetooth-Verbindung wiederhergestellt – neue Noise-XX-Sitzung erforderlich."
+                    peripheral.discoverServices([Self.serviceUUID])
+                } else if central.state == .poweredOn {
+                    // Preserve the pending connection intent; Noise keys are
+                    // not restorable, so a fresh handshake runs after connect.
+                    connected = peripheral
+                    central.connect(peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+                    status = "Bluetooth-Verbindung wird nach Wiederherstellung erneuert…"
+                }
+            }
+        }
+        if let services = dict[CBCentralManagerRestoredStateScanServicesKey] as? [CBUUID] {
+            scanUsesServiceFilter = services.contains(Self.serviceUUID)
+            isScanning = !services.isEmpty
+        }
     }
 }
 
@@ -1241,21 +879,25 @@ extension BluetoothManager: CBPeripheralDelegate {
             return
         }
         guard let data = characteristic.value else { return }
-        receive(data, from: .initiator)
+        receiveBLE(data, from: .initiator)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard bleCentralWriteInFlight else { return }
-        bleCentralWriteInFlight = false
-        let completion = bleCentralInFlightCompletion
-        bleCentralInFlightCompletion = nil
         if let error {
-            completion?(error)
-            failNoiseHandshake("BLE-Senden fehlgeschlagen: \(error.localizedDescription)")
+            isAwaitingCentralWrite = false
+            handleTransportSendFailure(error)
             return
         }
-        completion?(nil)
-        pumpBleWrites()
+        guard isAwaitingCentralWrite else { return }
+        isAwaitingCentralWrite = false
+        if outgoingFragmentIndex < outgoingFragments.count {
+            outgoingFragmentIndex += 1
+            if outgoingFragmentIndex >= outgoingFragments.count {
+                outgoingFragments = []
+                outgoingFragmentIndex = 0
+            }
+        }
+        playOutgoingTransportQueue()
     }
 }
 
@@ -1274,6 +916,24 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         default:
             break
         }
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, willRestoreState dict: [String : Any]) {
+        resetNoiseState()
+        if let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService],
+           let service = services.first(where: { $0.uuid == Self.serviceUUID }) {
+            peripheralService = service
+            peripheralTxCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.txUUID }) as? CBMutableCharacteristic
+            peripheralRxCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.rxUUID }) as? CBMutableCharacteristic
+            startAdvertisingIfReady()
+            status = "BLE-Dienst wiederhergestellt – neue Noise-XX-Sitzung erforderlich."
+        }
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        guard isAwaitingPeripheralReady else { return }
+        isAwaitingPeripheralReady = false
+        playOutgoingTransportQueue()
     }
 
     private func publishPeripheralService() {
@@ -1315,9 +975,21 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     private func startAdvertisingIfReady() {
         guard peripheralManager.state == .poweredOn, peripheralService != nil else { return }
         if peripheralManager.isAdvertising { return }
+        // Advertise the user's iPhone name for target selection while keeping
+        // the private Ecosys service UUID as the discovery filter. The
+        // advertised local name is bounded to fit the advertising payload; the
+        // service UUID remains the authoritative discovery signal.
+        let rawName = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var localName = ""
+        for character in rawName {
+            let piece = String(character)
+            if localName.utf8.count + piece.utf8.count > 20 { break }
+            localName.append(character)
+        }
+        if localName.isEmpty { localName = "Ecosys-iPhone" }
         peripheralManager.startAdvertising([
             CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID],
-            CBAdvertisementDataLocalNameKey: "Ecosys"
+            CBAdvertisementDataLocalNameKey: localName
         ])
     }
 
@@ -1325,10 +997,6 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         if let error {
             status = "BLE-Werbung fehlgeschlagen: \(error.localizedDescription)"
         }
-    }
-
-    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        pumpBleWrites()
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
@@ -1344,11 +1012,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             peripheral.respond(to: request, withResult: .insufficientAuthentication)
             return
         }
-        receive(value, from: .responder)
-        // ATT success acknowledges a syntactically accepted handshake control or
-        // authenticated frame; it is not an application-level delivery receipt.
+        receiveBLE(value, from: .responder)
+        // ATT success acknowledges a syntactically accepted transport fragment.
+        // It is never an application-level delivery receipt (file.ack).
         let accepted = secureNoiseSession != nil || noiseHandshake != nil || pendingNoiseSession != nil
-        // This is only an ATT transport acknowledgement, never an app-data ack.
         peripheral.respond(to: request, withResult: accepted ? .success : .insufficientAuthentication)
     }
 

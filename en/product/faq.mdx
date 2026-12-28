@@ -18,7 +18,7 @@ Not yet as secure end-to-end features. These functions remain disabled until con
 Android: Bluetooth Classic RFCOMM. Windows: RFCOMM and BLE GATT. iOS: CoreBluetooth BLE.
 
 ## How do large BLE messages and files work?
-After Noise authentication, Windows and iOS split encrypted application frames into ordered ATT-sized packets with the shared Rust transport framing and reassemble them before decryption. Noise handshake messages stay unfragmented and fail closed if the ATT payload limit is too small. Files up to 100 MB are sent in 32 KiB chunks; transfer over BLE is much slower than over RFCOMM.
+After Noise authentication, Windows splits encrypted application frames into ordered ATT-sized packets with the shared Rust transport framing and reassembles them before decryption; handshake/control messages stay raw and fail closed if the ATT payload limit is too small. iOS splits every Noise message with `[flags:1][fragment index:2 BE][payload]` and fails closed on a too-small ATT limit. Files up to 100 MB are sent in 32 KiB chunks; transfer over BLE is much slower than over RFCOMM. File transfer works between Windows and Android over RFCOMM (Windows also over fragmented BLE); iOS currently implements only iPhone-to-iPhone Share-Sheet transfer, and the formats are not yet unified.
 
 ## Does a green CI build mean a security audit?
 No. Physical device interoperability and independent cryptographic review are separate outstanding tasks.

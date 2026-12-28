@@ -18,9 +18,9 @@ description: "Welche Ecosys-Schutzmechanismen implementiert sind und welche Test
 | Textnachrichten | Android, Windows, iOS |
 | Zustellbestätigungen | Automatisch und verschlüsselt |
 | Clipboard | Deaktiviert |
-| Dateiübertragung | Android (RFCOMM), Windows (RFCOMM/BLE) und iOS (BLE): Zustimmung, private Quarantäne, SHA-256 und Bytezahlprüfung, Löschen bei Fehler/Trennung; kein Chunk-ACK, Abbruch, Resume oder Zustellbestätigung nach `file.complete` in v1 |
-| BLE-Fragmentierung | Implementiert für authentifizierte Anwendungsframes (gemeinsamer Rust-Fragmenter, max. Frame 65.535 Bytes); Handshake-/Steuerungsnachrichten bleiben ungefragmentiert und fail-closed |
-| iOS Share Extension Versand | Lokales Staging, kein sicherer Versand |
+| Dateiübertragung | Android (RFCOMM) und Windows (RFCOMM/BLE): Zustimmung, private Quarantäne, SHA-256- und Bytezahlprüfung, Löschen bei Fehler/Trennung; im Windows/Android-Ablauf kein Chunk-ACK, Abbruch, Resume oder Zustellbestätigung nach `file.complete` |
+| Dateiübertragung iOS | iPhone-zu-iPhone über das Share Sheet mit eigenem `file.offer`/`ack`/`finish`/`complete`-Ablauf, Quarantäne, SHA-256, begrenzten Wiederholungen und Abbruch/Fehler (Quellcode/Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend); nicht kompatibel mit Windows/Android |
+| BLE-Fragmentierung | Windows: Rust-Fragmenter für authentifizierte Anwendungsframes (Arten `0x01`–`0x04`, max. Frame 65.535 Bytes), Handshake-/Steuerungsnachrichten roh und fail-closed. iOS: `[flags:1][fragment index:2 BE][payload]` für jede Noise-Nachricht; die Formate sind nicht kompatibel |
 | Web Bluetooth Secure Session | Nicht integriert |
 
 ## Offene Prüfungen
