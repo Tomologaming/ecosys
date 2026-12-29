@@ -567,13 +567,20 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     // MARK: - L2CAP transport (byte stream)
 
-    private func attachL2CAP(_ channel: CBL2CAPChannel, role: IOSNoiseRole) {
+    @discardableResult
+    private func attachL2CAP(_ channel: CBL2CAPChannel, role: IOSNoiseRole) -> Bool {
         closeL2CAPTransport()
+        // CoreBluetooth declares both streams as optional. Without them the
+        // channel cannot carry Noise messages, so the caller falls back to GATT.
+        guard let input = channel.inputStream, let output = channel.outputStream else {
+            channel.inputStream?.close()
+            channel.outputStream?.close()
+            status = "L2CAP-Kanal ohne Datenstrom verworfen."
+            return false
+        }
         transportMode = .l2cap
         l2capRole = role
         l2capChannel = channel
-        let input = channel.inputStream
-        let output = channel.outputStream
         input.delegate = self
         output.delegate = self
         input.schedule(in: .main, forMode: .common)
@@ -588,6 +595,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         input.open()
         output.open()
         status = "L2CAP-Kanal geöffnet; Noise-XX-Handshake läuft…"
+        return true
     }
 
     private func closeL2CAPTransport() {
@@ -1202,7 +1210,10 @@ extension BluetoothManager: CBPeripheralDelegate {
             return
         }
         resetNoiseState()
-        attachL2CAP(channel, role: .initiator)
+        guard attachL2CAP(channel, role: .initiator) else {
+            fallbackToGATT(reason: "L2CAP-Kanal ohne Datenstrom.")
+            return
+        }
         scheduleL2CAPHandshakeFallback()
         startNoiseHandshake(role: .initiator)
     }
@@ -1427,10 +1438,15 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         // session (for example from a previous in-app connection) is discarded
         // so its Noise state can never reject the new handshake.
         resetNoiseState()
+        guard attachL2CAP(channel, role: .responder) else {
+            activePeripheralCentralID = nil
+            activePeripheralCentral = nil
+            hasPeerSubscriber = false
+            return
+        }
         activePeripheralCentralID = peer.identifier
         activePeripheralCentral = peer
         hasPeerSubscriber = true
-        attachL2CAP(channel, role: .responder)
         startNoiseHandshake(role: .responder)
     }
 
