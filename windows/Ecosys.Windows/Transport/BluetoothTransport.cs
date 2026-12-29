@@ -450,7 +450,7 @@ public sealed class BluetoothTransport : ITransport
     {
         GattWriteRequest? request = null;
         var responded = false;
-        Windows.Foundation.Deferral? deferral = null;
+        global::Windows.Foundation.Deferral? deferral = null;
         try
         {
             if (args is null)
