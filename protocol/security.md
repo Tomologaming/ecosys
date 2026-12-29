@@ -145,7 +145,10 @@ The iPhone-to-iPhone path is implemented in source and adds the following securi
   then runs the whole transfer itself in the foreground inside a compact SwiftUI view
   (device selection, Noise XX, SAS, explicit „Jetzt teilen“ button, progress warning). The
   session directory is deleted when the sheet closes; closing or leaving the sheet aborts
-  the transfer. The main app separately stages files picked via `.fileImporter` in
+  the transfer. The main app separately stages files picked via `.fileImporter` or opened
+  from other apps through the Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes`
+  for `public.data`/`public.content`, incoming `file://` URLs via `.onOpenURL`, batched
+  for 250 ms and rejected while another transfer is active) in
   `Application Support/Ecosys/OutgoingInbox` (same layout, no App Group), claims the job
   exactly once, revalidates manifest and hashes, and deletes temporary data after success
   or explicit cancellation.

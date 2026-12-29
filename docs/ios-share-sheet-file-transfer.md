@@ -5,7 +5,7 @@
 
 ## Implemented flow
 
-There are two entry points. Neither uses an App Group.
+There are three entry points. None uses an App Group.
 
 **A. Share Extension ("Filesheet") small transfer view (foreground, no App Group):**
 
@@ -53,6 +53,26 @@ There are two entry points. Neither uses an App Group.
    `Documents/Received Files/` with collision-safe naming. Quarantine data is deleted on
    cancel, error, discard or stale-launch cleanup.
 
+**C. Share Sheet app row / "Open In" (main app, no extension):**
+
+1. The main app declares `CFBundleDocumentTypes` in `ios/Ecosys/Info.plist` for the
+   generic file types `public.data` and `public.content` (role `Viewer`, handler rank
+   `Alternate`). iOS therefore offers Ecosys for files shared from other apps („Teilen“ →
+   „Ecosys“) and for „Öffnen in…“, without a Share Extension, App Group or extra
+   entitlement. This path also remains available if a sideloading tool removes app
+   extensions.
+2. `ContentView` receives the incoming `file://` URLs through `.onOpenURL`. URLs that
+   arrive in quick succession (for example a multi-file selection) are collected for
+   250 ms and passed as one batch to `ShareTransferCoordinator.prepareInAppFiles`. While
+   another transfer is active, the app shows an error and leaves that transfer
+   untouched.
+3. Staging uses the same `ShareOutgoingJobBuilder` and local outbox as the file picker
+   (32 items, 100 MiB per file, 512 MiB total, regular-file checks, bounded streaming
+   copy, sanitized names, SHA-256 manifest) and then runs the normal main-app flow:
+   device selection, Noise XX/SAS, the explicit „Jetzt teilen“ gate, progress and
+   confirmation. Text-only shares and transfers that should stay inside the Share
+   Sheet still use the Share Extension (entry A).
+
 ## Share Extension activation, limits and staging
 
 - Supported inputs: normal files, images, movies and text. Images and files are imported
@@ -67,20 +87,23 @@ There are two entry points. Neither uses an App Group.
   surrounding whitespace and names over 255 UTF-8 bytes. Content types are restricted to
   an ASCII MIME token character set. Timestamps more than five minutes in the future are
   rejected.
-- Both entry points use the same `ShareInboxStore` staging layout
+- All entry points use the same `ShareInboxStore` staging layout
   (`staging/<uuid>` → atomic `pending/<transfer-id>` → `processing/<transfer-id>`), but in
   separate private roots: the extension in `tmp/EcosysShareSessions/<uuid>/Inbox` (deleted
   when the sheet closes; stale session directories older than one hour are purged at
-  import start) and the app in `Application Support/Ecosys/OutgoingInbox` (stale staging
-  directories older than one hour are purged on launch). Stored items are
+  import start) and the app in `Application Support/Ecosys/OutgoingInbox` (used by the
+  file picker and by files opened through the Share Sheet app row / „Öffnen in“; stale
+  staging directories older than one hour are purged on launch). Stored items are
   `items/<item-uuid>.bin`; the display filename never becomes a filesystem path. Staged
   data uses `FileProtectionType.completeUntilFirstUserAuthentication`.
 - No App Group entitlement is configured for the app, Share Extension or widget, and the
   `ecosys://` URL scheme has been removed. There is no extension-to-app handoff: the
-  extension transfers directly, and the app only transfers files picked inside the app.
+  extension transfers directly, and the app transfers files picked inside the app or
+  opened from other apps through the Share Sheet app row / „Öffnen in“
+  (`CFBundleDocumentTypes` with `public.data`/`public.content` plus `.onOpenURL`).
   `NSBluetoothAlwaysUsageDescription` is declared in both Info.plist files;
   `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` are enabled in the app
-  so documents are reachable in Files.
+  so documents are reachable in Files and can be opened in place.
 
 ## Outgoing file protocol
 

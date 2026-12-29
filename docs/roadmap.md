@@ -49,7 +49,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Device-only Keychain Noise identity and remote static-key pins
 - [x] Live BLE Noise XX pairing and authenticated frame read/write (PRs #97, #98, #103)
 - [x] Integrate shared message validation and route hello/text/receipts into UI
-- [x] Swift BLE fragmentation for every Noise message, Share Extension foreground transfer view without App Group, in-app file picker (`.fileImporter`) with explicit „Jetzt teilen“ button, consent-gated file protocol (`file.offer`/`ack`/`finish`/`complete`), Rust quarantine receiver, Live Activity/widget and unit tests implemented in source
+- [x] Swift BLE fragmentation for every Noise message, Share Extension foreground transfer view without App Group, in-app file picker (`.fileImporter`), file import from the Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes` + `.onOpenURL`, no extension), explicit „Jetzt teilen“ button, consent-gated file protocol (`file.offer`/`ack`/`finish`/`complete`), Rust quarantine receiver, Live Activity/widget and unit tests implemented in source
 - [ ] Xcode/CI build, Swift tests and physical iPhone-to-iPhone / iOS-to-Windows validation (background BLE, ATT limits, Live Activity); Android-to-iOS file transfer is not possible (no common transport)
 
 ## App features and other transports
