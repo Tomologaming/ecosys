@@ -83,16 +83,74 @@ jobs:
             | head -n 1)"
           test -n "$DEVICE_ID"
           echo "Running on simulator $DEVICE_ID"
+
+          # Finish booting the simulator before xcodebuild starts the test
+          # runner. A runner started during simulator boot can be killed, and
+          # xcodebuild then reports "Restarting after unexpected exit, crash,
+          # or test timeout" instead of a test failure.
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+
           LOG="$RUNNER_TEMP/xcodebuild-tests.log"
+          RESULT="$RUNNER_TEMP/EcosysTests.xcresult"
+          rm -rf "$RESULT"
+          set +e
           xcodebuild test \
             -project ios/Ecosys.xcodeproj \
             -scheme EcosysTests \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             -derivedDataPath build/DerivedDataTests \
             -parallel-testing-enabled NO \
+            -resultBundlePath "$RESULT" \
+            -collect-test-diagnostics on-failure \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 300 \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO | tee "$LOG"
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$LOG"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$STATUS" -ne 0 ]; then
+            # Keep the xcodebuild log, the result bundle and crash reports so a
+            # simulator or test-runner failure can be diagnosed from the report.
+            mkdir -p "$RUNNER_TEMP/ios-test-diagnostics"
+            cp "$LOG" "$RUNNER_TEMP/ios-test-diagnostics/"
+            if [ -d "$RESULT" ]; then
+              cp -R "$RESULT" "$RUNNER_TEMP/ios-test-diagnostics/"
+            fi
+            cp -R "$HOME/Library/Logs/DiagnosticReports" \
+              "$RUNNER_TEMP/ios-test-diagnostics/" 2>/dev/null || true
+
+            # Put the failure lines into check-run annotations so the cause is
+            # readable on the job page without downloading the artifact.
+            emit() {
+              local body
+              body="$(printf '%s' "$1" | tail -c 3800)"
+              body="${body//%/%25}"
+              body="${body//$'\r'/%0D}"
+              body="${body//$'\n'/%0A}"
+              printf '::error title=iOS test failure::%s\n' "$body"
+            }
+            REPORT="$(ls -t "$RUNNER_TEMP/ios-test-diagnostics/DiagnosticReports"/*.ips 2>/dev/null | head -n 1 || true)"
+            if [ -n "$REPORT" ]; then
+              EXC="$(head -c 8000 "$REPORT" | tr ',' '\n' | grep -E 'EXC_|SIG[A-Z]+|"indicator"|"reasons"|"exception"' | head -n 8 | tr '\n' ' ' || true)"
+              emit "$(printf 'Crash report %s: %s' "$(basename "$REPORT")" "$EXC")"
+            fi
+            KEY="$(grep -vE '^Test Case .*(started|passed)' "$LOG" | grep -E 'Restarting after|Test Suite|Testing failed|TEST EXECUTE|TEST FAILED|Executed [0-9]+ tests|error:|failed \(|Crash|crash|signal|Signal|EXC_|timed out|timeout|Unable to|Failed to|watchdog|Watchdog|Jetsam|jetsam|Fatal|fatal|Abort|abort' | tail -n 35 || true)"
+            emit "$(printf 'Log key lines:\n%s' "$KEY")"
+            emit "$(printf 'Log tail:\n%s' "$(grep -v '^[[:space:]]*$' "$LOG" | tail -n 30 || true)")"
+            exit "$STATUS"
+          fi
           grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$LOG"
+
+      - name: Upload iOS test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ecosys-iOS-test-diagnostics
+          path: ${{ runner.temp }}/ios-test-diagnostics
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Build iOS app for Sideloadly
         run: |
