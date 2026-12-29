@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -119,11 +120,29 @@ public static class FileTransferRules
             return false;
         }
 
-        if (decoded.Length is < 1 or > ChunkBytes ||
-            !string.Equals(Convert.ToBase64String(decoded), base64, StringComparison.Ordinal))
+        if (decoded.Length is < 1 or > ChunkBytes)
         {
             CryptographicOperations.ZeroMemory(decoded);
             return false;
+        }
+
+        // Verify canonical Base64 without allocating a new string per chunk.
+        var encodedLength = ((decoded.Length + 2) / 3) * 4;
+        var rented = ArrayPool<char>.Shared.Rent(encodedLength);
+        try
+        {
+            Span<char> check = rented;
+            if (!Convert.TryToBase64Chars(decoded, check, out var written) ||
+                written != base64.Length ||
+                !check[..written].SequenceEqual(base64.AsSpan()))
+            {
+                CryptographicOperations.ZeroMemory(decoded);
+                return false;
+            }
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(rented);
         }
 
         data = decoded;

@@ -23,7 +23,15 @@ public sealed class DeviceIdentity : IDisposable
                     Provider = CngProvider.MicrosoftSoftwareKeyStorageProvider
                 });
 
-        signingKey = new ECDsaCng(key);
+        try
+        {
+            signingKey = new ECDsaCng(key);
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
     }
 
     public byte[] PublicKey => signingKey.ExportSubjectPublicKeyInfo();

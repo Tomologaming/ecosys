@@ -208,7 +208,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
             await Task.Delay(HandshakeTimeout).ConfigureAwait(false);
             if (source.IsCancellationRequested)
                 return;
-            source.Cancel();
+            try { source.Cancel(); }
+            catch (ObjectDisposedException) { return; }
             await serial.WaitAsync().ConfigureAwait(false);
             try
             {
@@ -371,10 +372,21 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
     public async Task AbortAsync()
     {
-        timeout?.Cancel();
-        await serial.WaitAsync().ConfigureAwait(false);
-        try { Reset(); }
-        finally { serial.Release(); }
+        // May race with Dispose; a fire-and-forget abort must never throw.
+        try { timeout?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        var acquired = false;
+        try
+        {
+            await serial.WaitAsync().ConfigureAwait(false);
+            acquired = true;
+            Reset();
+        }
+        catch (ObjectDisposedException) { }
+        finally
+        {
+            if (acquired) serial.Release();
+        }
     }
 
     private void ThrowIfDisposed()
@@ -387,6 +399,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
         if (disposed) return;
         disposed = true;
         Reset();
-        serial.Dispose();
+        // The semaphore is intentionally not disposed: fire-and-forget AbortAsync
+        // calls may still release it. SemaphoreSlim holds no OS handle here.
     }
 }

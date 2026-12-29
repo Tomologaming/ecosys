@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Windows.Forms.Automation;
 using Ecosys.Windows.Sync;
 
 namespace Ecosys.Windows.UI;
@@ -220,6 +221,9 @@ internal sealed class NoticeDialog : EcosysDialog
         CancelButton = ok;
 
         ClientSize = new Size(520, ok.Bottom + 24);
+        AccessibleDescription = string.IsNullOrWhiteSpace(detail)
+            ? $"{heading}. {message}"
+            : $"{heading}. {message} {detail}";
         Controls.Add(badge);
         Controls.Add(headingLabel);
         Controls.Add(messageLabel);
@@ -477,6 +481,8 @@ internal sealed class MessageComposerDialog : EcosysDialog
         error.AutoEllipsis = true;
         error.Location = new Point(28, 332);
         error.Size = new Size(340, 20);
+        error.AccessibleRole = AccessibleRole.Alert;
+        error.LiveSetting = AutomationLiveSetting.Assertive;
 
         var hint = new Label
         {
@@ -528,12 +534,15 @@ internal sealed class MessageComposerDialog : EcosysDialog
     {
         if (string.IsNullOrWhiteSpace(input.Editor.Text))
         {
-            error.Text = "Bitte gib zuerst eine Nachricht ein.";
+            const string message = "Bitte gib zuerst eine Nachricht ein.";
+            error.Text = message;
+            input.Editor.AccessibleDescription = $"Fehler: {message} Maximal 16.000 Zeichen. Strg und Enter senden die Nachricht.";
             input.Editor.Focus();
             return;
         }
 
         error.Text = "";
+        input.Editor.AccessibleDescription = "Maximal 16.000 Zeichen. Strg und Enter senden die Nachricht.";
         DialogResult = DialogResult.OK;
     }
 }
