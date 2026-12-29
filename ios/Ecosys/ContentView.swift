@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var draftMessage = ""
     @State private var isFileImporterPresented = false
     @State private var fileSelectionError: String?
+    @State private var pendingOpenURLs: [URL] = []
+    @State private var openURLBatchTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -56,6 +58,7 @@ struct ContentView: View {
                 transferCoordinator.handleScenePhaseActive()
             }
         }
+        .onOpenURL(perform: handleOpenURL)
         .fileImporter(
             isPresented: $isFileImporterPresented,
             allowedContentTypes: [.data, .content],
@@ -75,7 +78,7 @@ struct ContentView: View {
             sectionLabel("DATEIEN SENDEN")
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt per Bluetooth.")
+                Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte) oder teile eine Datei in einer anderen App über „Teilen“ → „Ecosys“ („Öffnen in“). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt per Bluetooth.")
                     .font(.system(size: 13))
                     .foregroundStyle(ink.opacity(0.68))
                     .fixedSize(horizontal: false, vertical: true)
@@ -152,6 +155,33 @@ struct ContentView: View {
                 return
             }
             fileSelectionError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Files opened from other apps
+
+    /// Handles files sent to Ecosys through the system Share Sheet app row
+    /// („Teilen“ → „Ecosys“) or „Öffnen in“ (document types in Info.plist).
+    /// iOS can deliver one URL per call for a multi-file selection, so URLs
+    /// arriving in quick succession are briefly collected and then staged as
+    /// one job through the same validation and outbox path as the file picker.
+    private func handleOpenURL(_ url: URL) {
+        guard url.isFileURL else { return }
+        pendingOpenURLs.append(url)
+        openURLBatchTask?.cancel()
+        openURLBatchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            let urls = pendingOpenURLs
+            pendingOpenURLs = []
+            openURLBatchTask = nil
+            guard !urls.isEmpty else { return }
+            fileSelectionError = nil
+            guard !isFileSendBusy else {
+                fileSelectionError = "Es läuft bereits eine Übertragung. Bitte schließe sie zuerst ab."
+                return
+            }
+            transferCoordinator.prepareInAppFiles(urls)
         }
     }
 

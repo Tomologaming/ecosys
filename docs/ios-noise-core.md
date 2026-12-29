@@ -65,7 +65,10 @@ The Swift simulator tests inject an in-memory implementation of the persistence 
   authorization is at most 15 minutes old (`IOSNoiseTrustRecencyStore`, local
   `UserDefaults`, recorded only after `authorize`). Missing key, expired window or future
   timestamp always requires SAS.
-- In the main app, files picked with `.fileImporter` are staged by
+- In the main app, files picked with `.fileImporter` or opened from another app via the
+  Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes` for `public.data` and
+  `public.content`, received through `.onOpenURL`; URLs arriving within 250 ms are
+  batched and blocked while another transfer is active) are staged by
   `ShareOutgoingJobBuilder` in `Application Support/Ecosys/OutgoingInbox` (same store
   layout, limits: 32 items, 100 MiB per file, 512 MiB total). `ShareTransferCoordinator`
   revalidates the job, exposes device selection, Noise-XX/SAS, an `.authenticated` state
