@@ -153,8 +153,11 @@ jobs:
           retention-days: 14
 
       - name: Build iOS app for Sideloadly
+        shell: bash
         run: |
           set -euo pipefail
+          LOG="$RUNNER_TEMP/ios-release-build.log"
+          set +e
           xcodebuild \
             -project ios/Ecosys.xcodeproj \
             -scheme Ecosys \
@@ -164,7 +167,26 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            build
+            build 2>&1 | tee "$LOG"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$STATUS" -ne 0 ]; then
+            # Put the compiler/linker failure lines into check-run annotations so
+            # the cause is readable on the job page without downloading a log.
+            emit() {
+              local body
+              body="$(printf '%s' "$1" | tail -c 3800)"
+              body="${body//%/%25}"
+              body="${body//$'\r'/%0D}"
+              body="${body//$'\n'/%0A}"
+              printf '::error title=iOS release build failure::%s\n' "$body"
+            }
+            KEY="$(grep -E 'error:|fatal error:|BUILD FAILED|The following build commands failed|Command .* failed|Segmentation fault|signal 11|Undefined symbols|ld: ' "$LOG" | tail -n 25 || true)"
+            emit "$(printf 'Release build key lines:\n%s' "$KEY")"
+            emit "$(printf 'Release build log tail:\n%s' "$(grep -v '^[[:space:]]*$' "$LOG" | tail -n 25 || true)")"
+            exit "$STATUS"
+          fi
 
       - name: Prepare clean unsigned app bundle for Sideloadly
         shell: bash
