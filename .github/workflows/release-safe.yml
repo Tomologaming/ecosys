@@ -785,6 +785,8 @@ jobs:
           find "$APP" -depth -type d -name "*.framework" -exec codesign --remove-signature {} + 2>/dev/null || true
           test -f "$APP/AppIcon60x60@2x.png" || test -f "$APP/Assets.car"
           /usr/libexec/PlistBuddy -c 'Print :NSBluetoothAlwaysUsageDescription' "$APP/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes' "$APP/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :LSSupportsOpeningDocumentsInPlace' "$APP/Info.plist" >/dev/null
 
       - name: Package versioned iPad and iPhone IPA
         shell: bash
