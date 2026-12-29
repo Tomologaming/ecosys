@@ -298,7 +298,7 @@ struct TransferView: View {
 
             if bluetooth.devices.isEmpty {
                 Text(bluetooth.isScanning
-                     ? "Suche nach Ecosys-iPhones in der Nähe…"
+                     ? "Suche nach Ecosys-Geräten in der Nähe…"
                      : "Noch kein Ecosys-iPhone gefunden. Öffne Ecosys auf dem anderen iPhone und starte die Suche erneut.")
                     .font(.system(size: 12))
                     .foregroundStyle(ink.opacity(0.62))

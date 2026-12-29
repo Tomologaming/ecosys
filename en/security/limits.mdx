@@ -19,8 +19,8 @@ description: "Which Ecosys security controls are implemented and which tests are
 | Delivery receipts | Automatic and encrypted |
 | Clipboard | Disabled |
 | File transfer | Android (RFCOMM) and Windows (RFCOMM/BLE): explicit consent, private quarantine, SHA-256 and byte-count verification, cleanup on failure/disconnect; no chunk ACK, cancel, resume or delivery confirmation after file.complete in the Windows/Android flow |
-| File transfer on iOS | iPhone-to-iPhone via Share Sheet with its own `file.offer`/`ack`/`finish`/`complete` flow, quarantine, SHA-256, bounded retries and cancel/error messages (source/unit tests; Xcode/CI and physical validation pending); not compatible with Windows/Android |
-| BLE fragmentation | Windows: shared Rust fragmenter for authenticated application frames (kinds `0x01`–`0x04`, max frame 65,535 bytes), handshake/control messages stay raw and fail closed. iOS: `[flags:1][fragment index:2 BE][payload]` for every Noise message; the two formats are not compatible |
+| File transfer on iOS | iPhone and Windows via Share Sheet with `file.offer`/`ack`/`finish`/`complete`, quarantine, SHA-256, bounded retries and cancel/error messages (source/unit tests; Xcode/CI and physical validation pending); Android↔iOS is not possible (no common transport) |
+| BLE fragmentation | Shared Rust framing (kinds `0x01`–`0x04`, max message 65,535 bytes) for every Noise message (handshake and encrypted frames) on both Windows and iOS; no raw handshake fallback, so iOS↔Windows BLE sessions interoperate |
 | Web Bluetooth secure session | Not integrated |
 
 ## Outstanding checks

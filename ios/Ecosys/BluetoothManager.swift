@@ -135,6 +135,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var outgoingFragments: [Data] = []
     private var outgoingFragmentIndex = 0
     private var isAwaitingCentralWrite = false
+    private var isAwaitingCentralWriteReady = false
     private var isAwaitingPeripheralReady = false
     private var incomingReassembler = BLEFragmentCodec.Reassembler()
     private var scanUsesServiceFilter = false
@@ -191,7 +192,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         devices.removeAll()
         isScanning = true
         scanUsesServiceFilter = true
-        status = "Suche nach Ecosys-iPhones…"
+        status = "Suche nach Ecosys-Geräten in der Nähe…"
         central.stopScan()
         central.scanForPeripherals(withServices: [Self.serviceUUID], options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
@@ -340,9 +341,19 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     private func currentTransportPacketLimit() -> Int {
         if noiseRole == .initiator, let peripheral = connected {
-            return peripheral.maximumWriteValueLength(for: .withResponse)
+            let type: CBCharacteristicWriteType = centralUsesWriteWithoutResponse
+                ? .withoutResponse
+                : .withResponse
+            return peripheral.maximumWriteValueLength(for: type)
         }
         return activePeripheralCentral?.maximumUpdateValueLength ?? 0
+    }
+
+    /// True when the connected peripheral accepts unacknowledged GATT writes.
+    /// The central role then sends several ATT packets per connection event
+    /// instead of waiting for one ATT response per fragment.
+    private var centralUsesWriteWithoutResponse: Bool {
+        txCharacteristic?.properties.contains(.writeWithoutResponse) == true
     }
 
     /// Sends an already validated envelope inside an authenticated Noise frame.
@@ -397,7 +408,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                 guard !queuedTransportMessages.isEmpty else { return }
                 let message = queuedTransportMessages.removeFirst()
                 let limit = currentTransportPacketLimit()
-                guard limit >= BLEFragmentCodec.headerBytes + 1 else {
+                guard limit >= BLEFragmentCodec.minPacketBytes else {
                     throw EcosysBLETransportError.invalidPacketLimit(limit)
                 }
                 outgoingFragments = try BLEFragmentCodec.fragment(message, maxPacketBytes: limit)
@@ -407,6 +418,32 @@ final class BluetoothManager: NSObject, ObservableObject {
             if noiseRole == .initiator {
                 guard let peripheral = connected, let characteristic = txCharacteristic else {
                     throw EcosysBLETransportError.noActiveTransport
+                }
+                if centralUsesWriteWithoutResponse {
+                    // CoreBluetooth flow control: never queue a write command while
+                    // the transmit buffer is full. peripheralIsReady (plus a short
+                    // retry poll) resumes when space is available again.
+                    guard !isAwaitingCentralWriteReady else { return }
+                    guard outgoingFragmentIndex < outgoingFragments.count else { continue }
+                    guard peripheral.canSendWriteWithoutResponse else {
+                        isAwaitingCentralWriteReady = true
+                        scheduleCentralWriteRetry()
+                        return
+                    }
+                    peripheral.writeValue(
+                        outgoingFragments[outgoingFragmentIndex],
+                        for: characteristic,
+                        type: .withoutResponse
+                    )
+                    outgoingFragmentIndex += 1
+                    sentThisTurn += 1
+                    if sentThisTurn >= 16 {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.playOutgoingTransportQueue()
+                        }
+                        return
+                    }
+                    continue
                 }
                 guard !isAwaitingCentralWrite else { return }
                 guard outgoingFragmentIndex < outgoingFragments.count else { continue }
@@ -449,12 +486,30 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
+    private func scheduleCentralWriteRetry() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+            guard let self, self.isAwaitingCentralWriteReady else { return }
+            self.retryCentralWriteIfReady()
+        }
+    }
+
+    private func retryCentralWriteIfReady() {
+        guard isAwaitingCentralWriteReady, noiseRole == .initiator, let peripheral = connected else { return }
+        guard peripheral.canSendWriteWithoutResponse else {
+            scheduleCentralWriteRetry()
+            return
+        }
+        isAwaitingCentralWriteReady = false
+        playOutgoingTransportQueue()
+    }
+
     private func handleTransportSendFailure(_ error: Error) {
         guard noiseRole != nil else { return }
         queuedTransportMessages.removeAll()
         outgoingFragments.removeAll()
         outgoingFragmentIndex = 0
         isAwaitingCentralWrite = false
+        isAwaitingCentralWriteReady = false
         isAwaitingPeripheralReady = false
         failNoiseHandshake("BLE-Senden fehlgeschlagen: \(error.localizedDescription)")
     }
@@ -464,6 +519,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         outgoingFragments.removeAll()
         outgoingFragmentIndex = 0
         isAwaitingCentralWrite = false
+        isAwaitingCentralWriteReady = false
         isAwaitingPeripheralReady = false
         incomingReassembler.reset()
     }
@@ -912,6 +968,13 @@ extension BluetoothManager: CBPeripheralDelegate {
         }
         playOutgoingTransportQueue()
     }
+
+    /// Called by CoreBluetooth when a write-without-response transmit buffer has space again.
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard connected?.identifier == peripheral.identifier, isAwaitingCentralWriteReady else { return }
+        isAwaitingCentralWriteReady = false
+        playOutgoingTransportQueue()
+    }
 }
 
 // MARK: - Peripheral role (server side)
@@ -1013,23 +1076,38 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
-        guard requests.count == 1, let request = requests.first,
-              request.characteristic.uuid == Self.txUUID,
-              let value = request.value, !value.isEmpty else {
-            if let first = requests.first {
-                peripheral.respond(to: first, withResult: .requestNotSupported)
+        guard let first = requests.first else { return }
+        // Write-without-response lets the central fill several connection events;
+        // CoreBluetooth may deliver a batch of requests in one callback. Validate
+        // the whole batch first, then feed fragments in order and respond once.
+        var batchValid = true
+        for request in requests {
+            guard request.characteristic.uuid == Self.txUUID,
+                  request.offset == 0,
+                  let value = request.value, !value.isEmpty else {
+                batchValid = false
+                break
             }
+            guard request.central.identifier == activePeripheralCentralID else {
+                peripheral.respond(to: first, withResult: .insufficientAuthentication)
+                return
+            }
+        }
+        guard batchValid else {
+            peripheral.respond(to: first, withResult: .requestNotSupported)
             return
         }
-        guard request.central.identifier == activePeripheralCentralID else {
-            peripheral.respond(to: request, withResult: .insufficientAuthentication)
-            return
+        for request in requests {
+            guard let value = request.value else { continue }
+            receiveBLE(value, from: .responder)
+            if secureNoiseSession == nil && noiseHandshake == nil && pendingNoiseSession == nil {
+                break
+            }
         }
-        receiveBLE(value, from: .responder)
         // ATT success acknowledges a syntactically accepted transport fragment.
         // It is never an application-level delivery receipt (file.ack).
         let accepted = secureNoiseSession != nil || noiseHandshake != nil || pendingNoiseSession != nil
-        peripheral.respond(to: request, withResult: accepted ? .success : .insufficientAuthentication)
+        peripheral.respond(to: first, withResult: accepted ? .success : .insufficientAuthentication)
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,

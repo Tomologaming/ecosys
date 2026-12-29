@@ -342,6 +342,55 @@ struct ClaimedShareJob: Equatable, Sendable {
     let itemURLs: [URL]
 }
 
+/// Pure lexical path checks for local handoff folders.
+///
+/// `URL.standardizedFileURL` strips a leading `/private` from `/private/var`
+/// only when the target already exists. On iOS the Share Extension temp folder
+/// is spelled `/private/var/...`, so an existing directory and a not-yet-created
+/// child compared by string prefix looked unrelated. These helpers normalize
+/// paths from the string alone and treat `/var`, `/tmp` and `/etc` the same as
+/// their `/private` spellings.
+enum ShareHandoffPath {
+    private static func components(of url: URL) -> [String] {
+        var parts: [String] = []
+        for part in url.path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch part {
+            case ".":
+                continue
+            case "..":
+                if !parts.isEmpty { parts.removeLast() }
+            default:
+                parts.append(String(part))
+            }
+        }
+        if parts.count >= 2, parts[0] == "private", ["var", "tmp", "etc"].contains(parts[1]) {
+            parts.removeFirst()
+        }
+        return parts
+    }
+
+    /// True when `url` is strictly inside `base`, or equal when `allowEqual`.
+    static func isContained(_ url: URL, in base: URL, allowEqual: Bool = false) -> Bool {
+        let baseParts = components(of: base)
+        let urlParts = components(of: url)
+        guard !baseParts.isEmpty, urlParts.count >= baseParts.count else { return false }
+        if urlParts.count == baseParts.count {
+            return allowEqual && baseParts == urlParts
+        }
+        return Array(urlParts.prefix(baseParts.count)) == baseParts
+    }
+
+    /// A single safe path component without separators, dot segments or NUL.
+    static func isSafeComponent(_ component: String) -> Bool {
+        !component.isEmpty
+            && component != "."
+            && component != ".."
+            && !component.contains("/")
+            && !component.contains("\\")
+            && !component.contains("\0")
+    }
+}
+
 struct ShareInboxClaimResult {
     let job: ClaimedShareJob?
     let rejectedInvalidCount: Int
@@ -403,26 +452,22 @@ final class ShareInboxStore: @unchecked Sendable {
     }
 
     private func safeChild(of base: URL, component: String) throws -> URL {
-        guard !component.isEmpty, component != ".", component != "..",
-              !component.contains("/"), !component.contains("\\") else {
+        guard ShareHandoffPath.isSafeComponent(component) else {
             throw ShareHandoffError.unsafePath
         }
         let child = base.appendingPathComponent(component, isDirectory: true).standardizedFileURL
-        let basePath = base.standardizedFileURL.path
-        guard child.path.hasPrefix(basePath + "/") else {
+        guard ShareHandoffPath.isContained(child, in: base) else {
             throw ShareHandoffError.unsafePath
         }
         return child
     }
 
     private func safeFileURL(of base: URL, component: String) throws -> URL {
-        guard !component.isEmpty, component != ".", component != "..",
-              !component.contains("/"), !component.contains("\\") else {
+        guard ShareHandoffPath.isSafeComponent(component) else {
             throw ShareHandoffError.unsafePath
         }
         let child = base.appendingPathComponent(component, isDirectory: false).standardizedFileURL
-        let basePath = base.standardizedFileURL.path
-        guard child.path.hasPrefix(basePath + "/") else {
+        guard ShareHandoffPath.isContained(child, in: base) else {
             throw ShareHandoffError.unsafePath
         }
         return child
@@ -454,8 +499,7 @@ final class ShareInboxStore: @unchecked Sendable {
     /// streams the bytes there and reports size/hash in the manifest.
     func stagedItemURL(in staging: URL, itemID: String) throws -> URL {
         try rejectSymlink(staging, directory: true)
-        let stagingRoot = stagingURL.standardizedFileURL.path
-        guard staging.standardizedFileURL.path.hasPrefix(stagingRoot + "/") else {
+        guard ShareHandoffPath.isContained(staging, in: stagingURL) else {
             throw ShareHandoffError.unsafePath
         }
         guard ShareHandoffValidator.isValidItemID(itemID) else {
@@ -526,8 +570,7 @@ final class ShareInboxStore: @unchecked Sendable {
 
     func discardStagingDirectory(_ directory: URL) {
         let normalized = directory.standardizedFileURL
-        let base = stagingURL.standardizedFileURL.path
-        guard normalized.path.hasPrefix(base + "/") else { return }
+        guard ShareHandoffPath.isContained(normalized, in: stagingURL) else { return }
         try? FileManager.default.removeItem(at: normalized)
     }
 
@@ -554,8 +597,7 @@ final class ShareInboxStore: @unchecked Sendable {
 
     private func validateStaged(directory: URL, manifest: ShareHandoffManifest) throws {
         try rejectSymlink(directory, directory: true)
-        let stagingRoot = stagingURL.standardizedFileURL.path
-        guard directory.standardizedFileURL.path.hasPrefix(stagingRoot + "/") else {
+        guard ShareHandoffPath.isContained(directory, in: stagingURL) else {
             throw ShareHandoffError.unsafePath
         }
         let itemsDirectory = directory.appendingPathComponent(ShareHandoffConstants.itemsDirectoryName, isDirectory: true)

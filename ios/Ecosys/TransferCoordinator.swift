@@ -964,6 +964,15 @@ final class ShareTransferCoordinator: ObservableObject {
     }
 
     private func handleIncomingComplete(_ transferID: String, sha256: String) {
+        // Legacy Windows/Android senders close a transfer with file.complete
+        // instead of file.finish and wait for no confirmation. Accept it as the
+        // completion signal for an active incoming file; the SHA-256 and byte
+        // count are still verified by the quarantine receiver and Rust core.
+        if outgoingOffer?.transferID != transferID,
+           let incoming = incomingOffer, incoming.transferID == transferID {
+            handleIncomingFinish(transferID, sha256: sha256, acknowledge: false)
+            return
+        }
         guard let offer = outgoingOffer, offer.transferID == transferID,
               var machine = outgoingMachine else {
             handleUnexpectedTransferID(transferID)
@@ -1137,11 +1146,11 @@ final class ShareTransferCoordinator: ObservableObject {
         }
     }
 
-    private func handleIncomingFinish(_ transferID: String, sha256: String) {
+    private func handleIncomingFinish(_ transferID: String, sha256: String, acknowledge: Bool = true) {
         guard let offer = incomingOffer, let receiver = incomingReceiver else {
-            if let completedSha = recentCompletedTransfers[transferID], completedSha == sha256, canSendFileData {
+            if acknowledge, let completedSha = recentCompletedTransfers[transferID], completedSha == sha256, canSendFileData {
                 sendFileComplete(transferID: transferID, sha256: sha256)
-            } else {
+            } else if acknowledge {
                 sendFileError(transferID: transferID, code: .invalidTransfer, message: "Keine aktive Übertragung.")
             }
             return
@@ -1161,7 +1170,9 @@ final class ShareTransferCoordinator: ObservableObject {
         do {
             let url = try receiver.finish()
             rememberCompletedTransfer(transferID: offer.transferID, sha256: offer.sha256)
-            sendFileComplete(transferID: offer.transferID, sha256: offer.sha256)
+            if acknowledge {
+                sendFileComplete(transferID: offer.transferID, sha256: offer.sha256)
+            }
             incomingReceivedBytes = Int64(offer.size)
             incomingReceiver = nil
             incomingOffer = nil

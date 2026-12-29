@@ -2020,6 +2020,7 @@ internal sealed class EcosysForm : Form
                 case "pong":
                     AddLog("Authentifizierter Pong empfangen");
                     break;
+                case "file.offer":
                 case "file.start":
                     fileTransfers?.HandleIncomingOffer(
                         payload.GetProperty("transferId").GetString() ?? string.Empty,
@@ -2040,10 +2041,28 @@ internal sealed class EcosysForm : Form
                         (uint)payload.GetProperty("index").GetInt64(),
                         payload.GetProperty("data").GetString() ?? string.Empty);
                     break;
+                case "file.finish":
+                    fileTransfers?.HandleIncomingFinish(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        payload.GetProperty("sha256").GetString() ?? string.Empty);
+                    break;
                 case "file.complete":
                     fileTransfers?.HandleIncomingComplete(
                         payload.GetProperty("transferId").GetString() ?? string.Empty,
                         payload.GetProperty("sha256").GetString() ?? string.Empty);
+                    break;
+                case "file.cancel":
+                    fileTransfers?.HandleIncomingCancel(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty);
+                    break;
+                case "file.error":
+                    fileTransfers?.HandleIncomingError(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        payload.TryGetProperty("message", out var errorMessage) ? errorMessage.GetString() : null);
+                    break;
+                case "file.ack":
+                    // Flow-control acknowledgement from an iOS receiver. The legacy
+                    // Windows sender streams chunks without waiting and ignores it.
                     break;
             }
         }

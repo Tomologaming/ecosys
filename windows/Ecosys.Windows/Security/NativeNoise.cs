@@ -174,6 +174,11 @@ public sealed class NativeNoise
             [In] byte[] transferId, nuint transferIdLength,
             [In] byte[] sha256, nuint sha256Length, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_ack", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileAck(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, uint index, out NativeBuffer output);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_new", CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr FileReceiverNew(
             [In] byte[] transferId, nuint transferIdLength, [In] byte[] fileName, nuint fileNameLength,
@@ -184,6 +189,9 @@ public sealed class NativeNoise
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_accept_chunk", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int FileReceiverAcceptChunk(IntPtr handle, uint index, [In] byte[] data, nuint dataLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_accept_chunk_ex", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int FileReceiverAcceptChunkEx(IntPtr handle, uint index, [In] byte[] data, nuint dataLength, out byte disposition);
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_finish", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int FileReceiverFinish(IntPtr handle);
@@ -577,6 +585,26 @@ public sealed class NativeNoise
         }
     }
 
+    public static byte[] EncodeFileAck(
+        byte[] localPublicKey, string messageId, long timestampMs, string transferId, uint index)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        try
+        {
+            var status = NativeMethods.EncodeFileAck(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, index, out var output);
+            return ConsumeBuffer(status, output, "file ack encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+        }
+    }
+
     public static byte[] EncodeFileChunk(
         byte[] localPublicKey, string messageId, long timestampMs,
         string transferId, uint index, ReadOnlySpan<byte> data)
@@ -648,14 +676,20 @@ public sealed class NativeNoise
             ThrowIfFailed(NativeMethods.FileReceiverAccept(RequireHandle()), "file accept");
         }
 
-        public void AcceptChunk(uint index, ReadOnlySpan<byte> data)
+        /// <summary>
+        /// Validates and hashes one chunk through Rust. Returns true when the bytes
+        /// are new and must be written, false for an exact retransmission of the last
+        /// chunk that must only be acknowledged again.
+        /// </summary>
+        public bool AcceptChunk(uint index, ReadOnlySpan<byte> data)
         {
             var copy = data.ToArray();
             try
             {
-                ThrowIfFailed(
-                    NativeMethods.FileReceiverAcceptChunk(RequireHandle(), index, copy, (nuint)copy.Length),
-                    "file chunk");
+                var status = NativeMethods.FileReceiverAcceptChunkEx(
+                    RequireHandle(), index, copy, (nuint)copy.Length, out var disposition);
+                ThrowIfFailed(status, "file chunk");
+                return disposition == 0;
             }
             finally
             {

@@ -677,6 +677,34 @@ pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk_ex(
     })
 }
 
+/// Encode a bounded `file.ack` for one received chunk index.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_ack(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    index: u32,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_message(
+            "file.ack",
+            id,
+            key,
+            timestamp_ms,
+            serde_json::json!({ "transferId": transfer, "index": index }),
+        ))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
 /// Encode one bounded `file.*` envelope from a local Noise static public key,
 /// a whitelisted file message type and a JSON payload object. The sender field
 /// is derived inside Rust and the payload is validated with the inbound parser.

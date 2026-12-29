@@ -276,6 +276,22 @@ pub unsafe extern "C" fn ecosys_windows_encode_file_complete(
     }
 }
 
+/// Encode a bounded `file.ack` for one received chunk index. iOS senders use
+/// this as the flow-control confirmation for the next chunk.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_ack(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    index: u32, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_ack(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, index, output,
+        )
+    }
+}
+
 /// Construct a consent-gated file receiver from an authenticated file.start offer.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_file_receiver_new(
@@ -305,6 +321,20 @@ pub unsafe extern "C" fn ecosys_windows_file_receiver_accept_chunk(
     index: u32, data: *const u8, data_len: usize,
 ) -> i32 {
     unsafe { ios_ffi::ecosys_ios_file_receiver_accept_chunk(handle, index, data, data_len) }
+}
+
+/// Like `accept_chunk`, but reports whether the chunk was new (0) or an exact
+/// retransmission of the last chunk (1) that must only be acknowledged again.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_accept_chunk_ex(
+    handle: *mut EcosysWindowsFileReceiver,
+    index: u32, data: *const u8, data_len: usize, disposition_out: *mut u8,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_file_receiver_accept_chunk_ex(
+            handle, index, data, data_len, disposition_out,
+        )
+    }
 }
 
 #[no_mangle]
@@ -442,5 +472,58 @@ mod tests {
         let parsed = ValidatedMessage::parse(&encoded).unwrap();
         assert_eq!(parsed.kind, MessageKind::FileChunk);
         assert_eq!(parsed.payload["data"], "AQID");
+    }
+
+    #[test]
+    fn windows_encode_file_ack_and_chunk_disposition() {
+        let key = [5u8; 32];
+        let id = b"m-ack";
+        let transfer = b"t-ack";
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe {
+            ecosys_windows_encode_file_ack(
+                key.as_ptr(), id.as_ptr(), id.len(), 7,
+                transfer.as_ptr(), transfer.len(), 3, &mut output,
+            )
+        };
+        assert_eq!(status, 0);
+        let encoded = unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_windows_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileAck);
+        assert_eq!(parsed.payload["transferId"], "t-ack");
+        assert_eq!(parsed.payload["index"], 3);
+
+        let data = b"windows duplicate";
+        let digest = digest_hex(data);
+        let handle = unsafe {
+            ecosys_windows_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), b"a.txt".as_ptr(), 5,
+                data.len() as u64, 1, digest.as_ptr(), digest.len(),
+            )
+        };
+        assert!(!handle.is_null());
+        assert_eq!(unsafe { ecosys_windows_file_receiver_accept(handle) }, 0);
+        let mut disposition = 9u8;
+        assert_eq!(
+            unsafe {
+                ecosys_windows_file_receiver_accept_chunk_ex(
+                    handle, 0, data.as_ptr(), data.len(), &mut disposition,
+                )
+            },
+            0
+        );
+        assert_eq!(disposition, 0);
+        assert_eq!(
+            unsafe {
+                ecosys_windows_file_receiver_accept_chunk_ex(
+                    handle, 0, data.as_ptr(), data.len(), &mut disposition,
+                )
+            },
+            0
+        );
+        assert_eq!(disposition, 1);
+        assert_eq!(unsafe { ecosys_windows_file_receiver_finish(handle) }, 0);
+        unsafe { ecosys_windows_file_receiver_free(handle); }
     }
 }

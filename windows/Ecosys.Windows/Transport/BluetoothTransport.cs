@@ -1,4 +1,5 @@
 using Ecosys.Windows.Security;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Windows.Devices.Bluetooth;
@@ -15,6 +16,7 @@ public sealed class BluetoothTransport : ITransport
 {
     private StreamSocket? socket;
     private GattDeviceService? gattService;
+    private BluetoothLEDevice? bleDevice;
     private GattCharacteristic? gattTx;
     private GattCharacteristic? gattRx;
     private GattServiceProvider? gattServer;
@@ -103,6 +105,8 @@ public sealed class BluetoothTransport : ITransport
         socket = null;
         try { gattService?.Dispose(); } catch { }
         gattService = null;
+        try { bleDevice?.Dispose(); } catch { }
+        bleDevice = null;
         gattTx = null;
         gattRx = null;
         activeGattClient = null;
@@ -145,7 +149,12 @@ public sealed class BluetoothTransport : ITransport
     {
         if (gattTx is not null)
         {
-            var result = await gattTx.WriteValueWithResultAsync(ToBuffer(packet), GattWriteOption.WriteWithResponse)
+            // Unacknowledged writes avoid one ATT round trip per fragment when the
+            // peer characteristic supports them (iOS and Windows both do).
+            var writeOption = gattTx.CharacteristicProperties.HasFlag(GattCharacteristicProperties.WriteWithoutResponse)
+                ? GattWriteOption.WriteWithoutResponse
+                : GattWriteOption.WriteWithResponse;
+            var result = await gattTx.WriteValueWithResultAsync(ToBuffer(packet), writeOption)
                 .AsTask(cancellationToken).ConfigureAwait(false);
             if (result.Status != GattCommunicationStatus.Success)
                 throw new IOException($"BLE-Noise-Nachricht konnte nicht geschrieben werden ({result.Status}).");
@@ -206,32 +215,24 @@ public sealed class BluetoothTransport : ITransport
             var copy = message.ToArray();
             try
             {
-                if (noiseCoordinator?.IsAuthenticated == true)
+                // Every Noise message (handshake control message and encrypted
+                // application frame) uses the shared Rust BLE framing that iOS
+                // implements as well. No unfragmented fallback is allowed.
+                using var writer = NativeNoise.BleFrameWriter.Create(copy);
+                var maxPacket = GetBleMaxPacketBytes();
+                while (true)
                 {
-                    // Application frames (including ~44 KiB file.chunk envelopes) are
-                    // split into ordered ATT-sized BLE packets after Noise encryption.
-                    using var writer = NativeNoise.BleFrameWriter.Create(copy);
-                    var maxPacket = GetBleMaxPacketBytes();
-                    while (true)
+                    var packet = writer.NextPacket(maxPacket);
+                    if (packet is null)
+                        break;
+                    try
                     {
-                        var packet = writer.NextPacket(maxPacket);
-                        if (packet is null)
-                            break;
-                        try
-                        {
-                            await SendBlePacketAsync(packet, cancellationToken).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            CryptographicOperations.ZeroMemory(packet);
-                        }
+                        await SendBlePacketAsync(packet, cancellationToken).ConfigureAwait(false);
                     }
-                }
-                else
-                {
-                    if (copy.Length > 512)
-                        throw new InvalidDataException("Noise handshake message exceeds the 512-byte BLE ATT value limit.");
-                    await SendBlePacketAsync(copy, cancellationToken).ConfigureAwait(false);
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(packet);
+                    }
                 }
             }
             finally
@@ -485,6 +486,17 @@ public sealed class BluetoothTransport : ITransport
 
         var classic = await DeviceInformation.FindAllAsync(classicSelector).AsTask(cancellationToken);
         var ble = await DeviceInformation.FindAllAsync(bleSelector).AsTask(cancellationToken);
+        // The GATT service selectors only return devices Windows already knows or
+        // has cached. An unpaired iPhone is only visible through an active BLE
+        // advertisement watcher, so discover nearby advertisers as well.
+        var advertised = await DiscoverBleAdvertisementsAsync(TimeSpan.FromSeconds(2.5), cancellationToken)
+            .ConfigureAwait(false);
+        var cachedBleAddresses = new HashSet<ulong>();
+        foreach (var device in ble)
+        {
+            if (TryGetRemoteBluetoothAddress(device.Id, out var address))
+                cachedBleAddresses.Add(address);
+        }
 
         // Both selectors are scoped to the private Ecosys RFCOMM/BLE service UUIDs.
         // Keep identities distinct: two devices may legitimately share a display name.
@@ -497,6 +509,12 @@ public sealed class BluetoothTransport : ITransport
                 "gatt:" + device.Id,
                 string.IsNullOrWhiteSpace(device.Name) ? "Ecosys-BLE-Gerät" : device.Name,
                 "Bluetooth Low Energy")))
+            .Concat(advertised
+                .Where(pair => !cachedBleAddresses.Contains(pair.Key))
+                .Select(pair => new BluetoothDeviceInfo(
+                    "ble:" + pair.Key.ToString("X12", CultureInfo.InvariantCulture),
+                    pair.Value,
+                    "Bluetooth Low Energy · in der Nähe")))
             .GroupBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToList();
@@ -509,6 +527,81 @@ public sealed class BluetoothTransport : ITransport
         return result;
     }
 
+    private async Task<Dictionary<ulong, string>> DiscoverBleAdvertisementsAsync(
+        TimeSpan duration, CancellationToken cancellationToken)
+    {
+        var found = new Dictionary<ulong, string>();
+        var gate = new object();
+        var watcher = new BluetoothLEAdvertisementWatcher
+        {
+            ScanningMode = BluetoothLEScanningMode.Active
+        };
+        watcher.Received += (_, args) =>
+        {
+            try
+            {
+                var advertisement = args.Advertisement;
+                var matchesService = advertisement.ServiceUuids.Any(uuid => uuid == BluetoothTransportUuids.BleServiceUuid);
+                var localName = advertisement.LocalName?.Trim();
+                var matchesName = string.Equals(localName, "Ecosys", StringComparison.OrdinalIgnoreCase);
+                if (!matchesService && !matchesName)
+                    return;
+                lock (gate)
+                {
+                    if (!found.TryGetValue(args.BluetoothAddress, out var existing) ||
+                        string.IsNullOrWhiteSpace(existing) ||
+                        (existing == "Ecosys-BLE-Gerät" && !string.IsNullOrWhiteSpace(localName)))
+                    {
+                        found[args.BluetoothAddress] = string.IsNullOrWhiteSpace(localName)
+                            ? "Ecosys-BLE-Gerät"
+                            : localName!;
+                    }
+                }
+            }
+            catch
+            {
+                // A malformed advertisement must never abort discovery.
+            }
+        };
+        try
+        {
+            watcher.Start();
+        }
+        catch (Exception ex)
+        {
+            ReportStatus($"BLE-Suche nicht verfügbar: {ex.Message}");
+            lock (gate) { return new Dictionary<ulong, string>(found); }
+        }
+        try
+        {
+            await Task.Delay(duration, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Return what was found so far when the caller cancels.
+        }
+        finally
+        {
+            try { watcher.Stop(); } catch { }
+        }
+        lock (gate)
+        {
+            return new Dictionary<ulong, string>(found);
+        }
+    }
+
+    private static bool TryGetRemoteBluetoothAddress(string deviceId, out ulong address)
+    {
+        address = 0;
+        var separator = deviceId.LastIndexOf('-');
+        if (separator < 0)
+            return false;
+        var suffix = deviceId[(separator + 1)..].Replace(":", string.Empty).Replace("-", string.Empty);
+        if (suffix.Length != 12)
+            return false;
+        return ulong.TryParse(suffix, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out address);
+    }
+
     public async Task ConnectAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken = default)
     {
         await DisconnectAsync();
@@ -519,7 +612,8 @@ public sealed class BluetoothTransport : ITransport
 
         try
         {
-            if (deviceInfo.Id.StartsWith("gatt:", StringComparison.Ordinal))
+            if (deviceInfo.Id.StartsWith("gatt:", StringComparison.Ordinal) ||
+                deviceInfo.Id.StartsWith("ble:", StringComparison.Ordinal))
             {
                 await ConnectBleAsync(deviceInfo, cancellationToken);
                 return;
@@ -582,12 +676,32 @@ public sealed class BluetoothTransport : ITransport
 
     private async Task ConnectBleAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken)
     {
-        var id = deviceInfo.Id["gatt:".Length..];
         ReportStatus($"Verbinde per BLE mit {deviceInfo.Name} …");
 
-        // Force a fresh GATT lookup: Windows can keep stale service/characteristic
-        // metadata between scans, which makes valid peer services appear missing.
-        gattService = await GattDeviceService.FromIdAsync(id, GattSharingMode.Exclusive);
+        if (deviceInfo.Id.StartsWith("ble:", StringComparison.Ordinal))
+        {
+            // A device found through the advertisement watcher may not be paired
+            // or cached yet. Connect by Bluetooth address and resolve the service.
+            var addressText = deviceInfo.Id["ble:".Length..];
+            if (!ulong.TryParse(addressText, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var address))
+                throw new InvalidOperationException("Die BLE-Adresse des Geräts ist ungültig.");
+            bleDevice = await BluetoothLEDevice.FromBluetoothAddressAsync(address);
+            if (bleDevice is null)
+                throw new InvalidOperationException("Das BLE-Gerät ist nicht mehr in der Nähe.");
+            var servicesResult = await bleDevice.GetGattServicesForUuidAsync(
+                BluetoothTransportUuids.BleServiceUuid, BluetoothCacheMode.Uncached);
+            if (servicesResult.Status != GattCommunicationStatus.Success || servicesResult.Services.Count == 0)
+                throw new InvalidOperationException(
+                    $"Der Ecosys-BLE-Dienst wurde nicht gefunden ({servicesResult.Status}).");
+            gattService = servicesResult.Services[0];
+        }
+        else
+        {
+            var id = deviceInfo.Id["gatt:".Length..];
+            // Force a fresh GATT lookup: Windows can keep stale service/characteristic
+            // metadata between scans, which makes valid peer services appear missing.
+            gattService = await GattDeviceService.FromIdAsync(id, GattSharingMode.Exclusive);
+        }
         if (gattService is null)
             throw new InvalidOperationException("Der Ecosys-BLE-Dienst ist nicht mehr verfügbar.");
 
@@ -684,6 +798,8 @@ public sealed class BluetoothTransport : ITransport
         legacyPayloadWarningReported = false;
         gattService?.Dispose();
         gattService = null;
+        bleDevice?.Dispose();
+        bleDevice = null;
 
         socket?.Dispose();
         socket = null;
@@ -732,22 +848,20 @@ public sealed class BluetoothTransport : ITransport
         {
             var coordinator = noiseCoordinator
                 ?? throw new InvalidOperationException("Noise coordinator is unavailable.");
-            if (!coordinator.IsAuthenticated)
-            {
-                await coordinator.ReceiveAsync(packet).ConfigureAwait(false);
-                return;
-            }
+            // Handshake control messages and encrypted application frames use the
+            // same shared Rust BLE framing. Reassemble first, then hand the complete
+            // Noise message to the coordinator; never feed raw fragments to Noise.
             bleReassembler ??= new NativeNoise.BleFrameReassembler();
-            var frame = bleReassembler.Push(packet);
-            if (frame is null)
+            var message = bleReassembler.Push(packet);
+            if (message is null)
                 return;
             try
             {
-                await coordinator.ReceiveAsync(frame).ConfigureAwait(false);
+                await coordinator.ReceiveAsync(message).ConfigureAwait(false);
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(frame);
+                CryptographicOperations.ZeroMemory(message);
             }
         }
         finally
@@ -861,6 +975,8 @@ public sealed class BluetoothTransport : ITransport
         gattTx = null;
         gattService?.Dispose();
         gattService = null;
+        bleDevice?.Dispose();
+        bleDevice = null;
         socket?.Dispose();
         socket = null;
         return ValueTask.CompletedTask;
