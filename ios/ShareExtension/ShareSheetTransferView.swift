@@ -1,18 +1,19 @@
 import SwiftUI
 
 /// Compact transfer view shown inside the Share Extension ("Filesheet").
-/// Light design, standard materials only (no app-only helpers, no Live
-/// Activity, no App Group). Runs the whole transfer in the foreground:
+/// Adaptive light/dark design, standard materials only (no app-only helpers,
+/// no Live Activity, no App Group). Runs the whole transfer in the foreground:
 /// device list → SAS (unknown/expired devices) → big „Jetzt teilen“ button →
 /// progress with warning.
+@MainActor
 struct ShareSheetTransferView: View {
     @ObservedObject private var model: ShareSheetTransferModel
     @ObservedObject private var bluetooth: BluetoothManager
 
-    private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
-    private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
-    private let green = Color(red: 0.15, green: 0.65, blue: 0.46)
-    private let orange = Color(red: 0.86, green: 0.48, blue: 0.12)
+    private let ink = EcosysTheme.ink
+    private let blue = EcosysTheme.blue
+    private let green = EcosysTheme.green
+    private let orange = EcosysTheme.orange
 
     init(model: ShareSheetTransferModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -33,19 +34,26 @@ struct ShareSheetTransferView: View {
                 .padding(.bottom, 28)
             }
         }
-        .preferredColorScheme(.light)
         .tint(blue)
+        .onChange(of: model.phase) { _, newPhase in
+            switch newPhase {
+            case .completed:
+                EcosysHaptics.success()
+            case .failed:
+                EcosysHaptics.error()
+            case .awaitingSAS, .cancelled:
+                EcosysHaptics.warning()
+            default:
+                break
+            }
+        }
     }
 
     // MARK: - Background and header
 
     private var background: some View {
         LinearGradient(
-            colors: [
-                Color(red: 0.89, green: 0.94, blue: 0.98),
-                Color(red: 0.91, green: 0.96, blue: 0.93),
-                Color(red: 0.96, green: 0.95, blue: 0.91)
-            ],
+            colors: EcosysTheme.backgroundGradient,
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -196,6 +204,7 @@ struct ShareSheetTransferView: View {
                 VStack(spacing: 8) {
                     ForEach(bluetooth.devices) { device in
                         Button {
+                            EcosysHaptics.tap()
                             model.selectDevice(device)
                         } label: {
                             HStack(spacing: 10) {
@@ -203,7 +212,7 @@ struct ShareSheetTransferView: View {
                                     .font(.system(size: 17, weight: .medium))
                                     .foregroundStyle(blue)
                                     .frame(width: 38, height: 38)
-                                    .background(Color.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(device.name)
                                         .font(.system(size: 14, weight: .semibold))
@@ -219,10 +228,10 @@ struct ShareSheetTransferView: View {
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
-                                    .background(blue, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                             .padding(9)
-                            .background(Color.white.opacity(0.5), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -231,6 +240,7 @@ struct ShareSheetTransferView: View {
 
             HStack(spacing: 12) {
                 Button {
+                    EcosysHaptics.tap()
                     model.rescan()
                 } label: {
                     secondaryLabel("Erneut suchen", symbol: "arrow.clockwise")
@@ -242,6 +252,7 @@ struct ShareSheetTransferView: View {
                 Spacer(minLength: 0)
 
                 Button {
+                    EcosysHaptics.tap()
                     model.requestCancel()
                 } label: {
                     Text("Abbrechen")
@@ -279,6 +290,7 @@ struct ShareSheetTransferView: View {
                 infoPill(error, symbol: "exclamationmark.triangle.fill", color: .red)
             }
             Button {
+                EcosysHaptics.tap()
                 model.requestCancel()
             } label: {
                 secondaryLabel("Abbrechen", symbol: "xmark.circle.fill")
@@ -311,7 +323,7 @@ struct ShareSheetTransferView: View {
                 .foregroundStyle(blue)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
-                .background(Color.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityLabel("Sicherheitscode \(code)")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Gerät: \(deviceName)")
@@ -325,6 +337,7 @@ struct ShareSheetTransferView: View {
             }
             HStack(spacing: 10) {
                 Button {
+                    EcosysHaptics.tap()
                     model.rejectSAS()
                 } label: {
                     Text("Ablehnen")
@@ -332,11 +345,12 @@ struct ShareSheetTransferView: View {
                         .foregroundStyle(.red)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
                 Button {
+                    EcosysHaptics.tap()
                     model.confirmSAS()
                 } label: {
                     Text("Code stimmt überein")
@@ -344,7 +358,7 @@ struct ShareSheetTransferView: View {
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -362,6 +376,7 @@ struct ShareSheetTransferView: View {
                 color: green
             )
             Button {
+                EcosysHaptics.impact(.medium)
                 model.share()
             } label: {
                 HStack(spacing: 10) {
@@ -379,7 +394,7 @@ struct ShareSheetTransferView: View {
                 .frame(maxWidth: .infinity)
                 .background(
                     LinearGradient(
-                        colors: [blue, Color(red: 0.13, green: 0.38, blue: 0.70)],
+                        colors: EcosysTheme.primaryButtonGradient,
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -392,6 +407,7 @@ struct ShareSheetTransferView: View {
 
             HStack(spacing: 12) {
                 Button {
+                    EcosysHaptics.tap()
                     model.changeDevice()
                 } label: {
                     secondaryLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
@@ -402,6 +418,7 @@ struct ShareSheetTransferView: View {
                 Spacer(minLength: 0)
 
                 Button {
+                    EcosysHaptics.tap()
                     model.requestCancel()
                 } label: {
                     Text("Abbrechen")
@@ -484,10 +501,11 @@ struct ShareSheetTransferView: View {
                     }
                 }
                 .padding(10)
-                .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             }
 
             Button {
+                EcosysHaptics.tap()
                 model.requestCancel()
             } label: {
                 secondaryLabel("Transfer abbrechen", symbol: "xmark.circle.fill")
@@ -511,6 +529,7 @@ struct ShareSheetTransferView: View {
             }
             if model.canRetry {
                 Button {
+                    EcosysHaptics.tap()
                     model.retry()
                 } label: {
                     HStack(spacing: 8) {
@@ -521,11 +540,12 @@ struct ShareSheetTransferView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(blue, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
             Button {
+                EcosysHaptics.tap()
                 model.requestDone()
             } label: {
                 secondaryLabel("Schließen", symbol: "checkmark")
@@ -559,13 +579,16 @@ struct ShareSheetTransferView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(ink.opacity(0.72))
                 .fixedSize(horizontal: false, vertical: true)
-            Button(action: primaryAction) {
+            Button {
+                EcosysHaptics.tap()
+                primaryAction()
+            } label: {
                 Text(primaryTitle)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(color, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(.plain)
         }
@@ -662,7 +685,7 @@ private extension View {
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(.white.opacity(0.55), lineWidth: 1)
+                    .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
             }
     }
 }

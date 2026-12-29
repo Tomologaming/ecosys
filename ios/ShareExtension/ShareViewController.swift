@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 /// Noise session. The main app is neither launched nor needed for the handoff.
 final class ShareViewController: UIViewController {
     private let limits = ShareOutgoingLimits.shareSheet
-    private let ink = UIColor(red: 0.08, green: 0.16, blue: 0.23, alpha: 1)
-    private let blue = UIColor(red: 0.20, green: 0.48, blue: 0.82, alpha: 1)
+    private var ink: UIColor { EcosysTheme.inkColor }
+    private var blue: UIColor { EcosysTheme.blueColor }
 
     private let importContainer = UIView()
     private let gradient = CAGradientLayer()
@@ -38,12 +38,25 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         buildImportInterface()
+        _ = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: ShareViewController, _) in
+            controller.applyAppearance()
+        }
         beginImport()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         gradient.frame = importContainer.bounds
+    }
+
+    private func applyAppearance() {
+        let traits = traitCollection
+        view.backgroundColor = EcosysTheme.importBackgroundColor.resolvedColor(with: traits)
+        gradient.colors = [
+            EcosysTheme.backgroundTopColor.resolvedColor(with: traits).cgColor,
+            EcosysTheme.backgroundMiddleColor.resolvedColor(with: traits).cgColor,
+            EcosysTheme.backgroundBottomColor.resolvedColor(with: traits).cgColor
+        ]
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -63,19 +76,14 @@ final class ShareViewController: UIViewController {
     // MARK: - Import UI
 
     private func buildImportInterface() {
-        view.backgroundColor = UIColor(red: 0.93, green: 0.96, blue: 0.98, alpha: 1)
         importContainer.frame = view.bounds
         importContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(importContainer)
 
-        gradient.colors = [
-            UIColor(red: 0.89, green: 0.94, blue: 0.98, alpha: 1).cgColor,
-            UIColor(red: 0.91, green: 0.96, blue: 0.93, alpha: 1).cgColor,
-            UIColor(red: 0.96, green: 0.95, blue: 0.91, alpha: 1).cgColor
-        ]
         gradient.startPoint = CGPoint(x: 0, y: 0)
         gradient.endPoint = CGPoint(x: 1, y: 1)
         importContainer.layer.insertSublayer(gradient, at: 0)
+        applyAppearance()
 
         let icon = UIImageView(image: UIImage(systemName: "point.3.connected.trianglepath.dotted"))
         icon.tintColor = blue
@@ -248,6 +256,7 @@ final class ShareViewController: UIViewController {
     private func finishImport(error: String) {
         guard !hasShownImportError else { return }
         hasShownImportError = true
+        EcosysHaptics.error()
         spinner.stopAnimating()
         if let staging = stagingDirectory {
             localStore?.discardStagingDirectory(staging)
@@ -552,6 +561,7 @@ final class ShareViewController: UIViewController {
     // MARK: - Actions
 
     @objc private func closeWithoutTransfer() {
+        EcosysHaptics.warning()
         closeShare(cancelled: true)
     }
 

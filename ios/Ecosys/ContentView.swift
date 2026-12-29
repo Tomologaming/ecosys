@@ -18,9 +18,9 @@ struct ContentView: View {
         _transferCoordinator = StateObject(wrappedValue: ShareTransferCoordinator(bluetooth: manager))
     }
 
-    private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
-    private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
-    private let green = Color(red: 0.15, green: 0.65, blue: 0.46)
+    private let ink = EcosysTheme.ink
+    private let blue = EcosysTheme.blue
+    private let green = EcosysTheme.green
 
     var body: some View {
         ZStack {
@@ -47,7 +47,6 @@ struct ContentView: View {
                 .padding(.bottom, 30)
             }
         }
-        .preferredColorScheme(.light)
         .tint(blue)
         .onAppear {
             transferCoordinator.handleScenePhaseActive()
@@ -100,8 +99,8 @@ struct ContentView: View {
                     .background(
                         LinearGradient(
                             colors: isFileSendBusy
-                                ? [Color(red: 0.55, green: 0.62, blue: 0.60), Color(red: 0.45, green: 0.53, blue: 0.51)]
-                                : [blue, Color(red: 0.13, green: 0.38, blue: 0.70)],
+                                ? EcosysTheme.disabledButtonGradient
+                                : EcosysTheme.primaryButtonGradient,
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
@@ -159,11 +158,7 @@ struct ContentView: View {
     private var background: some View {
         ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.89, green: 0.94, blue: 0.98),
-                    Color(red: 0.91, green: 0.96, blue: 0.93),
-                    Color(red: 0.96, green: 0.95, blue: 0.91)
-                ],
+                colors: EcosysTheme.backgroundGradient,
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -423,7 +418,7 @@ struct ContentView: View {
                                     .font(.system(size: 14, weight: .semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 13)
-                                    .background(blue, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
@@ -465,8 +460,8 @@ struct ContentView: View {
                 .background(
                     LinearGradient(
                         colors: bluetooth.canSend
-                            ? [Color(red: 0.13, green: 0.55, blue: 0.43), Color(red: 0.10, green: 0.42, blue: 0.37)]
-                            : [Color(red: 0.55, green: 0.62, blue: 0.60), Color(red: 0.45, green: 0.53, blue: 0.51)],
+                            ? EcosysTheme.sendButtonGradient
+                            : EcosysTheme.disabledButtonGradient,
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
@@ -648,9 +643,7 @@ struct ContentView: View {
     }
 
     private func tapHaptic() {
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.prepare()
-        generator.impactOccurred()
+        EcosysHaptics.tap()
     }
 }
 
@@ -667,7 +660,7 @@ extension View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(.white.opacity(0.55), lineWidth: 1)
+                        .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
                 }
         }
     }

@@ -1,20 +1,45 @@
 import SwiftUI
 import UIKit
 
+@MainActor
 struct TransferView: View {
     @ObservedObject var coordinator: ShareTransferCoordinator
     @ObservedObject var bluetooth: BluetoothManager
 
-    private let ink = Color(red: 0.08, green: 0.16, blue: 0.23)
-    private let blue = Color(red: 0.20, green: 0.48, blue: 0.82)
-    private let green = Color(red: 0.15, green: 0.65, blue: 0.46)
-    private let orange = Color(red: 0.86, green: 0.48, blue: 0.12)
+    private let ink = EcosysTheme.ink
+    private let blue = EcosysTheme.blue
+    private let green = EcosysTheme.green
+    private let orange = EcosysTheme.orange
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionLabel("DATEIÜBERTRAGUNG")
             outgoingCard
             incomingCard
+        }
+        .onChange(of: coordinator.state) { _, newState in
+            switch newState {
+            case .completed:
+                EcosysHaptics.success()
+            case .failed:
+                EcosysHaptics.error()
+            case .cancelled:
+                EcosysHaptics.warning()
+            default:
+                break
+            }
+        }
+        .onChange(of: coordinator.incomingState) { _, newState in
+            switch newState {
+            case .saved:
+                EcosysHaptics.success()
+            case .failed:
+                EcosysHaptics.error()
+            case .cancelled:
+                EcosysHaptics.warning()
+            default:
+                break
+            }
         }
     }
 
@@ -131,7 +156,7 @@ struct TransferView: View {
                 }
                 .padding(.vertical, 5)
                 .padding(.horizontal, 9)
-                .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
         }
     }
@@ -198,6 +223,7 @@ struct TransferView: View {
                 infoPill("Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, wird die Übertragung gestartet.", symbol: "lock.shield.fill", color: green)
                 shareNowButton()
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.rescanForDevice()
                 } label: {
                     actionLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
@@ -219,6 +245,7 @@ struct TransferView: View {
                 infoPill("Transfer abgeschlossen. Der Empfänger hat Dateigröße und SHA-256 geprüft und den Abschluss authentifiziert bestätigt.", symbol: "checkmark.shield.fill", color: green)
                 if !coordinator.itemProgress.isEmpty {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.dismissFinishedTransfer()
                     } label: {
                         actionLabel("Schließen", symbol: "xmark")
@@ -233,6 +260,7 @@ struct TransferView: View {
                 infoPill(message, symbol: "exclamationmark.triangle.fill", color: .red)
                 if coordinator.canRetry {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.retryTransfer()
                     } label: {
                         actionLabel("Erneut versuchen", symbol: "arrow.clockwise")
@@ -244,6 +272,7 @@ struct TransferView: View {
                     cancelButton(title: "Auftrag abbrechen und löschen")
                 } else {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.dismissFinishedTransfer()
                     } label: {
                         actionLabel("Schließen", symbol: "xmark")
@@ -258,6 +287,7 @@ struct TransferView: View {
                 infoPill("Transfer abgebrochen. Es wurde keine Datei als erfolgreich übertragen markiert.", symbol: "xmark.circle.fill", color: orange)
                 if coordinator.canRetry {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.retryTransfer()
                     } label: {
                         actionLabel("Erneut versuchen", symbol: "arrow.clockwise")
@@ -269,6 +299,7 @@ struct TransferView: View {
                     cancelButton(title: "Auftrag abbrechen und löschen")
                 } else {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.dismissFinishedTransfer()
                     } label: {
                         actionLabel("Schließen", symbol: "xmark")
@@ -321,24 +352,26 @@ struct TransferView: View {
                         }
                         Spacer(minLength: 0)
                         Button {
+                            EcosysHaptics.tap()
                             coordinator.selectDevice(device)
                         } label: {
                             Text("Auswählen")
                                 .font(.system(size: 12, weight: .semibold))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background(blue, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(10)
-                    .background(Color.white.opacity(0.42), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
             }
 
             HStack(spacing: 9) {
                 Button {
+                    EcosysHaptics.tap()
                     if bluetooth.isReady {
                         bluetooth.scanForTransfer()
                     }
@@ -369,7 +402,7 @@ struct TransferView: View {
                 .foregroundStyle(blue)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityLabel("Sicherheitscode \(code)")
             Text("Eine bloße Geräteauswahl gilt nicht als Vertrauensentscheidung. Ohne übereinstimmenden Code wird keine Datei gesendet.")
                 .font(.system(size: 11))
@@ -377,6 +410,7 @@ struct TransferView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.rejectSAS()
                 } label: {
                     Text("Ablehnen")
@@ -388,13 +422,14 @@ struct TransferView: View {
                 }
                 .buttonStyle(.plain)
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.confirmSAS()
                 } label: {
                     Text("Code stimmt überein")
                         .font(.system(size: 14, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(blue, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
@@ -404,6 +439,7 @@ struct TransferView: View {
 
     private func cancelButton(title: String, fill: Bool = true) -> some View {
         Button {
+            EcosysHaptics.tap()
             coordinator.cancelTransfer()
         } label: {
             if fill {
@@ -421,6 +457,7 @@ struct TransferView: View {
 
     private func shareNowButton() -> some View {
         Button {
+            EcosysHaptics.impact(.medium)
             coordinator.beginTransferFromUser()
         } label: {
             HStack(spacing: 10) {
@@ -437,7 +474,7 @@ struct TransferView: View {
             .frame(maxWidth: .infinity)
             .background(
                 LinearGradient(
-                    colors: [blue, Color(red: 0.13, green: 0.38, blue: 0.70)],
+                    colors: EcosysTheme.primaryButtonGradient,
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
@@ -514,6 +551,7 @@ struct TransferView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.rejectIncomingOffer()
                     } label: {
                         Text("Ablehnen")
@@ -525,13 +563,14 @@ struct TransferView: View {
                     }
                     .buttonStyle(.plain)
                     Button {
+                        EcosysHaptics.tap()
                         coordinator.acceptIncomingOffer()
                     } label: {
                         Text("Annehmen")
                             .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
-                            .background(blue, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
@@ -559,6 +598,7 @@ struct TransferView: View {
                         .foregroundStyle(ink.opacity(0.62))
                 }
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.cancelIncomingTransfer()
                 } label: {
                     actionLabel("Empfang abbrechen", symbol: "xmark.circle.fill")
@@ -572,6 +612,7 @@ struct TransferView: View {
                 header(title: "Datei gespeichert", symbol: "checkmark.shield.fill", color: green)
                 infoPill("\(fileName) wurde verifiziert und nach „Received Files“ verschoben. Die Quarantänedatei wurde entfernt.", symbol: "doc.badge.checkmark.fill", color: green)
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.dismissIncomingResult()
                 } label: {
                     actionLabel("Schließen", symbol: "xmark")
@@ -585,6 +626,7 @@ struct TransferView: View {
                 header(title: "Empfang fehlgeschlagen", symbol: "exclamationmark.triangle.fill", color: .red)
                 infoPill(message, symbol: "xmark.octagon.fill", color: .red)
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.dismissIncomingResult()
                 } label: {
                     actionLabel("Schließen", symbol: "xmark")
@@ -598,6 +640,7 @@ struct TransferView: View {
                 header(title: "Empfang abgebrochen", symbol: "xmark.circle.fill", color: orange)
                 infoPill("Die Quarantänedatei wurde gelöscht. Es wurde keine Datei gespeichert.", symbol: "trash.fill", color: orange)
                 Button {
+                    EcosysHaptics.tap()
                     coordinator.dismissIncomingResult()
                 } label: {
                     actionLabel("Schließen", symbol: "xmark")
