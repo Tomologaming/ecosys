@@ -1411,7 +1411,12 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             status = "L2CAP-Kanal konnte nicht geöffnet werden\(error.map { ": \($0.localizedDescription)" } ?? "")."
             return
         }
-        let peer = channel.peer
+        guard let peer = channel.peer as? CBCentral else {
+            channel.inputStream.close()
+            channel.outputStream.close()
+            status = "L2CAP-Kanal ohne gültigen Peer verworfen."
+            return
+        }
         guard pairingAttemptLimiter.tryAcquire(peerID: peer.identifier.uuidString) else {
             channel.inputStream.close()
             channel.outputStream.close()
