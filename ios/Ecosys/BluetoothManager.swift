@@ -1170,6 +1170,9 @@ extension BluetoothManager: CBPeripheralDelegate {
     }
 
     private func handlePSMRead(_ characteristic: CBCharacteristic, error: Error?) {
+        // Ignore a late PSM response if the GATT fallback is already running.
+        guard transportMode == .gatt, l2capRole == nil, !startedGATTInitiator,
+              noiseRole == nil, secureNoiseSession == nil else { return }
         guard error == nil else {
             fallbackToGATT(reason: "L2CAP-PSM konnte nicht gelesen werden (\(error!.localizedDescription)).")
             return
