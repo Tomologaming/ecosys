@@ -36,7 +36,7 @@ struct BLEFragmentCodec {
 
     static func fragment(_ message: Data, maxPacketBytes: Int) throws -> [Data] {
         guard !message.isEmpty else { throw BLEFragmentError.emptyMessage }
-        guard (minPacketBytes...maxPacketBytes).contains(maxPacketBytes) else {
+        guard (BLEFragmentCodec.minPacketBytes...BLEFragmentCodec.maxPacketBytes).contains(maxPacketBytes) else {
             throw BLEFragmentError.invalidLimit
         }
         guard message.count >= 3 else { throw BLEFragmentError.invalidPacket }

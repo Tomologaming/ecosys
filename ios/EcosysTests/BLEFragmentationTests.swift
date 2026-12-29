@@ -67,6 +67,9 @@ final class BLEFragmentationTests: XCTestCase {
         XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data(repeating: 1, count: 64), maxPacketBytes: 3)) { error in
             XCTAssertEqual(error as? BLEFragmentError, .invalidLimit)
         }
+        XCTAssertThrowsError(try BLEFragmentCodec.fragment(Data(repeating: 1, count: 64), maxPacketBytes: BLEFragmentCodec.maxPacketBytes + 1)) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidLimit)
+        }
         let oversized = Data(repeating: 0, count: BLEFragmentCodec.maxMessageBytes + 1)
         XCTAssertThrowsError(try BLEFragmentCodec.fragment(oversized, maxPacketBytes: 100)) { error in
             XCTAssertEqual(error as? BLEFragmentError, .messageTooLarge)
