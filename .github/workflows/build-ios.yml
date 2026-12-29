@@ -120,6 +120,22 @@ jobs:
             fi
             cp -R "$HOME/Library/Logs/DiagnosticReports" \
               "$RUNNER_TEMP/ios-test-diagnostics/" 2>/dev/null || true
+
+            # Put the failure lines into a check-run annotation so the cause is
+            # readable on the job page without downloading the artifact.
+            SUMMARY="$(grep -E 'Restarting after|Test Suite|Test Case|Testing failed|TEST EXECUTE FAILED|TEST FAILED|Executed [0-9]+ tests|error:|\*\* TEST|Crash|crash|signal|EXC_|timed out|timeout|Unable to|Failed to' "$LOG" | tail -n 40)"
+            if [ -z "$SUMMARY" ]; then
+              SUMMARY="$(tail -n 40 "$LOG")"
+            fi
+            REPORTS="$(ls -t "$RUNNER_TEMP/ios-test-diagnostics/DiagnosticReports" 2>/dev/null | head -n 5 | tr '\n' ' ')"
+            if [ -n "$REPORTS" ]; then
+              SUMMARY="$(printf 'Crash reports: %s\n%s' "$REPORTS" "$SUMMARY")"
+            fi
+            SUMMARY="$(printf '%s' "$SUMMARY" | tail -c 6000)"
+            SUMMARY="${SUMMARY//%/%25}"
+            SUMMARY="${SUMMARY//$'\r'/%0D}"
+            SUMMARY="${SUMMARY//$'\n'/%0A}"
+            printf '::error title=iOS test failure::%s\n' "$SUMMARY"
             exit "$STATUS"
           fi
           grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$LOG"
