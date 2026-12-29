@@ -104,6 +104,11 @@ final class BluetoothManager: NSObject, ObservableObject {
         $isReady.eraseToAnyPublisher()
     }
 
+    /// Transport of the current connection for status text ("L2CAP" or "BLE-GATT").
+    var activeTransportName: String {
+        transportMode == .l2cap ? "L2CAP" : "BLE-GATT"
+    }
+
     private let peerStore: KnownPeers
     private let trustRecency = IOSNoiseTrustRecencyStore()
     private var central: CBCentralManager!
@@ -112,6 +117,13 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var rxCharacteristic: CBCharacteristic?
     private let noiseIdentityStore = IOSNoiseIdentityStore()
     private let pairingAttemptLimiter = IOSPairingAttemptLimiter()
+    /// The GATT subscribe and the L2CAP open of one connection are steps of the
+    /// same pairing attempt and must not consume two limiter tokens.
+    private let responderAttemptDedupeWindow: TimeInterval = 30
+    /// Set when a GATT subscription arrives while an L2CAP channel already
+    /// carries the session, so a later L2CAP close can resume on GATT without
+    /// tearing down the live L2CAP transport.
+    private var peripheralGATTSubscriptionDuringL2CAP = false
     private var noiseHandshake: IOSNoiseHandshake?
     private var pendingNoiseSession: IOSNoisePendingSession?
     private var secureNoiseSession: IOSNoiseSecureSession?
@@ -168,7 +180,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var l2capFallbackWorkItem: DispatchWorkItem?
     private var l2capHandshakeWorkItem: DispatchWorkItem?
     private let maximumQueuedL2CAPWriteBytes = 512 * 1024
-    private let l2capFallbackDelay: TimeInterval = 2.5
+    private let l2capFallbackDelay: TimeInterval = 4.0
     private let l2capHandshakeFallbackDelay: TimeInterval = 6
 
     /// The main app uses state restoration identifiers for background BLE.
@@ -478,7 +490,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                     )
                     outgoingFragmentIndex += 1
                     sentThisTurn += 1
-                    if sentThisTurn >= 16 {
+                    if sentThisTurn >= 32 {
                         DispatchQueue.main.async { [weak self] in
                             self?.playOutgoingTransportQueue()
                         }
@@ -514,7 +526,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                     outgoingFragmentIndex = 0
                 }
                 // Yield periodically so CoreBluetooth callbacks and the UI stay responsive.
-                if sentThisTurn >= 16 {
+                if sentThisTurn >= 32 {
                     DispatchQueue.main.async { [weak self] in
                         self?.playOutgoingTransportQueue()
                     }
@@ -528,7 +540,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private func scheduleCentralWriteRetry() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { [weak self] in
             guard let self, self.isAwaitingCentralWriteReady else { return }
             self.retryCentralWriteIfReady()
         }
@@ -688,10 +700,14 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard transportMode == .l2cap else { return }
         let role = l2capRole
         let wasAuthenticated = secureNoiseSession != nil
+        let hadGATTSubscription = peripheralGATTSubscriptionDuringL2CAP
+        peripheralGATTSubscriptionDuringL2CAP = false
         if role == .responder {
-            activePeripheralCentralID = nil
-            activePeripheralCentral = nil
-            hasPeerSubscriber = false
+            if !hadGATTSubscription {
+                activePeripheralCentralID = nil
+                activePeripheralCentral = nil
+                hasPeerSubscriber = false
+            }
         }
         resetNoiseState()
         if wasAuthenticated {
@@ -701,7 +717,14 @@ final class BluetoothManager: NSObject, ObservableObject {
         } else if role == .initiator, connected != nil {
             fallbackToGATT(reason: "L2CAP nicht verfügbar (\(reason)).")
         } else if role == .responder {
-            status = "L2CAP-Kanal geschlossen."
+            if hadGATTSubscription, hasPeerSubscriber, activePeripheralCentral != nil {
+                // A GATT subscription arrived while L2CAP was active. Resume
+                // the responder handshake on GATT so the peer's fallback works.
+                status = "L2CAP-Kanal geschlossen. Verwende BLE-GATT-Transport."
+                startNoiseHandshake(role: .responder)
+            } else {
+                status = "L2CAP-Kanal geschlossen."
+            }
         }
     }
 
@@ -905,7 +928,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             authenticatedSessionID = UUID()
             lastSecurityError = nil
             trustRecency.recordVerified(remoteStaticKey)
-            status = "Noise XX authentifiziert · verschlüsselte BLE-Frames bereit."
+            status = "Noise XX authentifiziert · verschlüsselte \(activeTransportName)-Frames bereit."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
@@ -1414,6 +1437,19 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             return
         }
         l2capPSM = PSM
+        if let existing = peripheralService, psmCharacteristic == nil {
+            // The fallback already added the service without a PSM
+            // characteristic. Re-add it with the PSM once nobody is using the
+            // service, so iOS peers can still find the L2CAP fast path.
+            if activePeripheralCentralID == nil, activePeripheralCentral == nil,
+               !hasPeerSubscriber, connected == nil {
+                peripheralManager.stopAdvertising()
+                peripheralService = nil
+                peripheralManager.remove(existing)
+                addPeripheralService(psm: PSM)
+            }
+            return
+        }
         addPeripheralService(psm: PSM)
     }
 
@@ -1422,21 +1458,24 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             status = "L2CAP-Kanal konnte nicht geöffnet werden\(error.map { ": \($0.localizedDescription)" } ?? "")."
             return
         }
-        guard let peer = channel.peer as? CBCentral else {
-            channel.inputStream.close()
-            channel.outputStream.close()
-            status = "L2CAP-Kanal ohne gültigen Peer verworfen."
-            return
-        }
-        guard pairingAttemptLimiter.tryAcquire(peerID: peer.identifier.uuidString) else {
-            channel.inputStream.close()
-            channel.outputStream.close()
+        // CBL2CAPChannel.peer is optional and may be nil or a plain CBPeer on
+        // the peripheral side. Never close a working channel because of that;
+        // the peer identifier is only a rate-limit key and bookkeeping value.
+        let peer = channel.peer as? CBCentral
+        let peerKey = peer?.identifier.uuidString ?? "l2cap-unknown-peer"
+        guard pairingAttemptLimiter.tryAcquireTransportStep(
+            peerID: peerKey,
+            dedupeWindow: responderAttemptDedupeWindow
+        ) else {
+            channel.inputStream?.close()
+            channel.outputStream?.close()
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
         // A new L2CAP channel is a fresh transport. Any older GATT/L2CAP
         // session (for example from a previous in-app connection) is discarded
         // so its Noise state can never reject the new handshake.
+        peripheralGATTSubscriptionDuringL2CAP = false
         resetNoiseState()
         guard attachL2CAP(channel, role: .responder) else {
             activePeripheralCentralID = nil
@@ -1444,7 +1483,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             hasPeerSubscriber = false
             return
         }
-        activePeripheralCentralID = peer.identifier
+        activePeripheralCentralID = peer?.identifier
         activePeripheralCentral = peer
         hasPeerSubscriber = true
         startNoiseHandshake(role: .responder)
@@ -1530,7 +1569,21 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID else { return }
-        guard pairingAttemptLimiter.tryAcquire(peerID: central.identifier.uuidString) else {
+        if transportMode == .l2cap {
+            // A late GATT subscription (for example from a fallback that
+            // started while the L2CAP channel was opening) must not tear down
+            // the live L2CAP transport. Remember the subscription so a later
+            // L2CAP close can resume the responder handshake on GATT.
+            activePeripheralCentralID = central.identifier
+            activePeripheralCentral = central
+            hasPeerSubscriber = true
+            peripheralGATTSubscriptionDuringL2CAP = true
+            return
+        }
+        guard pairingAttemptLimiter.tryAcquireTransportStep(
+            peerID: central.identifier.uuidString,
+            dedupeWindow: responderAttemptDedupeWindow
+        ) else {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
@@ -1539,6 +1592,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         // earlier connection (for example the main app's background link before
         // the user opened the Share Extension) instead of letting the old
         // session reject the new Noise-XX handshake as an invalid frame.
+        peripheralGATTSubscriptionDuringL2CAP = false
         resetNoiseState()
         activePeripheralCentralID = central.identifier
         activePeripheralCentral = central
@@ -1552,7 +1606,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         guard characteristic.uuid == Self.rxUUID, activePeripheralCentralID == central.identifier else { return }
         // A GATT unsubscribe from an old link must not tear down an active
         // L2CAP session with the same device.
-        guard transportMode == .gatt else { return }
+        if transportMode == .l2cap {
+            peripheralGATTSubscriptionDuringL2CAP = false
+            return
+        }
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
         hasPeerSubscriber = false

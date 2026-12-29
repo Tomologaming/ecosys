@@ -36,7 +36,7 @@ static void Report(Exception exception)
             "Ecosys",
             "Ecosys konnte nicht fortfahren",
             "Die Anwendung hat ein unerwartetes Problem festgestellt. Die technischen Details stehen in der Protokolldatei.",
-            exception.Message,
+            Describe(exception),
             NoticeKind.Error);
     }
     catch
@@ -47,4 +47,14 @@ static void Report(Exception exception)
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
     }
+}
+
+static string Describe(Exception exception)
+{
+    var topFrame = exception.StackTrace?
+        .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        .FirstOrDefault()?
+        .Trim();
+    var summary = $"{exception.GetType().Name}: {exception.Message}";
+    return string.IsNullOrEmpty(topFrame) ? summary : $"{summary}{Environment.NewLine}{topFrame}";
 }

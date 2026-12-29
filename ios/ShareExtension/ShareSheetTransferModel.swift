@@ -314,7 +314,7 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .ready(name)
         errorMessage = nil
         canRetry = false
-        detailText = "Sichere Verbindung hergestellt. Tippe auf „Jetzt teilen“, um zu starten."
+        detailText = "Sichere Verbindung über \(bluetooth.activeTransportName) hergestellt. Tippe auf „Jetzt teilen“, um zu starten."
         bluetooth.stopScan()
     }
 

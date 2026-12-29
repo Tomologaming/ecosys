@@ -358,7 +358,11 @@ public sealed class BluetoothTransport : ITransport
         {
             // Never let a WinRT callback exception escape to the OS thread.
             ReportStatus($"BLE-Verbindungsstatus fehlgeschlagen: {ex.Message}");
+            activeGattClient = null;
+            gattServerSessionActive = false;
             ResetBleReassembler();
+            try { _ = noiseCoordinator?.AbortAsync(); }
+            catch { }
             sessionGate.OnDisconnected();
         }
     }
@@ -402,13 +406,31 @@ public sealed class BluetoothTransport : ITransport
             }
             activeGattClient = sender.SubscribedClients.FirstOrDefault();
             gattServerSessionActive = activeGattClient is not null;
-            if (gattServerSessionActive && activeGattClient is not null &&
-                !PairingAttemptLimiter.TryAcquire(activeGattClient.Session.DeviceId.Id))
+            if (gattServerSessionActive && activeGattClient is not null)
             {
-                activeGattClient = null;
-                gattServerSessionActive = false;
-                ReportStatus("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
-                return;
+                // GattSubscribedClient.Session and GattSession.DeviceId are not
+                // guaranteed while the link is still settling. Reading them
+                // unchecked threw a NullReferenceException inside the WinRT
+                // callback and aborted the whole pairing session.
+                string? peerId = null;
+                try
+                {
+                    var session = activeGattClient.Session;
+                    peerId = session?.DeviceId?.Id;
+                }
+                catch (Exception)
+                {
+                    peerId = null;
+                }
+                // Without an identifier this attempt is not rate-limited, but
+                // the session still runs; Noise authentication stays mandatory.
+                if (!string.IsNullOrWhiteSpace(peerId) && !PairingAttemptLimiter.TryAcquire(peerId))
+                {
+                    activeGattClient = null;
+                    gattServerSessionActive = false;
+                    ReportStatus("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
+                    return;
+                }
             }
             if (gattServerSessionActive)
             {
@@ -426,11 +448,14 @@ public sealed class BluetoothTransport : ITransport
         GattLocalCharacteristic sender,
         GattWriteRequestedEventArgs args)
     {
-        var deferral = args.GetDeferral();
         GattWriteRequest? request = null;
         var responded = false;
+        Windows.Foundation.Deferral? deferral = null;
         try
         {
+            if (args is null)
+                return;
+            deferral = args.GetDeferral();
             request = await args.GetRequestAsync();
             if (request is null)
                 return;
@@ -478,7 +503,12 @@ public sealed class BluetoothTransport : ITransport
         }
         finally
         {
-            deferral.Complete();
+            if (deferral is not null)
+            {
+                // An async-void WinRT callback must not throw from Complete().
+                try { deferral.Complete(); }
+                catch { }
+            }
         }
     }
 

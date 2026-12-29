@@ -546,7 +546,7 @@ final class ShareTransferCoordinator: ObservableObject {
         persistState(.authenticated)
         errorMessage = nil
         canRetry = false
-        detailText = "Sichere Noise-XX-Sitzung authentifiziert. Tippe auf „Jetzt teilen“, um die Übertragung zu starten."
+        detailText = "Sichere Noise-XX-Sitzung über \(bluetooth.activeTransportName) authentifiziert. Tippe auf „Jetzt teilen“, um die Übertragung zu starten."
         updateLiveActivity(status: .readyToShare, detail: "Bereit zum Teilen", force: true)
         bluetooth.stopScan()
     }

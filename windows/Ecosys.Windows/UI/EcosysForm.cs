@@ -2132,9 +2132,11 @@ internal sealed class EcosysForm : Form
                     break;
             }
         }
-        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception ex)
         {
-            // Fail closed: never display or log an envelope that cannot be rendered safely.
+            // Fail closed: never display or log an envelope that cannot be rendered safely,
+            // and never let a malformed envelope crash the UI thread.
+            AddLog($"Authentifizierte Nachricht konnte nicht dargestellt werden ({ex.GetType().Name}).");
             SetStatus("Authentifizierte Nachricht konnte nicht dargestellt werden.");
         }
     }
@@ -2169,21 +2171,40 @@ internal sealed class EcosysForm : Form
 
         void ShowPrompt()
         {
-            if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
+            try
             {
-                completion.TrySetResult(false);
-                return;
-            }
+                if (IsDisposed || Disposing || cancellationToken.IsCancellationRequested)
+                {
+                    completion.TrySetResult(false);
+                    return;
+                }
 
-            using var dialog = new PairingDialog(pairingCode, cancellationToken);
-            var result = dialog.ShowDialog(this);
-            completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
+                using var dialog = new PairingDialog(pairingCode, cancellationToken);
+                var result = dialog.ShowDialog(this);
+                completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
+            }
+            catch (Exception ex)
+            {
+                // A UI callback exception must neither crash the app nor leave the
+                // pairing coordinator waiting; rejecting the prompt fails closed.
+                AddLog($"Sicherheitsabfrage konnte nicht angezeigt werden: {ex.Message}");
+                completion.TrySetResult(false);
+            }
         }
 
         if (IsDisposed || Disposing)
             completion.TrySetResult(false);
         else if (InvokeRequired)
-            BeginInvoke((Action)ShowPrompt);
+        {
+            try
+            {
+                BeginInvoke((Action)ShowPrompt);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                completion.TrySetResult(false);
+            }
+        }
         else
             ShowPrompt();
 

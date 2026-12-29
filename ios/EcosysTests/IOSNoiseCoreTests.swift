@@ -39,6 +39,25 @@ final class IOSNoiseCoreTests: XCTestCase {
         XCTAssertTrue(limiter.tryAcquire(peerID: "test-peer", now: start + 601))
     }
 
+    func testPairingAttemptLimiterCountsTransportStepsOfOneConnectionOnce() {
+        let limiter = IOSPairingAttemptLimiter()
+        let start: TimeInterval = 1_000
+
+        // GATT subscribe and L2CAP open of the same connection count once.
+        XCTAssertTrue(limiter.tryAcquireTransportStep(peerID: "test-peer", dedupeWindow: 30, now: start))
+        XCTAssertTrue(limiter.tryAcquireTransportStep(peerID: "test-peer", dedupeWindow: 30, now: start + 2))
+        // Four more connections are allowed; the sixth attempt is blocked.
+        for index in 1...4 {
+            XCTAssertTrue(limiter.tryAcquireTransportStep(
+                peerID: "test-peer",
+                dedupeWindow: 30,
+                now: start + Double(index) * 60
+            ))
+        }
+        XCTAssertFalse(limiter.tryAcquireTransportStep(peerID: "test-peer", dedupeWindow: 30, now: start + 300))
+        XCTAssertTrue(limiter.tryAcquireTransportStep(peerID: "test-peer", dedupeWindow: 30, now: start + 601))
+    }
+
     func testNoiseXXPairingAndEncryptedFrameRoundTrip() throws {
         var initiatorIdentity = try generateIdentity()
         var responderIdentity = try generateIdentity()
