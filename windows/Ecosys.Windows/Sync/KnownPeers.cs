@@ -122,12 +122,16 @@ public sealed class KnownPeers
         if (path is null)
             return false;
 
+        string? temporary = null;
         try
         {
             var directory = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
-            File.WriteAllText(path, Snapshot());
+            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, Snapshot());
+            File.Move(temporary, path, overwrite: true);
+            temporary = null;
             return true;
         }
         catch (IOException)
@@ -137,6 +141,14 @@ public sealed class KnownPeers
         catch (UnauthorizedAccessException)
         {
             return false;
+        }
+        finally
+        {
+            if (temporary is not null)
+            {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch { /* Best effort cleanup; the old history stays readable. */ }
+            }
         }
     }
 

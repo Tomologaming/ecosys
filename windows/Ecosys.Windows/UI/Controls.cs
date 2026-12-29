@@ -1,7 +1,29 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Windows.Forms.Automation;
 
 namespace Ecosys.Windows.UI;
+
+/// <summary>Best-effort screen reader announcement for status changes (WCAG 4.1.3).</summary>
+internal static class AccessibilityAnnouncer
+{
+    public static void Announce(Control control, string message)
+    {
+        if (string.IsNullOrEmpty(message) || !control.Visible || control.IsDisposed || !control.IsHandleCreated)
+            return;
+        try
+        {
+            control.AccessibilityObject.RaiseAutomationNotification(
+                AutomationNotificationKind.Other,
+                AutomationNotificationProcessing.MostRecent,
+                message);
+        }
+        catch
+        {
+            // Older Windows versions or screen readers may not support notifications.
+        }
+    }
+}
 
 /// <summary>Rounded glass surface. Children with transparent labels inherit the
 /// card colour because the background is painted in OnPaintBackground.</summary>
@@ -101,7 +123,18 @@ internal sealed class RoundedButton : Button
     public Color HoverTextColor { get; set; } = Theme.AccentText;
     public Color OutlineColor { get; set; } = Color.Transparent;
     public int Radius { get; set; } = Theme.RadiusControl;
-    public Glyph? Icon { get; set; }
+    private Glyph? icon;
+    public Glyph? Icon
+    {
+        get => icon;
+        set
+        {
+            if (icon == value)
+                return;
+            icon = value;
+            Invalidate();
+        }
+    }
     public int IconSize { get; set; } = 18;
     public bool IconOnly { get; set; }
 
@@ -114,6 +147,10 @@ internal sealed class RoundedButton : Button
             ControlStyles.ResizeRedraw |
             ControlStyles.SupportsTransparentBackColor,
             true);
+        // ButtonBase marks buttons as Opaque, which skips OnPaintBackground. Since
+        // OnPaint does not erase the surface, every repaint would draw over the old
+        // pixels. Clear the flag so the parent background is painted first.
+        SetStyle(ControlStyles.Opaque, false);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         UseVisualStyleBackColor = false;
@@ -156,7 +193,7 @@ internal sealed class RoundedButton : Button
         PressedColor = Theme.CardDeep,
         TextColor = Theme.Muted,
         HoverTextColor = Theme.Ink,
-        OutlineColor = Theme.Line
+        OutlineColor = Theme.LineStrong
     };
 
     public static RoundedButton Tint(string text, Glyph? icon = null) => new()
@@ -327,6 +364,12 @@ internal sealed class RoundedButton : Button
         keyboardPressed = false;
         Invalidate();
         base.OnEnabledChanged(e);
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
     }
 
     protected override void OnLostFocus(EventArgs e)
@@ -622,7 +665,7 @@ internal sealed class FileProgressBar : Control
         var track = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
         using var trackPath = Theme.RoundRect(track, Height / 2f);
         using var trackFill = new SolidBrush(Theme.Surface);
-        using var border = new Pen(Theme.Line);
+        using var border = new Pen(Theme.LineStrong);
         graphics.FillPath(trackFill, trackPath);
         graphics.DrawPath(border, trackPath);
 
@@ -668,14 +711,18 @@ internal sealed class StatusPill : Control
         Size = new Size(120, 28);
     }
 
-    public void SetState(string text, StatusTone newTone)
+    public bool SetState(string text, StatusTone newTone)
     {
+        if (tone == newTone && string.Equals(Text, text, StringComparison.Ordinal))
+            return false;
         tone = newTone;
         if (Text != text)
             Text = text;
         UpdateSize();
         UpdateAccessible();
         Invalidate();
+        AccessibilityAnnouncer.Announce(this, $"{AccessibleName}. {AccessibleDescription}");
+        return true;
     }
 
     public void SetSummary(string text, StatusTone newTone)
@@ -773,6 +820,11 @@ internal sealed class MetricTile : Control
 
     public void SetContent(string newCaption, Glyph newGlyph, string newValue, string newDetail, StatusTone newTone)
     {
+        if (glyph == newGlyph && tone == newTone &&
+            string.Equals(caption, newCaption, StringComparison.Ordinal) &&
+            string.Equals(valueText, newValue, StringComparison.Ordinal) &&
+            string.Equals(detail, newDetail, StringComparison.Ordinal))
+            return;
         caption = newCaption;
         glyph = newGlyph;
         valueText = newValue;
@@ -870,9 +922,21 @@ internal sealed class InfoRow : Control
         AccessibleRole = AccessibleRole.StaticText;
     }
 
-    public void SetContent(string newTitle, string newDetail, string newTrailing, StatusTone newTone, bool pill)
+    public void SetContent(string newTitle, string newDetail, string newTrailing, StatusTone newTone, bool pill) =>
+        SetContentCore(newTitle, glyph, newDetail, newTrailing, newTone, pill);
+
+    public void SetContent(string newTitle, Glyph newGlyph, string newDetail, string newTrailing, StatusTone newTone, bool pill) =>
+        SetContentCore(newTitle, newGlyph, newDetail, newTrailing, newTone, pill);
+
+    private void SetContentCore(string newTitle, Glyph newGlyph, string newDetail, string newTrailing, StatusTone newTone, bool pill)
     {
+        if (glyph == newGlyph && tone == newTone && trailingIsPill == pill &&
+            string.Equals(title, newTitle, StringComparison.Ordinal) &&
+            string.Equals(detail, newDetail, StringComparison.Ordinal) &&
+            string.Equals(trailing, newTrailing, StringComparison.Ordinal))
+            return;
         title = newTitle;
+        glyph = newGlyph;
         detail = newDetail;
         trailing = newTrailing;
         tone = newTone;
@@ -880,12 +944,6 @@ internal sealed class InfoRow : Control
         AccessibleName = string.IsNullOrEmpty(trailing) ? $"{title}: {detail}" : $"{title}: {detail} {trailing}";
         AccessibleDescription = detail;
         Invalidate();
-    }
-
-    public void SetContent(string newTitle, Glyph newGlyph, string newDetail, string newTrailing, StatusTone newTone, bool pill)
-    {
-        glyph = newGlyph;
-        SetContent(newTitle, newDetail, newTrailing, newTone, pill);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1066,8 +1124,15 @@ internal sealed class ActivityList : Control
 
     public void SetEntries(IReadOnlyList<string> items)
     {
+        var count = Math.Min(items.Count, 6);
+        var same = count == entries.Count;
+        for (var index = 0; same && index < count; index++)
+            same = string.Equals(entries[index], items[index], StringComparison.Ordinal);
+        if (same)
+            return;
         entries.Clear();
-        entries.AddRange(items.Take(6));
+        for (var index = 0; index < count; index++)
+            entries.Add(items[index]);
         AccessibleDescription = entries.Count == 0 ? "Noch keine Aktivität." : string.Join("; ", entries);
         Invalidate();
     }
@@ -1184,6 +1249,10 @@ internal sealed class SidebarNavButton : Button
             ControlStyles.ResizeRedraw |
             ControlStyles.SupportsTransparentBackColor,
             true);
+        // ButtonBase marks buttons as Opaque, which skips OnPaintBackground. Since
+        // OnPaint does not erase the surface, every repaint would draw over the old
+        // pixels. Clear the flag so the sidebar background is painted first.
+        SetStyle(ControlStyles.Opaque, false);
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
         UseVisualStyleBackColor = false;
@@ -1276,6 +1345,12 @@ internal sealed class SidebarNavButton : Button
         pressed = false;
         Invalidate();
         base.OnMouseUp(e);
+    }
+
+    protected override void OnGotFocus(EventArgs e)
+    {
+        base.OnGotFocus(e);
+        Invalidate();
     }
 
     protected override void OnLostFocus(EventArgs e)

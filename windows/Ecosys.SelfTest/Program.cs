@@ -31,6 +31,12 @@ Check("warning pill text meets AA contrast",
     Theme.ContrastRatio(Theme.Warning, Theme.WarningSurface) >= 4.5);
 Check("error pill text meets AA contrast",
     Theme.ContrastRatio(Theme.Danger, Theme.DangerSurface) >= 4.5);
+Check("control outlines meet non-text AA contrast on cards",
+    Theme.ContrastRatio(Theme.LineStrong, Theme.Card) >= 3.0);
+Check("control outlines meet non-text AA contrast on surfaces",
+    Theme.ContrastRatio(Theme.LineStrong, Theme.Surface) >= 3.0);
+Check("control outlines meet non-text AA contrast on the page",
+    Theme.ContrastRatio(Theme.LineStrong, Theme.Page) >= 3.0);
 
 // ------------------------------------------------------- friendly messages
 var scanError = UserMessages.ForScan(new InvalidOperationException("raw transport detail"));

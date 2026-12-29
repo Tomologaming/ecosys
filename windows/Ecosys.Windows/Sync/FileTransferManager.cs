@@ -460,8 +460,20 @@ public sealed class FileTransferManager : IDisposable
             var size = stream.Length;
             if (size < 0 || size > FileTransferRules.MaxFileBytes)
                 throw new InvalidDataException("Die Datei ist größer als 100 MB und kann nicht übertragen werden.");
-            var digest = Convert.ToHexString(await SHA256.HashDataAsync(stream).ConfigureAwait(true)).ToLowerInvariant();
-            stream.Position = 0;
+            // Hashing up to 100 MB resumed on the UI thread many times and blocked
+            // the window (measured up to ~65 ms per large file). Hash on the pool.
+            var source = stream;
+            var digest = await Task.Run(async () =>
+            {
+                var hash = await SHA256.HashDataAsync(source).ConfigureAwait(false);
+                return Convert.ToHexString(hash).ToLowerInvariant();
+            }).ConfigureAwait(true);
+            if (disposed)
+            {
+                source.Dispose();
+                return;
+            }
+            source.Position = 0;
 
             var chunks = FileTransferRules.ChunkCount(size);
             var transferId = "t-" + Guid.NewGuid().ToString("N");

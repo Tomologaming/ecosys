@@ -3,6 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Windows.Forms.Automation;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
@@ -119,6 +120,7 @@ internal sealed class EcosysForm : Form
     private PageId activePage = PageId.Dashboard;
     private bool compactSidebar;
     private bool disposed;
+    private readonly CancellationTokenSource lifetime = new();
 
     public EcosysForm()
     {
@@ -154,19 +156,17 @@ internal sealed class EcosysForm : Form
             LayoutChrome();
             await ScanAsync();
         };
-        Resize += (_, _) =>
-        {
-            LayoutChrome();
-            UpdateMaximizeGlyph();
-        };
+        Resize += (_, _) => LayoutChrome();
         FormClosed += async (_, _) =>
         {
             disposed = true;
-            fileTransfers?.Dispose();
-            identity?.Dispose();
-            noiseIdentity?.Dispose();
-            await transport.DisposeAsync();
-            toolTip.Dispose();
+            lifetime.Cancel();
+            try { fileTransfers?.Dispose(); } catch { }
+            try { await transport.DisposeAsync(); } catch { }
+            try { identity?.Dispose(); } catch { }
+            try { noiseIdentity?.Dispose(); } catch { }
+            try { lifetime.Dispose(); } catch { }
+            try { toolTip.Dispose(); } catch { }
         };
     }
 
@@ -184,6 +184,12 @@ internal sealed class EcosysForm : Form
         Controls.Add(statusBar);
         Controls.Add(sidebar);
         Controls.Add(titleBar);
+
+        // Keyboard focus follows the visual order: title bar, sidebar, page, status bar.
+        titleBar.TabIndex = 0;
+        sidebar.TabIndex = 1;
+        pageHost.TabIndex = 2;
+        statusBar.TabIndex = 3;
 
         LayoutChrome();
         RefreshPeers();
@@ -224,6 +230,9 @@ internal sealed class EcosysForm : Form
         minimizeButton.AccessibleDescription = "Minimiert das Ecosys-Fenster.";
         maximizeButton.AccessibleDescription = "Maximiert oder stellt das Ecosys-Fenster wieder her.";
         closeButton.AccessibleDescription = "Schließt Ecosys.";
+        minimizeButton.TabIndex = 0;
+        maximizeButton.TabIndex = 1;
+        closeButton.TabIndex = 2;
         minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
         maximizeButton.Click += (_, _) => ToggleMaximize();
         closeButton.Click += (_, _) => Close();
@@ -259,6 +268,7 @@ internal sealed class EcosysForm : Form
         {
             var button = new SidebarNavButton
             {
+                TabIndex = (int)item.Id,
                 Text = item.Label,
                 Glyph = item.Glyph,
                 AccessibleName = item.Label,
@@ -290,6 +300,7 @@ internal sealed class EcosysForm : Form
         statusLabel.AutoEllipsis = true;
         statusLabel.Location = new Point(48, 9);
         statusLabel.Size = new Size(500, 22);
+        statusLabel.LiveSetting = AutomationLiveSetting.Polite;
 
         channelPill.SetState("Nicht verbunden", StatusTone.Neutral);
         channelPill.AccessibleDescription = "Zeigt den Zustand des authentifizierten Noise-XX-Kanals.";
@@ -1196,8 +1207,12 @@ internal sealed class EcosysForm : Form
     private void UpdateMaximizeGlyph()
     {
         var maximized = WindowState == FormWindowState.Maximized;
-        maximizeButton.Icon = maximized ? Glyph.Restore : Glyph.Maximize;
-        maximizeButton.AccessibleName = maximized ? "Wiederherstellen" : "Maximieren";
+        var nextGlyph = maximized ? Glyph.Restore : Glyph.Maximize;
+        if (maximizeButton.Icon != nextGlyph)
+            maximizeButton.Icon = nextGlyph;
+        var nextName = maximized ? "Wiederherstellen" : "Maximieren";
+        if (maximizeButton.AccessibleName != nextName)
+            maximizeButton.AccessibleName = nextName;
     }
 
     private void ShowPage(PageId page)
@@ -1206,8 +1221,13 @@ internal sealed class EcosysForm : Form
             return;
 
         activePage = page;
+        var moveFocus = false;
         foreach (var (id, view) in pages)
+        {
+            if (id != page && view.ContainsFocus)
+                moveFocus = true;
             view.Visible = id == page;
+        }
 
         target.Visible = true;
         target.BringToFront();
@@ -1216,6 +1236,11 @@ internal sealed class EcosysForm : Form
 
         foreach (var (id, button) in navButtons)
             button.Selected = id == page;
+
+        // If the focused control was on the page that just got hidden, move
+        // focus to the matching sidebar entry instead of losing it.
+        if (moveFocus && navButtons.TryGetValue(page, out var navButton))
+            navButton.Focus();
     }
 
     // ------------------------------------------------------------------ events
@@ -1260,7 +1285,7 @@ internal sealed class EcosysForm : Form
 
     private async Task ScanAsync()
     {
-        if (scanning)
+        if (scanning || !IsUiAlive)
             return;
 
         scanning = true;
@@ -1269,10 +1294,16 @@ internal sealed class EcosysForm : Form
         AddLog("Suche nach Ecosys-Geräten");
         try
         {
-            await transport.ScanAsync();
+            await transport.ScanAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            // The window is closing; no status or dialog is needed.
         }
         catch (Exception ex)
         {
+            if (!IsUiAlive)
+                return;
             SetStatus("Bluetooth-Suche fehlgeschlagen");
             AddLog($"Suche fehlgeschlagen: {ex.Message}");
             var friendly = UserMessages.ForScan(ex);
@@ -1287,13 +1318,15 @@ internal sealed class EcosysForm : Form
         finally
         {
             scanning = false;
-            SetScanningUi(false);
-            UpdateAllState();
+            if (IsUiAlive)
+                SetScanningUi(false);
         }
     }
 
     private void SetScanningUi(bool isScanning)
     {
+        if (!IsUiAlive)
+            return;
         nearbyCard.SetScanning(isScanning);
         heroScanButton.Enabled = !isScanning;
         heroScanButton.Text = isScanning ? "Suche läuft …" : "Geräte suchen";
@@ -1305,9 +1338,11 @@ internal sealed class EcosysForm : Form
 
     private void ShowDevices(IReadOnlyList<BluetoothDeviceInfo> devices)
     {
+        if (!IsUiAlive)
+            return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => ShowDevices(devices));
+            PostToUi(() => ShowDevices(devices));
             return;
         }
 
@@ -1327,18 +1362,26 @@ internal sealed class EcosysForm : Form
 
     private async Task ConnectAsync(BluetoothDeviceInfo device)
     {
+        if (!IsUiAlive)
+            return;
         SetConnection(device.Name, "Verbindung wird aufgebaut …");
         AddLog($"Verbinde mit {device.Name}");
         try
         {
-            await transport.ConnectAsync(device);
+            await transport.ConnectAsync(device, lifetime.Token);
             SetConnection(
                 device.Name,
                 $"Bluetooth verbunden über {device.Detail} · Noise-XX-Authentifizierung läuft …");
             AddLog($"Verbunden mit {device.Name}");
         }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            // The window is closing; no status or dialog is needed.
+        }
         catch (Exception ex)
         {
+            if (!IsUiAlive)
+                return;
             SetConnection(null, "Verbindung fehlgeschlagen");
             AddLog($"Verbindung fehlgeschlagen: {ex.Message}");
             var friendly = UserMessages.ForConnect(ex);
@@ -1352,22 +1395,25 @@ internal sealed class EcosysForm : Form
         }
         finally
         {
-            UpdateAllState();
+            if (IsUiAlive)
+                UpdateAllState();
         }
     }
 
     private void SetStatus(string message)
     {
+        if (!IsUiAlive)
+            return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => SetStatus(message));
+            PostToUi(() => SetStatus(message));
             return;
         }
-        if (disposed)
-            return;
 
-        statusLabel.Text = message;
-        toolTip.SetToolTip(statusLabel, message);
+        if (statusLabel.Text != message)
+            statusLabel.Text = message;
+        if (toolTip.GetToolTip(statusLabel) != message)
+            toolTip.SetToolTip(statusLabel, message);
         statusDot.Fill = transport.IsConnected
             ? Theme.Accent
             : scanning
@@ -1380,13 +1426,13 @@ internal sealed class EcosysForm : Form
 
     private void SetConnection(string? deviceName, string detail)
     {
+        if (!IsUiAlive)
+            return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => SetConnection(deviceName, detail));
+            PostToUi(() => SetConnection(deviceName, detail));
             return;
         }
-        if (disposed)
-            return;
 
         connectedName = deviceName;
         connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
@@ -1394,9 +1440,6 @@ internal sealed class EcosysForm : Form
         sendButton.Enabled = transport.CanSendSecurePayload;
         disconnectButton.Enabled = transport.IsConnected;
         statusDot.Fill = transport.IsConnected ? Theme.Accent : Theme.Faint;
-
-        if (!transport.IsConnected)
-            RefreshPeers();
 
         UpdateAllState();
     }
@@ -1703,6 +1746,8 @@ internal sealed class EcosysForm : Form
         }
         catch (Exception ex)
         {
+            if (!IsUiAlive)
+                return;
             AddLog($"Sicherer Versand fehlgeschlagen: {ex.Message}");
             SetStatus("Sicherer Versand fehlgeschlagen");
             var friendly = UserMessages.ForSend(ex);
@@ -1779,11 +1824,11 @@ internal sealed class EcosysForm : Form
 
     private void ShowFileOffer(IncomingFileOffer offer)
     {
-        if (disposed || fileTransfers is null)
+        if (!IsUiAlive || fileTransfers is null)
             return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => ShowFileOffer(offer));
+            PostToUi(() => ShowFileOffer(offer));
             return;
         }
 
@@ -1797,11 +1842,11 @@ internal sealed class EcosysForm : Form
 
     private void RefreshFileTransferUi()
     {
-        if (disposed || fileTransfers is null)
+        if (!IsUiAlive || fileTransfers is null)
             return;
         if (InvokeRequired)
         {
-            BeginInvoke(RefreshFileTransferUi);
+            PostToUi(RefreshFileTransferUi);
             return;
         }
 
@@ -1864,11 +1909,15 @@ internal sealed class EcosysForm : Form
                 break;
         }
 
-        sendFilePill.SetState(pillText, pillTone);
-        sendFileLabel.Text = fileText;
-        sendFileDetail.Text = detailText;
-        toolTip.SetToolTip(sendFileLabel, fileText);
-        toolTip.SetToolTip(sendFileDetail, detailText);
+        var sendLayoutChanged = sendFilePill.SetState(pillText, pillTone);
+        if (sendFileLabel.Text != fileText)
+            sendFileLabel.Text = fileText;
+        if (sendFileDetail.Text != detailText)
+            sendFileDetail.Text = detailText;
+        if (toolTip.GetToolTip(sendFileLabel) != fileText)
+            toolTip.SetToolTip(sendFileLabel, fileText);
+        if (toolTip.GetToolTip(sendFileDetail) != detailText)
+            toolTip.SetToolTip(sendFileDetail, detailText);
 
         var sending = outgoing.Stage == FileSendStage.Sending && outgoing.TotalChunks > 0;
         sendFileProgress.Visible = sending;
@@ -1878,11 +1927,15 @@ internal sealed class EcosysForm : Form
             sendFileProgress.Value = outgoing.TotalBytes > 0
                 ? (double)outgoing.SentBytes / outgoing.TotalBytes
                 : 0d;
-            sendFileProgressLabel.Text =
+            var progressText =
                 $"{FileTransferRules.FormatSize(outgoing.SentBytes)} von {FileTransferRules.FormatSize(outgoing.TotalBytes)} · {Percent(outgoing.SentBytes, outgoing.TotalBytes)} % · Chunk {outgoing.ChunksSent} von {outgoing.TotalChunks}";
+            if (sendFileProgressLabel.Text != progressText)
+                sendFileProgressLabel.Text = progressText;
+            sendFileProgress.AccessibleDescription = progressText;
         }
         chooseFileButton.Enabled = canTransfer && fileTransfers.CanStartSend;
-        layoutSendFileCard?.Invoke();
+        if (sendLayoutChanged)
+            layoutSendFileCard?.Invoke();
 
         switch (incoming.Stage)
         {
@@ -1926,11 +1979,15 @@ internal sealed class EcosysForm : Form
                 break;
         }
 
-        receiveFilePill.SetState(pillText, pillTone);
-        receiveFileLabel.Text = fileText;
-        receiveFileDetail.Text = detailText;
-        toolTip.SetToolTip(receiveFileLabel, fileText);
-        toolTip.SetToolTip(receiveFileDetail, detailText);
+        var receiveLayoutChanged = receiveFilePill.SetState(pillText, pillTone);
+        if (receiveFileLabel.Text != fileText)
+            receiveFileLabel.Text = fileText;
+        if (receiveFileDetail.Text != detailText)
+            receiveFileDetail.Text = detailText;
+        if (toolTip.GetToolTip(receiveFileLabel) != fileText)
+            toolTip.SetToolTip(receiveFileLabel, fileText);
+        if (toolTip.GetToolTip(receiveFileDetail) != detailText)
+            toolTip.SetToolTip(receiveFileDetail, detailText);
 
         var receiving = incoming.Stage == FileReceiveStage.Receiving && incoming.Offer is { Size: > 0 };
         receiveFileProgress.Visible = receiving;
@@ -1938,15 +1995,22 @@ internal sealed class EcosysForm : Form
         if (receiving && incoming.Offer is not null)
         {
             receiveFileProgress.Value = (double)incoming.ReceivedBytes / incoming.Offer.Size;
-            receiveFileProgressLabel.Text =
+            var progressText =
                 $"{FileTransferRules.FormatSize(incoming.ReceivedBytes)} von {FileTransferRules.FormatSize(incoming.Offer.Size)} · {Percent(incoming.ReceivedBytes, incoming.Offer.Size)} %";
+            if (receiveFileProgressLabel.Text != progressText)
+                receiveFileProgressLabel.Text = progressText;
+            receiveFileProgress.AccessibleDescription = progressText;
         }
 
         var savedPath = incoming.Stage == FileReceiveStage.Completed ? incoming.SavedPath : null;
         receiveFilePathLabel.Visible = savedPath is not null;
-        receiveFilePathLabel.Text = savedPath is null ? string.Empty : $"Gespeichert unter: {savedPath}";
-        toolTip.SetToolTip(receiveFilePathLabel, savedPath ?? string.Empty);
-        layoutReceiveFileCard?.Invoke();
+        var pathText = savedPath is null ? string.Empty : $"Gespeichert unter: {savedPath}";
+        if (receiveFilePathLabel.Text != pathText)
+            receiveFilePathLabel.Text = pathText;
+        if (toolTip.GetToolTip(receiveFilePathLabel) != (savedPath ?? string.Empty))
+            toolTip.SetToolTip(receiveFilePathLabel, savedPath ?? string.Empty);
+        if (receiveLayoutChanged)
+            layoutReceiveFileCard?.Invoke();
     }
 
     private static string FileText(OutgoingFileState state) =>
@@ -1975,9 +2039,11 @@ internal sealed class EcosysForm : Form
 
     private void OnMessage(string raw)
     {
+        if (!IsUiAlive)
+            return;
         if (InvokeRequired)
         {
-            BeginInvoke(() => OnMessage(raw));
+            PostToUi(() => OnMessage(raw));
             return;
         }
 
@@ -2192,12 +2258,30 @@ internal sealed class EcosysForm : Form
 
     private void RefreshActivity()
     {
+        if (!IsUiAlive)
+            return;
         if (InvokeRequired)
         {
-            BeginInvoke(RefreshActivity);
+            PostToUi(RefreshActivity);
             return;
         }
         activityList.SetEntries(activity);
+    }
+
+    private bool IsUiAlive => !disposed && !IsDisposed && !Disposing;
+
+    private void PostToUi(Action action)
+    {
+        if (!IsUiAlive || !IsHandleCreated)
+            return;
+        try
+        {
+            BeginInvoke(action);
+        }
+        catch (InvalidOperationException)
+        {
+            // The window closed between the check and the call (also covers ObjectDisposedException).
+        }
     }
 
     private static void OpenSettings(string uri)

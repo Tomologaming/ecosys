@@ -30,7 +30,7 @@ internal static class Theme
     public static readonly Color SurfaceHover = Color.FromArgb(27, 73, 59);
     public static readonly Color Input = Color.FromArgb(8, 29, 23);
     public static readonly Color Line = Color.FromArgb(37, 76, 63);
-    public static readonly Color LineStrong = Color.FromArgb(62, 112, 95);
+    public static readonly Color LineStrong = Color.FromArgb(78, 135, 115);
 
     // Text
     public static readonly Color Ink = Color.FromArgb(241, 250, 246);

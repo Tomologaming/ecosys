@@ -99,6 +99,12 @@ public sealed class BluetoothTransport : ITransport
 
     private void CloseActiveTransport()
     {
+        // Detach the notify handler before the GATT objects are disposed so a
+        // failed session can never deliver callbacks into a closed transport.
+        if (gattRx is not null)
+        {
+            try { gattRx.ValueChanged -= OnBleValueChanged; } catch { }
+        }
         try { rfcommWriter?.Dispose(); } catch { }
         rfcommWriter = null;
         try { socket?.Dispose(); } catch { }
@@ -330,6 +336,11 @@ public sealed class BluetoothTransport : ITransport
         }
         catch (Exception ex)
         {
+            try { if (gattServerTx is not null) gattServerTx.WriteRequested -= OnGattServerWriteRequested; } catch { }
+            try { if (gattServerRx is not null) gattServerRx.SubscribedClientsChanged -= OnGattServerSubscribedClientsChanged; } catch { }
+            try { gattServer?.StopAdvertising(); } catch { }
+            try { discoveryPublisher?.Stop(); } catch { }
+            discoveryPublisher = null;
             gattServer = null;
             gattServerTx = null;
             gattServerRx = null;
@@ -338,6 +349,21 @@ public sealed class BluetoothTransport : ITransport
     }
 
     private void OnGattServerSubscribedClientsChanged(GattLocalCharacteristic sender, object args)
+    {
+        try
+        {
+            HandleGattServerSubscribedClientsChanged(sender);
+        }
+        catch (Exception ex)
+        {
+            // Never let a WinRT callback exception escape to the OS thread.
+            ReportStatus($"BLE-Verbindungsstatus fehlgeschlagen: {ex.Message}");
+            ResetBleReassembler();
+            sessionGate.OnDisconnected();
+        }
+    }
+
+    private void HandleGattServerSubscribedClientsChanged(GattLocalCharacteristic sender)
     {
         var count = sender.SubscribedClients.Count;
         if (count == 0)
@@ -415,7 +441,7 @@ public sealed class BluetoothTransport : ITransport
                 return;
             }
 
-            var reader = DataReader.FromBuffer(request.Value);
+            using var reader = DataReader.FromBuffer(request.Value);
             var message = new byte[checked((int)reader.UnconsumedBufferLength)];
             reader.ReadBytes(message);
             try
@@ -807,15 +833,26 @@ public sealed class BluetoothTransport : ITransport
 
     private void OnBleValueChanged(GattCharacteristic sender, GattValueChangedEventArgs args)
     {
-        if (noiseCoordinator is null)
+        try
         {
-            ReportUntrustedPayload();
-            return;
+            if (noiseCoordinator is null)
+            {
+                ReportUntrustedPayload();
+                return;
+            }
+            using var reader = DataReader.FromBuffer(args.CharacteristicValue);
+            var message = new byte[checked((int)reader.UnconsumedBufferLength)];
+            reader.ReadBytes(message);
+            _ = ReceiveBleMessageAsync(message);
         }
-        var reader = DataReader.FromBuffer(args.CharacteristicValue);
-        var message = new byte[checked((int)reader.UnconsumedBufferLength)];
-        reader.ReadBytes(message);
-        _ = ReceiveBleMessageAsync(message);
+        catch (Exception ex)
+        {
+            // A WinRT callback must never throw into the OS event thread.
+            ReportStatus($"BLE-Frame konnte nicht gelesen werden: {ex.Message}");
+            ResetBleReassembler();
+            sessionGate.OnDisconnected();
+            _ = noiseCoordinator?.AbortAsync();
+        }
     }
 
     private async Task ReceiveBleMessageAsync(byte[] message)
@@ -940,11 +977,17 @@ public sealed class BluetoothTransport : ITransport
         return true;
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         running = false;
-        noiseCoordinator?.Dispose();
+        var coordinator = noiseCoordinator;
         noiseCoordinator = null;
+        if (coordinator is not null)
+        {
+            // Wait for an in-flight handshake or receive before freeing native handles.
+            try { await coordinator.AbortAsync(); } catch { }
+            coordinator.Dispose();
+        }
         rfcommWriter?.Dispose();
         rfcommWriter = null;
         activeGattClient = null;
@@ -979,7 +1022,6 @@ public sealed class BluetoothTransport : ITransport
         bleDevice = null;
         socket?.Dispose();
         socket = null;
-        return ValueTask.CompletedTask;
     }
 }
 

@@ -11,6 +11,10 @@ internal sealed class KnownPeerRow : Control
 
     public event EventHandler<string>? TrustToggled;
 
+    public string PeerId => peer.Id;
+
+    public void FocusToggle() => toggle.Focus();
+
     public KnownPeerRow(KnownPeer peer, bool isConnected)
     {
         this.peer = peer;
@@ -197,6 +201,16 @@ internal sealed class KnownPeersCard : GlassPanel
 
     public void Refresh(IReadOnlyList<KnownPeer> peers, string? connectedId)
     {
+        string? focusedPeerId = null;
+        foreach (Control control in rows.Controls)
+        {
+            if (control is KnownPeerRow row && row.ContainsFocus)
+            {
+                focusedPeerId = row.PeerId;
+                break;
+            }
+        }
+
         var locallyApproved = peers.Count(peer => peer.Trusted);
         detail.Text = peers.Count == 0
             ? "Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach einer Verbindung."
@@ -221,6 +235,35 @@ internal sealed class KnownPeersCard : GlassPanel
 
         rowsHeight = peers.Count == 0 ? 0 : peers.Count * (RowHeight + RowGap) - RowGap;
         LayoutCard();
+
+        // Rebuilding the rows must not drop keyboard focus. Put it back on the
+        // same device, or on the clear button when that device is gone.
+        if (focusedPeerId is not null && IsHandleCreated)
+        {
+            var targetId = focusedPeerId;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed)
+                        return;
+                    foreach (Control control in rows.Controls)
+                    {
+                        if (control is KnownPeerRow row && row.PeerId == targetId)
+                        {
+                            row.FocusToggle();
+                            return;
+                        }
+                    }
+                    if (clearButton.CanFocus)
+                        clearButton.Focus();
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                // The card closed between the check and the call.
+            }
+        }
     }
 
     private void LayoutCard()

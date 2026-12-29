@@ -25,6 +25,10 @@ internal sealed class EmptyState : Control
 
     public void SetContent(Glyph newGlyph, string newTitle, string newDetail)
     {
+        if (glyph == newGlyph &&
+            string.Equals(title, newTitle, StringComparison.Ordinal) &&
+            string.Equals(detail, newDetail, StringComparison.Ordinal))
+            return;
         glyph = newGlyph;
         title = newTitle;
         detail = newDetail;
@@ -305,6 +309,8 @@ internal sealed class NearbyDevicesCard : GlassPanel
 
     public void SetCount(string text)
     {
+        if (string.Equals(countLabel.Text, text, StringComparison.Ordinal))
+            return;
         countLabel.Text = text;
         countLabel.AccessibleName = text;
     }
