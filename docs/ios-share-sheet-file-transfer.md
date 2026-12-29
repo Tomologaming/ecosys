@@ -258,6 +258,24 @@ Android has no BLE transport and is therefore not reachable from iOS.
   access group, the Share Extension has its own Keychain identity and pin/recency store;
   the main app and the extension do not share Noise pins with each other (each side's
   first pairing with the other binary requires SAS).
+- Every new BLE subscription or L2CAP channel is treated as a fresh transport: the
+  responder discards any old Noise session, pending SAS state, queued fragments and
+  L2CAP channel before starting the new Noise-XX responder handshake. This prevents an
+  authenticated main-app session from an earlier in-app pairing from rejecting the Share
+  Sheet's new Noise-XX handshake as an invalid encrypted frame (the old code answered
+  with „Authentifizierter Frame ungültig: Der Rust-Sicherheitskern hat den Vorgang
+  abgelehnt (2)“). A GATT unsubscribe from an old link never tears down an active L2CAP
+  session, and switching devices resets the Noise state.
+- iPhone↔iPhone transfers use an optional CoreBluetooth L2CAP connection-oriented channel
+  as a faster BLE transport. The iOS peripheral publishes a PSM (2-byte read-only
+  characteristic `6E6F4D4F-0005-4D4F-4D4F-45434F595300`); the iOS central reads it and
+  opens the channel. Both sides wrap every Noise message (handshake control and encrypted
+  frames) with a 4-byte big-endian length prefix (`L2CAPStreamCodec`) and reuse the same
+  Rust Noise handshake, confirmations, SAS/pin policy and `file.*` flow. Windows peers and
+  older builds have no PSM characteristic and keep using GATT; if the channel does not
+  open within 2.5 s or the handshake does not complete within 6 s, the central falls back
+  to the GATT fragment transport (`BLEFragmentCodec`). All security checks are identical
+  on both transports; L2CAP carries only opaque handshake/encrypted bytes.
 - SAS rejection, timeout or missing mutual confirmation never authorizes a session.
 - Error cases covered in code/UI: Bluetooth off/unavailable, device unreachable/timeout,
   mid-transfer disconnect, SAS rejected/timeout, invalid transfer ID, manipulated

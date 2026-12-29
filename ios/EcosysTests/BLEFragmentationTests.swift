@@ -142,4 +142,54 @@ final class BLEFragmentationTests: XCTestCase {
         let valid = try BLEFragmentCodec.fragment(Data("ok!".utf8), maxPacketBytes: 20)
         XCTAssertEqual(try reassembler.feed(valid[0]), Data("ok!".utf8))
     }
+
+    func testL2CAPStreamCodecRoundTripsAcrossArbitraryChunksAndMultipleMessages() throws {
+        let first = Data((0..<64).map { UInt8($0 % 251) })
+        let second = Data(repeating: 0xA5, count: 44_000)
+        let third = Data("ack".utf8)
+        let wire = try L2CAPStreamCodec.encode(first)
+            + L2CAPStreamCodec.encode(second)
+            + L2CAPStreamCodec.encode(third)
+        XCTAssertEqual(Array(wire.prefix(4)), [0, 0, 0, UInt8(first.count)])
+
+        var reassembler = L2CAPStreamCodec.Reassembler()
+        var received: [Data] = []
+        for chunkSize in [1, 3, 7, 185, 1024] {
+            reassembler.reset()
+            received = []
+            var offset = 0
+            while offset < wire.count {
+                let end = min(offset + chunkSize, wire.count)
+                received.append(contentsOf: try reassembler.feed(wire.subdata(in: offset..<end)))
+                offset = end
+            }
+            XCTAssertEqual(received, [first, second, third], "chunk size \(chunkSize)")
+            XCTAssertEqual(reassembler.bufferedBytes, 0)
+        }
+    }
+
+    func testL2CAPStreamCodecRejectsInvalidLengthsAndKeepsBoundedState() throws {
+        XCTAssertThrowsError(try L2CAPStreamCodec.encode(Data())) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .emptyMessage)
+        }
+        XCTAssertThrowsError(try L2CAPStreamCodec.encode(Data(repeating: 1, count: L2CAPStreamCodec.maxMessageBytes + 1))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .messageTooLarge)
+        }
+
+        var reassembler = L2CAPStreamCodec.Reassembler()
+        // Zero length, oversized length and incomplete header are rejected.
+        XCTAssertThrowsError(try reassembler.feed(Data([0, 0, 0, 0]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+        XCTAssertThrowsError(try reassembler.feed(Data([0, 1, 0x10, 0x00]))) { error in
+            XCTAssertEqual(error as? BLEFragmentError, .invalidPacket)
+        }
+        XCTAssertTrue(try reassembler.feed(Data([0, 0, 0, 5, 1, 2])).isEmpty)
+        XCTAssertEqual(reassembler.bufferedBytes, 6)
+        XCTAssertEqual(try reassembler.feed(Data([3, 4, 5])), [Data([1, 2, 3, 4, 5])])
+        XCTAssertEqual(reassembler.bufferedBytes, 0)
+        // A fresh message is accepted after an error cleared the state.
+        XCTAssertThrowsError(try reassembler.feed(Data([0xFF, 0xFF, 0xFF, 0xFF])))
+        XCTAssertEqual(try reassembler.feed(try L2CAPStreamCodec.encode(Data("ok".utf8))), [Data("ok".utf8)])
+    }
 }

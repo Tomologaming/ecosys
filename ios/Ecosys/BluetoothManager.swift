@@ -35,6 +35,9 @@ final class BluetoothManager: NSObject, ObservableObject {
     static let serviceUUID = CBUUID(string: "6E6F4D4F-0002-4D4F-4D4F-45434F595300")
     static let txUUID = CBUUID(string: "6E6F4D4F-0003-4D4F-4D4F-45434F595300")
     static let rxUUID = CBUUID(string: "6E6F4D4F-0004-4D4F-4D4F-45434F595300")
+    /// Read-only characteristic that exposes the peripheral's published L2CAP PSM
+    /// (2 bytes, little-endian) to iOS peers. Windows peers ignore it and use GATT.
+    static let psmUUID = CBUUID(string: "6E6F4D4F-0005-4D4F-4D4F-45434F595300")
 
     /// UserDefaults key holding the encoded history, the same document the other clients keep.
     static let peersKey = "knownPeers"
@@ -140,6 +143,34 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var incomingReassembler = BLEFragmentCodec.Reassembler()
     private var scanUsesServiceFilter = false
 
+    // Optional fast path for byte-stream transports. CoreBluetooth L2CAP
+    // connection-oriented channels (iOS <-> iOS) carry the same Noise handshake
+    // and encrypted frames with a 4-byte length prefix, without the ATT
+    // 185-byte packetization. GATT remains the fallback and the transport for
+    // Windows peers (which have no L2CAP PSM characteristic).
+    private enum TransportMode { case gatt, l2cap }
+    private var transportMode: TransportMode = .gatt
+    private var l2capChannel: CBL2CAPChannel?
+    private var l2capInputStream: InputStream?
+    private var l2capOutputStream: OutputStream?
+    private var l2capRole: IOSNoiseRole?
+    private var l2capInputOpen = false
+    private var l2capOutputOpen = false
+    private var l2capReassembler = L2CAPStreamCodec.Reassembler()
+    private var l2capWriteBuffer = Data()
+    private var l2capWriteOffset = 0
+    private var l2capPSM: CBL2CAPPSM?
+    private var psmCharacteristic: CBMutableCharacteristic?
+    private var l2capPublishRequested = false
+    private var l2capPublishFinished = false
+    private var l2capPublishFallbackWorkItem: DispatchWorkItem?
+    private var startedGATTInitiator = false
+    private var l2capFallbackWorkItem: DispatchWorkItem?
+    private var l2capHandshakeWorkItem: DispatchWorkItem?
+    private let maximumQueuedL2CAPWriteBytes = 512 * 1024
+    private let l2capFallbackDelay: TimeInterval = 2.5
+    private let l2capHandshakeFallbackDelay: TimeInterval = 6
+
     /// The main app uses state restoration identifiers for background BLE.
     /// The Share Extension runs foreground-only and opts out so both processes
     /// never compete for the same CoreBluetooth restoration slot.
@@ -217,6 +248,10 @@ final class BluetoothManager: NSObject, ObservableObject {
     func connect(to device: EcosysDevice) {
         if let current = connected, current.identifier != device.peripheral.identifier {
             central.cancelPeripheralConnection(current)
+            // Switching devices is a new transport. Discard the previous Noise
+            // session, SAS state and any L2CAP channel so the next handshake can
+            // never collide with an old secure session.
+            resetNoiseState()
         }
         if let current = connected, current.identifier == device.peripheral.identifier {
             disconnect()
@@ -230,6 +265,12 @@ final class BluetoothManager: NSObject, ObservableObject {
         status = "Verbinde mit \(device.name)…"
         connected = device.peripheral
         txCharacteristic = nil
+        rxCharacteristic = nil
+        startedGATTInitiator = false
+        l2capFallbackWorkItem?.cancel()
+        l2capFallbackWorkItem = nil
+        l2capHandshakeWorkItem?.cancel()
+        l2capHandshakeWorkItem = nil
         device.peripheral.delegate = self
         central.connect(device.peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
     }
@@ -524,6 +565,193 @@ final class BluetoothManager: NSObject, ObservableObject {
         incomingReassembler.reset()
     }
 
+    // MARK: - L2CAP transport (byte stream)
+
+    @discardableResult
+    private func attachL2CAP(_ channel: CBL2CAPChannel, role: IOSNoiseRole) -> Bool {
+        closeL2CAPTransport()
+        // CoreBluetooth declares both streams as optional. Without them the
+        // channel cannot carry Noise messages, so the caller falls back to GATT.
+        guard let input = channel.inputStream, let output = channel.outputStream else {
+            channel.inputStream?.close()
+            channel.outputStream?.close()
+            status = "L2CAP-Kanal ohne Datenstrom verworfen."
+            return false
+        }
+        transportMode = .l2cap
+        l2capRole = role
+        l2capChannel = channel
+        input.delegate = self
+        output.delegate = self
+        input.schedule(in: .main, forMode: .common)
+        output.schedule(in: .main, forMode: .common)
+        l2capInputStream = input
+        l2capOutputStream = output
+        l2capInputOpen = false
+        l2capOutputOpen = false
+        l2capReassembler.reset()
+        l2capWriteBuffer = Data()
+        l2capWriteOffset = 0
+        input.open()
+        output.open()
+        status = "L2CAP-Kanal geöffnet; Noise-XX-Handshake läuft…"
+        return true
+    }
+
+    private func closeL2CAPTransport() {
+        l2capFallbackWorkItem?.cancel()
+        l2capFallbackWorkItem = nil
+        l2capHandshakeWorkItem?.cancel()
+        l2capHandshakeWorkItem = nil
+        l2capInputStream?.delegate = nil
+        l2capOutputStream?.delegate = nil
+        l2capInputStream?.close()
+        l2capOutputStream?.close()
+        l2capInputStream = nil
+        l2capOutputStream = nil
+        l2capChannel = nil
+        l2capRole = nil
+        l2capInputOpen = false
+        l2capOutputOpen = false
+        l2capReassembler.reset()
+        l2capWriteBuffer = Data()
+        l2capWriteOffset = 0
+        transportMode = .gatt
+    }
+
+    private func enqueueL2CAPMessage(_ message: Data) throws {
+        guard transportMode == .l2cap, l2capOutputStream != nil else {
+            throw EcosysBLETransportError.noActiveTransport
+        }
+        let framed = try L2CAPStreamCodec.encode(message)
+        let pendingBytes = l2capWriteBuffer.count - l2capWriteOffset
+        guard pendingBytes + framed.count <= maximumQueuedL2CAPWriteBytes else {
+            throw EcosysBLETransportError.transportBusy
+        }
+        if l2capWriteOffset > 0 {
+            l2capWriteBuffer = Data(l2capWriteBuffer.dropFirst(l2capWriteOffset))
+            l2capWriteOffset = 0
+        }
+        l2capWriteBuffer.append(framed)
+        flushL2CAPWrites()
+    }
+
+    private func flushL2CAPWrites() {
+        guard transportMode == .l2cap, l2capOutputOpen, let output = l2capOutputStream else { return }
+        while l2capWriteOffset < l2capWriteBuffer.count {
+            guard output.hasSpaceAvailable else { return }
+            let remaining = l2capWriteBuffer.count - l2capWriteOffset
+            let written: Int = l2capWriteBuffer.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+                return output.write(base.advanced(by: l2capWriteOffset), maxLength: remaining)
+            }
+            if written > 0 {
+                l2capWriteOffset += written
+            } else if written < 0 {
+                handleL2CAPClosed("L2CAP-Senden fehlgeschlagen: \(output.streamError?.localizedDescription ?? "Unbekannter Fehler")")
+                return
+            } else {
+                return
+            }
+        }
+        l2capWriteBuffer = Data()
+        l2capWriteOffset = 0
+    }
+
+    private func readL2CAP() {
+        guard transportMode == .l2cap, l2capInputOpen, let input = l2capInputStream, let role = l2capRole else { return }
+        let capacity = 32 * 1024
+        var bytes = [UInt8](repeating: 0, count: capacity)
+        while input.hasBytesAvailable {
+            let count = input.read(&bytes, maxLength: capacity)
+            if count > 0 {
+                do {
+                    let messages = try l2capReassembler.feed(Data(bytes[0..<count]))
+                    for message in messages {
+                        guard transportMode == .l2cap, l2capRole == role else { return }
+                        receive(message, from: role)
+                    }
+                } catch {
+                    handleL2CAPClosed("L2CAP-Frame ungültig verworfen: \(error)")
+                    return
+                }
+            } else if count == 0 {
+                return
+            } else {
+                handleL2CAPClosed("L2CAP-Empfang fehlgeschlagen: \(input.streamError?.localizedDescription ?? "Unbekannter Fehler")")
+                return
+            }
+        }
+    }
+
+    private func handleL2CAPClosed(_ reason: String) {
+        guard transportMode == .l2cap else { return }
+        let role = l2capRole
+        let wasAuthenticated = secureNoiseSession != nil
+        if role == .responder {
+            activePeripheralCentralID = nil
+            activePeripheralCentral = nil
+            hasPeerSubscriber = false
+        }
+        resetNoiseState()
+        if wasAuthenticated {
+            lastSecurityError = "L2CAP-Verbindung fehlgeschlagen: \(reason)"
+            lastMessage = lastSecurityError
+            status = lastSecurityError ?? "L2CAP-Verbindung fehlgeschlagen."
+        } else if role == .initiator, connected != nil {
+            fallbackToGATT(reason: "L2CAP nicht verfügbar (\(reason)).")
+        } else if role == .responder {
+            status = "L2CAP-Kanal geschlossen."
+        }
+    }
+
+    private func fallbackToGATT(reason: String) {
+        guard connected != nil, rxCharacteristic != nil, secureNoiseSession == nil else { return }
+        resetNoiseState()
+        status = "\(reason) Verwende BLE-GATT-Transport."
+        beginGATTInitiator()
+    }
+
+    private func beginGATTInitiator() {
+        guard let peripheral = connected, let rx = rxCharacteristic else { return }
+        l2capFallbackWorkItem?.cancel()
+        l2capFallbackWorkItem = nil
+        guard transportMode == .gatt, l2capRole == nil, noiseRole == nil, !startedGATTInitiator else { return }
+        startedGATTInitiator = true
+        if rx.isNotifying {
+            // Reusing an already active notification subscription (for example
+            // after a late L2CAP failure): CoreBluetooth may not repeat the
+            // notification-state callback, so start the initiator directly.
+            status = "BLE-Transport bereit. Noise-XX-Handshake über GATT."
+            startNoiseHandshake(role: .initiator)
+        } else {
+            peripheral.setNotifyValue(true, for: rx)
+            status = "BLE-Transport bereit. Warte auf aktivierte Benachrichtigungen für Noise XX."
+        }
+    }
+
+    private func scheduleL2CAPConnectFallback() {
+        l2capFallbackWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.transportMode == .gatt, self.l2capRole == nil,
+                  self.noiseRole == nil, self.secureNoiseSession == nil else { return }
+            self.fallbackToGATT(reason: "L2CAP-Kanal nicht verfügbar.")
+        }
+        l2capFallbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + l2capFallbackDelay, execute: work)
+    }
+
+    private func scheduleL2CAPHandshakeFallback() {
+        l2capHandshakeWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.transportMode == .l2cap, self.l2capRole == .initiator,
+                  self.pendingNoiseSession == nil, self.secureNoiseSession == nil else { return }
+            self.fallbackToGATT(reason: "L2CAP-Handshake ohne Antwort.")
+        }
+        l2capHandshakeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + l2capHandshakeFallbackDelay, execute: work)
+    }
+
     func confirmPairing() {
         guard let pending = pendingNoiseSession, pendingPairingCode != nil else { return }
         do {
@@ -576,6 +804,10 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard noiseRole != nil else {
             throw EcosysBLETransportError.noActiveTransport
         }
+        if transportMode == .l2cap {
+            try enqueueL2CAPMessage(message)
+            return
+        }
         try enqueueTransportMessage(message)
     }
 
@@ -620,6 +852,8 @@ final class BluetoothManager: NSObject, ObservableObject {
             pendingNoiseSession = pending
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
+            l2capHandshakeWorkItem?.cancel()
+            l2capHandshakeWorkItem = nil
 
             let pairingTimeout = DispatchWorkItem { [weak self] in
                 self?.failNoiseHandshake("SAS-/Gegenbestätigung abgelaufen. Bitte erneut verbinden.")
@@ -699,7 +933,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         areApplicationFramesReady = false
         authenticatedSessionID = nil
         lastSecurityError = nil
+        startedGATTInitiator = false
         resetTransportQueues()
+        closeL2CAPTransport()
     }
 
     /// Before authorization, BLE bytes are exclusively Noise handshake/control messages.
@@ -848,7 +1084,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
             txCharacteristic = nil
             rxCharacteristic = nil
             connectedName = nil
-            if noiseRole == .initiator { resetNoiseState() }
+            resetNoiseState()
         }
         let message = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
         lastSecurityError = message
@@ -914,7 +1150,7 @@ extension BluetoothManager: CBPeripheralDelegate {
             status = "Ecosys-BLE-Dienst auf dem Gerät nicht gefunden"
             return
         }
-        peripheral.discoverCharacteristics([Self.txUUID, Self.rxUUID], for: service)
+        peripheral.discoverCharacteristics([Self.txUUID, Self.rxUUID, Self.psmUUID], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -924,13 +1160,62 @@ extension BluetoothManager: CBPeripheralDelegate {
         }
         txCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.txUUID })
         rxCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.rxUUID })
-        guard txCharacteristic != nil, let rx = rxCharacteristic else {
+        guard txCharacteristic != nil, rxCharacteristic != nil else {
             status = "Ecosys-BLE-Characteristics nicht vollständig verfügbar"
             return
         }
-        peripheral.setNotifyValue(true, for: rx)
         connectedName = peripheral.name ?? "Ecosys device"
-        status = "BLE-Transport bereit. Warte auf aktivierte Benachrichtigungen für Noise XX."
+        if let psm = service.characteristics?.first(where: { $0.uuid == Self.psmUUID }) {
+            // iOS peer: try the faster L2CAP byte stream first and fall back
+            // to the GATT fragment transport if it does not open in time.
+            status = "BLE-Transport bereit. L2CAP-Kanal wird ausgehandelt…"
+            peripheral.readValue(for: psm)
+            scheduleL2CAPConnectFallback()
+        } else {
+            // Windows or older peers without an L2CAP PSM: GATT path.
+            beginGATTInitiator()
+        }
+    }
+
+    private func handlePSMRead(_ characteristic: CBCharacteristic, error: Error?) {
+        // Ignore a late PSM response if the GATT fallback is already running.
+        guard transportMode == .gatt, l2capRole == nil, !startedGATTInitiator,
+              noiseRole == nil, secureNoiseSession == nil else { return }
+        guard error == nil else {
+            fallbackToGATT(reason: "L2CAP-PSM konnte nicht gelesen werden (\(error!.localizedDescription)).")
+            return
+        }
+        guard let data = characteristic.value, data.count == 2, let peripheral = connected else {
+            fallbackToGATT(reason: "L2CAP-PSM ist ungültig.")
+            return
+        }
+        let psm = CBL2CAPPSM(UInt16(data[data.startIndex]) | (UInt16(data[data.startIndex + 1]) << 8))
+        guard psm != 0 else {
+            fallbackToGATT(reason: "L2CAP-PSM ist ungültig.")
+            return
+        }
+        status = "L2CAP-Kanal wird geöffnet…"
+        peripheral.openL2CAPChannel(psm)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        guard connected?.identifier == peripheral.identifier else {
+            channel?.inputStream.close()
+            channel?.outputStream.close()
+            return
+        }
+        guard let channel, error == nil else {
+            let detail = error?.localizedDescription ?? "unbekannter Fehler"
+            fallbackToGATT(reason: "L2CAP nicht verfügbar (\(detail)).")
+            return
+        }
+        resetNoiseState()
+        guard attachL2CAP(channel, role: .initiator) else {
+            fallbackToGATT(reason: "L2CAP-Kanal ohne Datenstrom.")
+            return
+        }
+        scheduleL2CAPHandshakeFallback()
+        startNoiseHandshake(role: .initiator)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
@@ -939,15 +1224,20 @@ extension BluetoothManager: CBPeripheralDelegate {
             return
         }
         guard characteristic.uuid == Self.rxUUID, characteristic.isNotifying else { return }
+        guard transportMode == .gatt else { return }
         startNoiseHandshake(role: .initiator)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        if characteristic.uuid == Self.psmUUID {
+            handlePSMRead(characteristic, error: error)
+            return
+        }
         if let error {
             status = "BLE-Empfang fehlgeschlagen: \(error.localizedDescription)"
             return
         }
-        guard let data = characteristic.value else { return }
+        guard characteristic.uuid == Self.rxUUID, let data = characteristic.value else { return }
         receiveBLE(data, from: .initiator)
     }
 
@@ -977,6 +1267,38 @@ extension BluetoothManager: CBPeripheralDelegate {
     }
 }
 
+// MARK: - L2CAP stream events
+
+extension BluetoothManager: StreamDelegate {
+    func stream(_ aStream: Stream, handle eventCode: Stream.Event) {
+        switch eventCode {
+        case .openCompleted:
+            if aStream === l2capInputStream {
+                l2capInputOpen = true
+            }
+            if aStream === l2capOutputStream {
+                l2capOutputOpen = true
+                flushL2CAPWrites()
+            }
+        case .hasBytesAvailable:
+            if aStream === l2capInputStream {
+                readL2CAP()
+            }
+        case .hasSpaceAvailable:
+            if aStream === l2capOutputStream {
+                flushL2CAPWrites()
+            }
+        case .endEncountered, .errorOccurred:
+            if aStream === l2capInputStream || aStream === l2capOutputStream {
+                let reason = aStream.streamError?.localizedDescription ?? "Verbindung beendet"
+                handleL2CAPClosed(reason)
+            }
+        default:
+            break
+        }
+    }
+}
+
 // MARK: - Peripheral role (server side)
 
 extension BluetoothManager: CBPeripheralManagerDelegate {
@@ -988,6 +1310,8 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             status = "Bluetooth-Berechtigung fehlt – bitte in Einstellungen erlauben"
         case .poweredOff:
             hasPeerSubscriber = false
+            activePeripheralCentralID = nil
+            activePeripheralCentral = nil
             resetNoiseState()
         default:
             break
@@ -1001,6 +1325,12 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             peripheralService = service
             peripheralTxCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.txUUID }) as? CBMutableCharacteristic
             peripheralRxCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.rxUUID }) as? CBMutableCharacteristic
+            psmCharacteristic = service.characteristics?.first(where: { $0.uuid == Self.psmUUID }) as? CBMutableCharacteristic
+            if let value = psmCharacteristic?.value, value.count == 2 {
+                l2capPSM = CBL2CAPPSM(UInt16(value[value.startIndex]) | (UInt16(value[value.startIndex + 1]) << 8))
+            }
+            l2capPublishRequested = true
+            l2capPublishFinished = true
             startAdvertisingIfReady()
             status = "BLE-Dienst wiederhergestellt – neue Noise-XX-Sitzung erforderlich."
         }
@@ -1018,7 +1348,29 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             startAdvertisingIfReady()
             return
         }
+        if !l2capPublishRequested {
+            // Publish the L2CAP channel first; the PSM must be known before the
+            // service can expose it as a read-only characteristic. If the
+            // callback never arrives, the service is still added after a short
+            // delay without a PSM so GATT (and Windows) keeps working.
+            l2capPublishRequested = true
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.l2capPublishFinished, self.peripheralService == nil else { return }
+                self.l2capPublishFinished = true
+                self.addPeripheralService(psm: self.l2capPSM)
+            }
+            l2capPublishFallbackWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+            peripheralManager.publishL2CAPChannel(withEncryption: false)
+            return
+        }
+        if l2capPublishFinished {
+            addPeripheralService(psm: l2capPSM)
+        }
+    }
 
+    private func addPeripheralService(psm: CBL2CAPPSM?) {
+        guard peripheralService == nil else { return }
         let tx = CBMutableCharacteristic(
             type: Self.txUUID,
             properties: [.write, .writeWithoutResponse],
@@ -1031,12 +1383,71 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             value: nil,
             permissions: [.readable]
         )
+        var characteristics: [CBMutableCharacteristic] = [tx, rx]
+        if let psm {
+            let psmData = Data([UInt8(psm & 0xFF), UInt8((psm >> 8) & 0xFF)])
+            let psmChar = CBMutableCharacteristic(
+                type: Self.psmUUID,
+                properties: [.read],
+                value: psmData,
+                permissions: [.readable]
+            )
+            psmCharacteristic = psmChar
+            characteristics.append(psmChar)
+        }
         let service = CBMutableService(type: Self.serviceUUID, primary: true)
-        service.characteristics = [tx, rx]
+        service.characteristics = characteristics
         peripheralTxCharacteristic = tx
         peripheralRxCharacteristic = rx
         peripheralService = service
         peripheralManager.add(service)
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didPublishL2CAPChannel PSM: CBL2CAPPSM, error: Error?) {
+        l2capPublishFallbackWorkItem?.cancel()
+        l2capPublishFallbackWorkItem = nil
+        l2capPublishFinished = true
+        if let error {
+            l2capPSM = nil
+            status = "L2CAP-Kanal konnte nicht veröffentlicht werden: \(error.localizedDescription). BLE-GATT bleibt verfügbar."
+            addPeripheralService(psm: nil)
+            return
+        }
+        l2capPSM = PSM
+        addPeripheralService(psm: PSM)
+    }
+
+    func peripheralManager(_ peripheral: CBPeripheralManager, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        guard let channel, error == nil else {
+            status = "L2CAP-Kanal konnte nicht geöffnet werden\(error.map { ": \($0.localizedDescription)" } ?? "")."
+            return
+        }
+        guard let peer = channel.peer as? CBCentral else {
+            channel.inputStream.close()
+            channel.outputStream.close()
+            status = "L2CAP-Kanal ohne gültigen Peer verworfen."
+            return
+        }
+        guard pairingAttemptLimiter.tryAcquire(peerID: peer.identifier.uuidString) else {
+            channel.inputStream.close()
+            channel.outputStream.close()
+            status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
+            return
+        }
+        // A new L2CAP channel is a fresh transport. Any older GATT/L2CAP
+        // session (for example from a previous in-app connection) is discarded
+        // so its Noise state can never reject the new handshake.
+        resetNoiseState()
+        guard attachL2CAP(channel, role: .responder) else {
+            activePeripheralCentralID = nil
+            activePeripheralCentral = nil
+            hasPeerSubscriber = false
+            return
+        }
+        activePeripheralCentralID = peer.identifier
+        activePeripheralCentral = peer
+        hasPeerSubscriber = true
+        startNoiseHandshake(role: .responder)
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
@@ -1077,6 +1488,12 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         guard let first = requests.first else { return }
+        // While an L2CAP channel carries the session, ignore stale GATT writes
+        // from an older subscription instead of feeding them into Noise.
+        guard transportMode == .gatt else {
+            peripheral.respond(to: first, withResult: .requestNotSupported)
+            return
+        }
         // Write-without-response lets the central fill several connection events;
         // CoreBluetooth may deliver a batch of requests in one callback. Validate
         // the whole batch first, then feed fragments in order and respond once.
@@ -1113,14 +1530,16 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID else { return }
-        if let activePeripheralCentralID, activePeripheralCentralID != central.identifier {
-            status = "Ein anderes Gerät verwendet bereits die sichere BLE-Verbindung."
-            return
-        }
         guard pairingAttemptLimiter.tryAcquire(peerID: central.identifier.uuidString) else {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
+        // Every new subscription is a fresh transport connection. Discard any
+        // Noise session, pending SAS, L2CAP channel or queued data from an
+        // earlier connection (for example the main app's background link before
+        // the user opened the Share Extension) instead of letting the old
+        // session reject the new Noise-XX handshake as an invalid frame.
+        resetNoiseState()
         activePeripheralCentralID = central.identifier
         activePeripheralCentral = central
         hasPeerSubscriber = true
@@ -1131,6 +1550,9 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID, activePeripheralCentralID == central.identifier else { return }
+        // A GATT unsubscribe from an old link must not tear down an active
+        // L2CAP session with the same device.
+        guard transportMode == .gatt else { return }
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
         hasPeerSubscriber = false

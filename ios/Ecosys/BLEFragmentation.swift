@@ -25,6 +25,71 @@ enum BLEFragmentError: Error, Equatable {
     case bufferOverflow
 }
 
+/// Length-prefixed framing for byte-stream transports such as the CoreBluetooth
+/// L2CAP connection-oriented channel (iOS <-> iOS fast path). Each complete
+/// Noise message (handshake control or encrypted frame) is prefixed with a
+/// 4-byte big-endian length. Transport-only: payloads stay opaque ciphertext or
+/// handshake bytes until the Noise layer processes them; GATT keeps using the
+/// shared `BLEFragmentCodec` framing above.
+enum L2CAPStreamCodec {
+    static let headerBytes = 4
+    /// Maximum Noise message size: 2-byte frame prefix plus maximum ciphertext.
+    static let maxMessageBytes = 65_537
+    static let maxBufferedBytes = headerBytes + maxMessageBytes + 64 * 1024
+
+    static func encode(_ message: Data) throws -> Data {
+        guard !message.isEmpty else { throw BLEFragmentError.emptyMessage }
+        guard message.count <= maxMessageBytes else { throw BLEFragmentError.messageTooLarge }
+        let length = UInt32(message.count)
+        var framed = Data(capacity: headerBytes + message.count)
+        framed.append(UInt8((length >> 24) & 0xFF))
+        framed.append(UInt8((length >> 16) & 0xFF))
+        framed.append(UInt8((length >> 8) & 0xFF))
+        framed.append(UInt8(length & 0xFF))
+        framed.append(message)
+        return framed
+    }
+
+    struct Reassembler {
+        private var buffer = Data()
+
+        var bufferedBytes: Int { buffer.count }
+
+        mutating func reset() {
+            buffer = Data()
+        }
+
+        /// Feeds arbitrary stream bytes and returns every complete message in order.
+        /// Invalid or oversized length prefixes reset the partial state and throw.
+        mutating func feed(_ data: Data) throws -> [Data] {
+            guard !data.isEmpty else { return [] }
+            guard buffer.count + data.count <= L2CAPStreamCodec.maxBufferedBytes else {
+                reset()
+                throw BLEFragmentError.bufferOverflow
+            }
+            buffer.append(data)
+            var messages: [Data] = []
+            while buffer.count >= L2CAPStreamCodec.headerBytes {
+                let length = (Int(buffer[buffer.startIndex]) << 24)
+                    | (Int(buffer[buffer.startIndex + 1]) << 16)
+                    | (Int(buffer[buffer.startIndex + 2]) << 8)
+                    | Int(buffer[buffer.startIndex + 3])
+                guard length >= 1, length <= L2CAPStreamCodec.maxMessageBytes else {
+                    reset()
+                    throw BLEFragmentError.invalidPacket
+                }
+                let total = L2CAPStreamCodec.headerBytes + length
+                guard buffer.count >= total else { break }
+                let start = buffer.startIndex + L2CAPStreamCodec.headerBytes
+                let end = buffer.startIndex + total
+                messages.append(Data(buffer[start..<end]))
+                buffer = Data(buffer[end...])
+            }
+            return messages
+        }
+    }
+}
+
 struct BLEFragmentCodec {
     static let singleKind: UInt8 = 0x01
     static let firstKind: UInt8 = 0x02
