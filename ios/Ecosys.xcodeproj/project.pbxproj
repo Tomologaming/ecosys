@@ -59,6 +59,9 @@
  100000000000000000000049 /* IOSFileTransferState.swift in Share Extension Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019 /* IOSFileTransferState.swift */; };
  100000000000000000000050 /* EcosysTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000037 /* EcosysTheme.swift */; };
  100000000000000000000051 /* EcosysTheme.swift in Share Extension Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000037 /* EcosysTheme.swift */; };
+ 100000000000000000000052 /* LANTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000038 /* LANTransport.swift */; };
+ 100000000000000000000053 /* LANTransport.swift in Share Extension Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000038 /* LANTransport.swift */; };
+ 100000000000000000000054 /* LANTransport.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000038 /* LANTransport.swift */; };
 /* End PBXBuildFile section */
 
 /* PBXFileReference section */
@@ -100,6 +103,7 @@
  200000000000000000000035 /* ShareSheetTransferModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetTransferModel.swift; sourceTree = "<group>"; };
  200000000000000000000036 /* ShareSheetTransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetTransferView.swift; sourceTree = "<group>"; };
  200000000000000000000037 /* EcosysTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EcosysTheme.swift; sourceTree = "<group>"; };
+ 200000000000000000000038 /* LANTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANTransport.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* PBXFrameworksBuildPhase section */
@@ -130,6 +134,7 @@
  200000000000000000000023,
  200000000000000000000024,
  200000000000000000000037,
+ 200000000000000000000038,
  ); path = Ecosys; sourceTree = "<group>"; };
  400000000000000000000005 = {isa = PBXGroup; children = (
  200000000000000000000011,
@@ -206,7 +211,8 @@
  100000000000000000000021,
  100000000000000000000022,
  100000000000000000000023,
- 100000000000000000000050
+ 100000000000000000000050,
+ 100000000000000000000052
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
  100000000000000000000009,
@@ -220,7 +226,8 @@
  100000000000000000000047,
  100000000000000000000048,
  100000000000000000000049,
- 100000000000000000000051
+ 100000000000000000000051,
+ 100000000000000000000053
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000024,100000000000000000000025,100000000000000000000026,100000000000000000000027); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
@@ -239,7 +246,8 @@
  100000000000000000000037,
  100000000000000000000038,
  100000000000000000000039,
- 100000000000000000000040
+ 100000000000000000000040,
+ 100000000000000000000054
  ); runOnlyForDeploymentPostprocessing = 0; };
 
  800000000000000000000002 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (100000000000000000000010,100000000000000000000028); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };

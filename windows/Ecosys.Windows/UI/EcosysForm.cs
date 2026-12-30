@@ -366,7 +366,7 @@ internal sealed class EcosysForm : Form
         };
         var subtitle = new Label
         {
-            Text = "Sicherer Austausch zwischen Smartphone, Tablet und Computer – direkt über Bluetooth, ohne Cloud und ohne Konto.",
+            Text = "Sicherer Austausch zwischen Smartphone, Tablet und Computer – direkt über WLAN oder Bluetooth, ohne Cloud und ohne Konto.",
             Font = Theme.Body,
             ForeColor = Theme.Muted,
             BackColor = Color.Transparent,
@@ -448,7 +448,7 @@ internal sealed class EcosysForm : Form
         disconnectButton.Size = new Size(128, 38);
         disconnectButton.Location = new Point(sendButton.Right + 10, 116);
         disconnectButton.Enabled = false;
-        disconnectButton.AccessibleDescription = "Trennt die aktuelle Bluetooth- und Noise-Sitzung.";
+        disconnectButton.AccessibleDescription = "Trennt die aktuelle Verbindung und Noise-Sitzung.";
 
         browseDevicesButton.Size = new Size(170, 38);
         browseDevicesButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -515,7 +515,7 @@ internal sealed class EcosysForm : Form
         page.AddItem(new PageHeader(
             "GERÄTE",
             "In der Nähe & bekannt.",
-            "Ecosys findet Geräte direkt über Bluetooth. Verbinde ein Gerät und bestätige beim ersten Mal den Sicherheitscode."), 16);
+            "Ecosys findet Geräte direkt über WLAN und Bluetooth. Verbinde ein Gerät und bestätige beim ersten Mal den Sicherheitscode."), 16);
 
         nearbyCard.SetEmptyText("Noch nicht gesucht", "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.");
         nearbyCard.SetCount("Noch nicht gesucht");
@@ -524,8 +524,8 @@ internal sealed class EcosysForm : Form
 
         bluetoothHint.SetContent(
             Glyph.Bluetooth,
-            "Beide Geräte brauchen Bluetooth",
-            "Aktiviere Bluetooth auf beiden Geräten. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
+            "Beide Geräte im selben WLAN – oder Bluetooth",
+            "Verbinde beide Geräte mit demselben WLAN (schnell) oder aktiviere Bluetooth. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
         page.AddItem(bluetoothHint, 0);
         return page;
     }
@@ -1007,7 +1007,7 @@ internal sealed class EcosysForm : Form
         };
         var platform = new Label
         {
-            Text = "Windows · Ecosys Bluetooth",
+            Text = "Windows · Ecosys",
             Font = Theme.BodySmall,
             ForeColor = Theme.Muted,
             BackColor = Color.Transparent,
@@ -1304,12 +1304,12 @@ internal sealed class EcosysForm : Form
         {
             if (!IsUiAlive)
                 return;
-            SetStatus("Bluetooth-Suche fehlgeschlagen");
+            SetStatus("Gerätesuche fehlgeschlagen");
             AddLog($"Suche fehlgeschlagen: {ex.Message}");
             var friendly = UserMessages.ForScan(ex);
             NoticeDialog.Show(
                 this,
-                "Bluetooth-Suche",
+                "Gerätesuche",
                 friendly.Title,
                 friendly.Message,
                 friendly.Detail,
@@ -1350,7 +1350,7 @@ internal sealed class EcosysForm : Form
         hasScanned = true;
         var emptyTitle = devices.Count == 0 ? "Keine Ecosys-Geräte gefunden" : "Noch nicht gesucht";
         var emptyDetail = devices.Count == 0
-            ? "Aktiviere Bluetooth auf dem anderen Gerät und öffne dort Ecosys."
+            ? "Öffne Ecosys auf dem anderen Gerät und verbinde beide mit demselben WLAN (oder aktiviere Bluetooth)."
             : "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.";
         nearbyCard.SetDevices(devices, emptyTitle, emptyDetail);
         nearbyCard.SetCount(devices.Count == 0
@@ -1371,7 +1371,7 @@ internal sealed class EcosysForm : Form
             await transport.ConnectAsync(device, lifetime.Token);
             SetConnection(
                 device.Name,
-                $"Bluetooth verbunden über {device.Detail} · Noise-XX-Authentifizierung läuft …");
+                $"Verbunden über {device.Detail} · Noise-XX-Authentifizierung läuft …");
             AddLog($"Verbunden mit {device.Name}");
         }
         catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
@@ -1387,7 +1387,7 @@ internal sealed class EcosysForm : Form
             var friendly = UserMessages.ForConnect(ex);
             NoticeDialog.Show(
                 this,
-                "Bluetooth-Verbindung",
+                "Verbindung",
                 friendly.Title,
                 friendly.Message,
                 friendly.Detail,
@@ -1469,7 +1469,7 @@ internal sealed class EcosysForm : Form
             "Verbindung",
             Glyph.Bluetooth,
             connected ? "Verbunden" : "Nicht verbunden",
-            connected ? connectedName ?? "Bluetooth-Verbindung aktiv" : "Noch kein Gerät ausgewählt.",
+            connected ? connectedName ?? "Verbindung aktiv" : "Noch kein Gerät ausgewählt.",
             connected ? StatusTone.Success : StatusTone.Neutral);
 
         var deviceValue = deviceCount == 0
@@ -1531,7 +1531,7 @@ internal sealed class EcosysForm : Form
             switch (state)
             {
                 case SecureSessionGate.SessionState.TransportConnected:
-                    title = "Bluetooth verbunden";
+                    title = transport.IsLanConnection ? "WLAN verbunden" : "Bluetooth verbunden";
                     detail = "Der sichere Handshake startet, sobald das andere Gerät antwortet.";
                     pill = "HANDSHAKE";
                     tone = StatusTone.Warning;
@@ -1606,7 +1606,7 @@ internal sealed class EcosysForm : Form
         var canExchange = transport.CanExchangeApplicationData;
 
         fileConnectionRow.SetContent(
-            "Bluetooth-Verbindung",
+            "Verbindung",
             Glyph.Bluetooth,
             connected ? "Ein Gerät ist verbunden." : scanning ? "Die Suche läuft." : "Noch kein Gerät verbunden.",
             connected ? "Verbunden" : scanning ? "Suche" : "Nicht verbunden",
@@ -1652,7 +1652,9 @@ internal sealed class EcosysForm : Form
             "Dateiübertragung",
             Glyph.Folder,
             canTransfer
-                ? "Bereit für Dateien bis 100 MB. Der Empfänger muss zustimmen; SHA-256 wird geprüft. Über BLE ist der Versand langsam."
+                ? transport.IsLanConnection
+                    ? "Bereit für Dateien bis 100 MB. Der Empfänger muss zustimmen; SHA-256 wird geprüft. Übertragung über WLAN (schnell)."
+                    : "Bereit für Dateien bis 100 MB. Der Empfänger muss zustimmen; SHA-256 wird geprüft. Über BLE ist der Versand langsam."
                 : "Erst nach authentifizierter Verbindung verfügbar.",
             canTransfer ? "Bereit" : "Gesperrt",
             canTransfer ? StatusTone.Success : canExchange ? StatusTone.Warning : StatusTone.Neutral,
@@ -1662,7 +1664,7 @@ internal sealed class EcosysForm : Form
             "Dateiübertragung",
             Glyph.Folder,
             canTransfer
-                ? "Über RFCOMM und BLE (mit Fragmentierung) verfügbar; der Empfänger muss zustimmen."
+                ? "Über WLAN (schnell), RFCOMM und BLE (mit Fragmentierung) verfügbar; der Empfänger muss zustimmen."
                 : "Erst nach authentifizierter Verbindung verfügbar.",
             canTransfer ? "Bereit" : "Gesperrt",
             canTransfer ? StatusTone.Success : canExchange ? StatusTone.Warning : StatusTone.Neutral,
@@ -1739,7 +1741,7 @@ internal sealed class EcosysForm : Form
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 body);
             if (envelope.Length + 18 > transport.MaximumSecurePayloadBytes)
-                throw new InvalidDataException("Die Nachricht überschreitet das sichere Nutzdatenlimit des aktuellen Bluetooth-Transports.");
+                throw new InvalidDataException("Die Nachricht überschreitet das sichere Nutzdatenlimit des aktuellen Transports.");
             await transport.SendSecureTextAsync(envelope, messageId);
             AddLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung");
             SetStatus("Textnachricht verschlüsselt gesendet");
@@ -1903,9 +1905,11 @@ internal sealed class EcosysForm : Form
                 pillTone = !canSendControl ? StatusTone.Neutral : StatusTone.Success;
                 detailText = !canSendControl
                     ? "Verbinde zuerst ein Gerät. Eine Datei wird nur über den sicheren Kanal gesendet."
-                    : ConnectedOverBle
-                        ? "Bereit: Wähle eine Datei bis 100 MB. Über BLE ist die Übertragung langsam; das andere Gerät muss zustimmen."
-                        : "Bereit: Wähle eine Datei bis 100 MB. Das andere Gerät muss den Empfang bestätigen.";
+                    : transport.IsLanConnection
+                        ? "Bereit: Wähle eine Datei bis 100 MB. Über WLAN geht die Übertragung schnell; das andere Gerät muss zustimmen."
+                        : ConnectedOverBle
+                            ? "Bereit: Wähle eine Datei bis 100 MB. Über BLE ist die Übertragung langsam; das andere Gerät muss zustimmen."
+                            : "Bereit: Wähle eine Datei bis 100 MB. Das andere Gerät muss den Empfang bestätigen.";
                 break;
         }
 
@@ -2153,7 +2157,7 @@ internal sealed class EcosysForm : Form
             transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
             noiseAvailable = true;
             noiseSecurityDetail.Text =
-                "Noise-XX-Identität ist mit Windows DPAPI geschützt. Live-RFCOMM- und BLE-Pairing mit SAS-Bestätigung sind verfügbar. App-Frames bleiben gesperrt, bis die Sitzung authentifiziert ist.";
+                "Noise-XX-Identität ist mit Windows DPAPI geschützt. Live-RFCOMM-, BLE- und WLAN-Pairing mit SAS-Bestätigung sind verfügbar. App-Frames bleiben gesperrt, bis die Sitzung authentifiziert ist.";
         }
         catch (Exception ex)
         {

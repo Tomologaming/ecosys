@@ -19,6 +19,6 @@ Ecosys places security-critical protocol logic in a shared Rust core. Native app
 | Windows | C ABI/.NET | RFCOMM and BLE GATT | DPAPI CurrentUser |
 | Web | Browser bridge | Local discovery/staging | No Noise core binding |
 
-The shared core prevents three independent cryptographic implementations from drifting apart. macOS, Linux, Wi-Fi/LAN and USB are not implemented yet.
+The shared core prevents three independent cryptographic implementations from drifting apart. A LocalSend-inspired WLAN/LAN fast path (no LocalSend code) is implemented in source for Windows and iOS; macOS, Linux, USB and WLAN on Android are not implemented yet.
 
 [Source code: Rust core](https://github.com/Tomologaming/ecosys/tree/main/core)

@@ -76,6 +76,49 @@ final class BLEFragmentationTests: XCTestCase {
         }
     }
 
+    func testLANStreamCodecFramesAndReassemblesAcrossChunks() throws {
+        let message = Data((0..<1000).map { UInt8($0 % 253) })
+        let framed = try LANStreamCodec.encode(message)
+        XCTAssertEqual(Array(framed.prefix(2)), [0x03, 0xE8])
+        var reassembler = LANStreamCodec.Reassembler()
+        var complete: [Data] = []
+        var index = 0
+        while index < framed.count {
+            let end = min(index + 137, framed.count)
+            complete.append(contentsOf: try reassembler.feed(framed.subdata(in: index..<end)))
+            index = end
+        }
+        XCTAssertEqual(complete, [message])
+        XCTAssertEqual(reassembler.bufferedBytes, 0)
+    }
+
+    func testLANStreamCodecRejectsEmptyLengthPrefix() throws {
+        var reassembler = LANStreamCodec.Reassembler()
+        XCTAssertThrowsError(try reassembler.feed(Data([0x00, 0x00])))
+        XCTAssertEqual(reassembler.bufferedBytes, 0)
+        let decoded = try reassembler.feed(Data([0x00, 0x02, 0x41, 0x42]))
+        XCTAssertEqual(decoded, [Data([0x41, 0x42])])
+    }
+
+    func testLANInfoResponseParserRequiresCompleteValidDocument() {
+        let body = LANDeviceInfo.infoBody(port: 53318, name: "  Test iPhone  ", platform: "ios")
+        let header = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(body)
+        XCTAssertNil(LANDeviceInfo.parseInfoResponse(Data(response.dropLast()), host: "192.168.1.20"))
+        let parsed = LANDeviceInfo.parseInfoResponse(response, host: "192.168.1.20")
+        XCTAssertEqual(parsed?.name, "Test iPhone")
+        XCTAssertEqual(parsed?.platform, "ios")
+        XCTAssertEqual(parsed?.port, 53318)
+        XCTAssertEqual(parsed?.host, "192.168.1.20")
+
+        let wrongBody = Data("{\"service\":\"other\",\"version\":1,\"port\":53318}".utf8)
+        let wrongHeader = "HTTP/1.0 200 OK\r\nContent-Length: \(wrongBody.count)\r\n\r\n"
+        var wrong = Data(wrongHeader.utf8)
+        wrong.append(wrongBody)
+        XCTAssertNil(LANDeviceInfo.parseInfoResponse(wrong, host: "192.168.1.20"))
+    }
+
     func testReassemblerRejectsInvalidSequencesAndResets() throws {
         var reassembler = BLEFragmentCodec.Reassembler()
 
