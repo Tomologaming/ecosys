@@ -17,6 +17,10 @@
       {
         "href": "https://github.com/Tomologaming/ecosys",
         "label": "GitHub"
+      },
+      {
+        "href": "https://tomologaming.github.io/ecosys/",
+        "label": "Website"
       }
     ],
     "primary": {
@@ -55,6 +59,11 @@
           "anchor": "Releases",
           "icon": "download",
           "href": "https://github.com/Tomologaming/ecosys/releases"
+        },
+        {
+          "anchor": "Website",
+          "icon": "globe",
+          "href": "https://tomologaming.github.io/ecosys/"
         }
       ]
     },
