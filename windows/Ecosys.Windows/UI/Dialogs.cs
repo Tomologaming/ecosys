@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms.Automation;
+using Ecosys.Windows.Nfc;
 using Ecosys.Windows.Sync;
 
 namespace Ecosys.Windows.UI;
@@ -252,10 +253,18 @@ internal sealed class NoticeDialog : EcosysDialog
 internal sealed class PairingDialog : EcosysDialog
 {
     private readonly CancellationTokenRegistration registration;
+    private readonly CancellationTokenSource nfcCancellation = new();
 
-    public PairingDialog(string pairingCode, CancellationToken cancellationToken)
+    public PairingDialog(
+        string pairingCode,
+        CancellationToken cancellationToken,
+        NfcPairingService? nfcService = null,
+        string? localFingerprint = null)
         : base("Sicheres Gerät koppeln", new Size(520, 426))
     {
+        var nfcAvailable = nfcService is not null && !string.IsNullOrWhiteSpace(localFingerprint);
+        if (nfcAvailable)
+            ClientSize = new Size(520, 506);
         var badge = new IconBadge
         {
             Glyph = Glyph.ShieldCheck,
@@ -326,16 +335,17 @@ internal sealed class PairingDialog : EcosysDialog
             Size = new Size(464, 36)
         };
 
+        var actionTop = nfcAvailable ? 436 : 360;
         var reject = RoundedButton.Secondary("Ablehnen");
         reject.Size = new Size(128, 42);
-        reject.Location = new Point(ClientSize.Width - 28 - 196 - 12 - 128, 360);
+        reject.Location = new Point(ClientSize.Width - 28 - 196 - 12 - 128, actionTop);
         reject.DialogResult = DialogResult.No;
         reject.AccessibleName = "Kopplung ablehnen";
         reject.AccessibleDescription = "Lehnt die Verbindung ab. Der Sicherheitscode wird nicht bestätigt.";
 
         var approve = RoundedButton.Primary("Code stimmt überein", Glyph.Check);
         approve.Size = new Size(196, 42);
-        approve.Location = new Point(ClientSize.Width - 28 - approve.Width, 360);
+        approve.Location = new Point(ClientSize.Width - 28 - approve.Width, actionTop);
         approve.DialogResult = DialogResult.Yes;
         approve.AccessibleName = "Sicherheitscode bestätigen";
         approve.AccessibleDescription = "Bestätigt den Code und gibt die verschlüsselte Sitzung frei.";
@@ -350,6 +360,62 @@ internal sealed class PairingDialog : EcosysDialog
         Controls.Add(body);
         Controls.Add(codePanel);
         Controls.Add(note);
+
+        if (nfcAvailable)
+        {
+            var nfcButton = RoundedButton.Secondary("Mit NFC authentifizieren", Glyph.Sync);
+            nfcButton.Size = new Size(260, 42);
+            nfcButton.Location = new Point(28, 356);
+            nfcButton.AccessibleName = "Mit NFC authentifizieren";
+            nfcButton.AccessibleDescription = "Startet den NFC-Lesevorgang. Halte das Android-Gerät mit aktivem NFC-Pairing-Modus an den NFC-Leser.";
+
+            var nfcStatus = new Label
+            {
+                Text = "Optional: Alternativ zum Codevergleich den NFC-Leser nutzen.",
+                Font = Theme.BodySmall,
+                ForeColor = Theme.Faint,
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                AutoEllipsis = true,
+                Location = new Point(28, 406),
+                Size = new Size(464, 20),
+                AccessibleName = "NFC-Status"
+            };
+
+            nfcButton.Click += async (_, _) =>
+            {
+                if (!nfcButton.Enabled)
+                    return;
+                nfcButton.Enabled = false;
+                nfcStatus.Text = "NFC aktiv – halte das Android-Gerät an den NFC-Leser …";
+                try
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, nfcCancellation.Token);
+                    var (ok, message) = await nfcService!.WaitForPairingAsync(pairingCode, localFingerprint!, linked.Token);
+                    if (IsDisposed || Disposing)
+                        return;
+                    if (ok)
+                    {
+                        nfcStatus.Text = message;
+                        DialogResult = DialogResult.Yes;
+                        Close();
+                        return;
+                    }
+                    nfcStatus.Text = message;
+                }
+                catch (Exception)
+                {
+                    if (!IsDisposed && !Disposing)
+                        nfcStatus.Text = "NFC ist fehlgeschlagen. Bitte erneut versuchen oder den Code vergleichen.";
+                }
+                if (!IsDisposed && !Disposing)
+                    nfcButton.Enabled = true;
+            };
+
+            Controls.Add(nfcButton);
+            Controls.Add(nfcStatus);
+        }
+
         Controls.Add(reject);
         Controls.Add(approve);
 
@@ -371,10 +437,22 @@ internal sealed class PairingDialog : EcosysDialog
         };
     }
 
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        try { nfcCancellation.Cancel(); }
+        catch (ObjectDisposedException) { }
+        base.OnFormClosed(e);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             registration.Dispose();
+            try { nfcCancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+            nfcCancellation.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

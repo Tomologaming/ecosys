@@ -20,4 +20,7 @@
     <string name="cd_message_input">Nachricht eingeben</string>
     <string name="cd_scan_progress">Suche läuft</string>
     <string name="cd_security_state">Sicherheitsstatus des Kanals</string>
+    <string name="nfc_share_label">Mit NFC senden</string>
+    <string name="nfc_hce_service_description">Ecosys NFC-Austausch für Pairing und Senden</string>
+    <string name="nfc_hce_aid_group_description">Ecosys NFC</string>
 </resources>

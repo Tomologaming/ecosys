@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
+using Ecosys.Windows.Nfc;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
@@ -522,6 +523,124 @@ CheckEqual("days are counted", "vor 3 Tagen", KnownPeers.DescribeLastSeen(now, n
 Check("older sightings fall back to a date",
     System.Text.RegularExpressions.Regex.IsMatch(
         KnownPeers.DescribeLastSeen(now, now - 40L * 86_400_000), @"^\d{2}\.\d{2}\.\d{4}$"));
+
+// ---------------------------------------------------------------------- NFC
+const string nfcPairVector = "ecosys-nfc/1|pair|0011223344556677|12345678|000102030405060708090a0b0c0d0e0f|86292302cb6b1f37ae6515cbcefe96db";
+const string nfcSendVector = "ecosys-nfc/1|send|8899aabbccddeeff|00000000|f0e0d0c0b0a090807060504030201000|bf12cb0e347d408f0658dfe5d9ffcb7c";
+CheckEqual("NFC token vector length is fixed", 109, nfcPairVector.Length);
+CheckEqual("NFC send token vector length is fixed", 109, nfcSendVector.Length);
+Check("NFC pair test vector parses and validates",
+    NfcToken.TryParse(nfcPairVector, out var parsedPair, out var pairError) &&
+    parsedPair is not null && pairError is null &&
+    parsedPair.Kind == NfcTokenKind.Pair &&
+    parsedPair.Fingerprint == "0011223344556677" &&
+    parsedPair.Sas == "12345678" &&
+    parsedPair.NonceHex == "000102030405060708090a0b0c0d0e0f" &&
+    parsedPair.MacHex == "86292302cb6b1f37ae6515cbcefe96db");
+Check("NFC send test vector parses and validates",
+    NfcToken.TryParse(nfcSendVector, out var parsedSend, out var sendError) &&
+    parsedSend is not null && sendError is null &&
+    parsedSend.Kind == NfcTokenKind.Send &&
+    parsedSend.Fingerprint == "8899aabbccddeeff" &&
+    parsedSend.Sas == "00000000" &&
+    parsedSend.NonceHex == "f0e0d0c0b0a090807060504030201000" &&
+    parsedSend.MacHex == "bf12cb0e347d408f0658dfe5d9ffcb7c");
+CheckEqual("NFC pair token creation reproduces the test vector",
+    nfcPairVector,
+    NfcToken.Create(NfcTokenKind.Pair, "0011223344556677", "12345678", "000102030405060708090a0b0c0d0e0f"));
+CheckEqual("NFC send token creation reproduces the test vector",
+    nfcSendVector,
+    NfcToken.Create(NfcTokenKind.Send, "8899aabbccddeeff", "00000000", "f0e0d0c0b0a090807060504030201000"));
+CheckEqual("NFC token round-trips through Raw", nfcPairVector, parsedPair?.Raw);
+
+var nfcTamperedSas = nfcPairVector.Replace("|12345678|", "|12345679|");
+var nfcTamperedFp = nfcPairVector.Replace("0011223344556677", "0011223344556678");
+var nfcTamperedNonce = nfcPairVector.Replace("000102030405060708090a0b0c0d0e0f", "000102030405060708090a0b0c0d0e0e");
+var nfcTamperedMac = nfcPairVector[..^1] + "c";
+var nfcUppercaseMac = nfcPairVector[..^32] + nfcPairVector[^32..].ToUpperInvariant();
+var nfcUppercaseFp = nfcPairVector.Replace("0011223344556677", "00112233445566AA");
+var nfcUppercaseNonce = nfcPairVector.Replace("000102030405060708090a0b0c0d0e0f", "000102030405060708090A0B0C0D0E0F");
+var nfcWrongVersion = nfcPairVector.Replace("ecosys-nfc/1", "ecosys-nfc/2");
+var nfcWrongKind = nfcPairVector.Replace("|pair|", "|bort|");
+var nfcExtraField = nfcPairVector + "|x";
+var nfcShort = nfcPairVector[..^1];
+var nfcNonDigitsSas = nfcPairVector.Replace("|12345678|", "|1234567a|");
+var nfcSpacedSas = nfcPairVector.Replace("|12345678|", "|1234 5678|");
+var nfcSendWithSas = nfcSendVector.Replace("|00000000|", "|12345678|");
+Check("NFC token rejects a tampered SAS", !NfcToken.TryParse(nfcTamperedSas, out _, out _));
+Check("NFC token rejects a tampered fingerprint", !NfcToken.TryParse(nfcTamperedFp, out _, out _));
+Check("NFC token rejects a tampered nonce", !NfcToken.TryParse(nfcTamperedNonce, out _, out _));
+Check("NFC token rejects a tampered MAC", !NfcToken.TryParse(nfcTamperedMac, out _, out _));
+Check("NFC token rejects uppercase hex",
+    !NfcToken.TryParse(nfcUppercaseMac, out _, out _) &&
+    !NfcToken.TryParse(nfcUppercaseFp, out _, out _) &&
+    !NfcToken.TryParse(nfcUppercaseNonce, out _, out _));
+Check("NFC token rejects wrong version, kind, non-digits, spaces and extra fields",
+    !NfcToken.TryParse(nfcWrongVersion, out _, out _) &&
+    !NfcToken.TryParse(nfcWrongKind, out _, out _) &&
+    !NfcToken.TryParse(nfcNonDigitsSas, out _, out _) &&
+    !NfcToken.TryParse(nfcSpacedSas, out _, out _) &&
+    !NfcToken.TryParse(nfcExtraField, out _, out _) &&
+    !NfcToken.TryParse(nfcShort, out _, out _) &&
+    !NfcToken.TryParse(null, out _, out _) &&
+    !NfcToken.TryParse("", out _, out _));
+Check("NFC send token rejects a non-zero SAS", !NfcToken.TryParse(nfcSendWithSas, out _, out _));
+Check("NFC token creation rejects invalid field values",
+    Throws<ArgumentException>(() => NfcToken.Create(NfcTokenKind.Pair, "XYZ", "12345678", new string('0', 32))) &&
+    Throws<ArgumentException>(() => NfcToken.Create(NfcTokenKind.Pair, "0011223344556677", "1234", new string('0', 32))) &&
+    Throws<ArgumentException>(() => NfcToken.Create(NfcTokenKind.Send, "0011223344556677", "12345678", new string('0', 32))));
+CheckEqual("NFC SAS normalization removes the display space", "12345678", NfcToken.NormalizedSas("1234 5678"));
+CheckEqual("NFC SAS normalization accepts compact digits", "12345678", NfcToken.NormalizedSas(" 12345678 "));
+Check("NFC SAS normalization rejects invalid input",
+    NfcToken.NormalizedSas(null) is null &&
+    NfcToken.NormalizedSas("") is null &&
+    NfcToken.NormalizedSas("1234 567") is null &&
+    NfcToken.NormalizedSas("1234 56789") is null &&
+    NfcToken.NormalizedSas("1234-5678") is null &&
+    NfcToken.NormalizedSas("1234 567a") is null);
+CheckEqual("NFC SAS formatting restores the display space", "1234 5678", NfcToken.FormatSas("12345678"));
+Check("NFC fingerprint uses the first 8 bytes of the Noise key",
+    NfcToken.FingerprintOf(Enumerable.Range(0, 32).Select(i => (byte)i).ToArray()) == "0001020304050607" &&
+    NfcToken.FingerprintOf(new byte[31]) is null &&
+    NfcToken.FingerprintOf(null) is null);
+var nfcRandomToken = NfcToken.CreatePairToken("0011223344556677", "1234 5678");
+Check("NFC randomly created token parses and keeps the normalized SAS",
+    NfcToken.TryParse(nfcRandomToken, out var randomParsed, out _) && randomParsed?.Sas == "12345678");
+Check("two NFC tokens use different nonces",
+    NfcToken.CreateSendToken("0011223344556677") != NfcToken.CreateSendToken("0011223344556677"));
+
+var nfcClock = new DateTimeOffset(2026, 12, 30, 12, 0, 0, TimeSpan.Zero);
+var nfcReplay = new NfcReplayCache(clock: () => nfcClock);
+Check("NFC replay cache accepts a fresh nonce", nfcReplay.TryAccept("nonce-a"));
+Check("NFC replay cache rejects a duplicate nonce", !nfcReplay.TryAccept("nonce-a"));
+Check("NFC replay cache accepts another nonce", nfcReplay.TryAccept("nonce-b"));
+Check("NFC replay cache rejects blank nonces", !nfcReplay.TryAccept(null) && !nfcReplay.TryAccept(""));
+Check("NFC replay cache expires entries after five minutes", nfcReplay.TryAccept("nonce-a", nfcClock.AddMinutes(5).AddSeconds(1)));
+var nfcBoundedReplay = new NfcReplayCache(capacity: 2);
+Check("NFC replay cache accepts up to capacity",
+    nfcBoundedReplay.TryAccept("one", nfcClock) && nfcBoundedReplay.TryAccept("two", nfcClock.AddSeconds(1)));
+Check("NFC replay cache drops the oldest entry at capacity",
+    nfcBoundedReplay.TryAccept("three", nfcClock.AddSeconds(2)) &&
+    nfcBoundedReplay.TryAccept("one", nfcClock.AddSeconds(3)) &&
+    !nfcBoundedReplay.TryAccept("three", nfcClock.AddSeconds(4)) &&
+    nfcBoundedReplay.TryAccept("two", nfcClock.AddSeconds(4)));
+
+CheckEqual("NFC SELECT APDU targets the Ecosys HCE AID",
+    "00A404000AF045434F5359534E4643", Convert.ToHexString(NfcToken.BuildSelectApdu()));
+var nfcExchangeApdu = NfcToken.BuildExchangeApdu(nfcPairVector);
+Check("NFC EXCHANGE APDU carries the UTF-8 token after the 5-byte header",
+    nfcExchangeApdu.Length == 5 + nfcPairVector.Length &&
+    nfcExchangeApdu[0] == 0x80 && nfcExchangeApdu[1] == 0x10 &&
+    nfcExchangeApdu[2] == 0x00 && nfcExchangeApdu[3] == 0x00 &&
+    nfcExchangeApdu[4] == (byte)nfcPairVector.Length &&
+    Encoding.UTF8.GetString(nfcExchangeApdu, 5, nfcExchangeApdu.Length - 5) == nfcPairVector);
+Check("NFC APDU response parsing separates data and status word",
+    NfcToken.TryParseResponse(new byte[] { 0x41, 0x42, 0x90, 0x00 }, out var apduData, out var apduSw) &&
+    apduData.SequenceEqual(new byte[] { 0x41, 0x42 }) && apduSw == NfcToken.SwOk &&
+    NfcToken.TryParseResponse(new byte[] { 0x69, 0x85 }, out var emptyData, out var rejectedSw) &&
+    emptyData.Length == 0 && rejectedSw == NfcToken.SwConditionsNotSatisfied &&
+    !NfcToken.TryParseResponse(new byte[] { 0x90 }, out _, out _) &&
+    !NfcToken.TryParseResponse(null, out _, out _));
 
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} check(s) failed.");

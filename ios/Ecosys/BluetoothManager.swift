@@ -1924,3 +1924,42 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         }
     }
 }
+
+// MARK: - NFC pairing context (read-only, additive)
+
+/// Read-only view of the active SAS pairing for the NFC reader. `nil` unless a
+/// Noise handshake is waiting for the SAS comparison. The fingerprint is the
+/// first 8 bytes of the 32-byte Noise static public key; it is an identifier,
+/// not a trust anchor (the SAS from the handshake is the shared secret).
+struct IOSNfcPairingContext {
+    let sasDigits: String
+    let sasDisplayCode: String
+    let remoteFingerprint: String
+    let localFingerprint: String
+}
+
+extension BluetoothManager {
+    var nfcPairingContext: IOSNfcPairingContext? {
+        guard let pending = pendingNoiseSession,
+              let code = pendingPairingCode,
+              let digits = NfcToken.normalizedSAS(code),
+              let identity = try? noiseIdentityStore.loadOrCreateIdentity() else {
+            return nil
+        }
+        let localFingerprint = NfcToken.fingerprint(publicKey: identity.publicKey)
+        let remoteFingerprint = NfcToken.fingerprint(publicKey: pending.remoteStaticKey)
+        guard !localFingerprint.isEmpty, !remoteFingerprint.isEmpty else { return nil }
+        return IOSNfcPairingContext(
+            sasDigits: digits,
+            sasDisplayCode: code,
+            remoteFingerprint: remoteFingerprint,
+            localFingerprint: localFingerprint
+        )
+    }
+
+    var localNoiseFingerprint: String? {
+        guard let identity = try? noiseIdentityStore.loadOrCreateIdentity() else { return nil }
+        let fingerprint = NfcToken.fingerprint(publicKey: identity.publicKey)
+        return fingerprint.isEmpty ? nil : fingerprint
+    }
+}

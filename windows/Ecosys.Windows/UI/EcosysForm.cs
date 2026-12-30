@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows.Forms.Automation;
+using Ecosys.Windows.Nfc;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
@@ -80,6 +81,7 @@ internal sealed class EcosysForm : Form
     private readonly InfoRow settingsClipboardRow = new();
     private readonly RoundedButton fileDevicesButton = RoundedButton.Secondary("Geräte auswählen", Glyph.Devices);
     private readonly RoundedButton chooseFileButton = RoundedButton.Primary("Datei auswählen", Glyph.Folder);
+    private readonly RoundedButton nfcSendButton = RoundedButton.Secondary("Mit NFC senden", Glyph.Sync);
     private readonly StatusPill sendFilePill = new();
     private readonly Label sendFileLabel = new();
     private readonly Label sendFileDetail = new();
@@ -106,6 +108,8 @@ internal sealed class EcosysForm : Form
 
     private KnownPeers peers = new();
     private FileTransferManager? fileTransfers;
+    private NfcPairingService? nfcPairingService;
+    private bool nfcSendBusy;
     private bool fileChannelWasReady;
     private Action? layoutSendFileCard;
     private Action? layoutReceiveFileCard;
@@ -163,6 +167,7 @@ internal sealed class EcosysForm : Form
             disposed = true;
             lifetime.Cancel();
             try { fileTransfers?.Dispose(); } catch { }
+            try { nfcPairingService?.Dispose(); } catch { }
             try { await transport.DisposeAsync(); } catch { }
             try { identity?.Dispose(); } catch { }
             try { noiseIdentity?.Dispose(); } catch { }
@@ -638,6 +643,12 @@ internal sealed class EcosysForm : Form
         fileDevicesButton.Location = new Point(214, 198);
         fileDevicesButton.AccessibleDescription = "Wechselt zur Geräteübersicht, um eine sichere Verbindung aufzubauen.";
 
+        nfcSendButton.Size = new Size(180, 38);
+        nfcSendButton.Location = new Point(404, 198);
+        nfcSendButton.Enabled = false;
+        nfcSendButton.AccessibleName = "Mit NFC senden";
+        nfcSendButton.AccessibleDescription = "Liest per NFC-Leser die Bestätigung des Android-Geräts und startet danach die Übertragung über die bestehende sichere Verbindung.";
+
         card.Controls.Add(badge);
         card.Controls.Add(title);
         card.Controls.Add(subtitle);
@@ -648,6 +659,7 @@ internal sealed class EcosysForm : Form
         card.Controls.Add(sendFileProgressLabel);
         card.Controls.Add(chooseFileButton);
         card.Controls.Add(fileDevicesButton);
+        card.Controls.Add(nfcSendButton);
 
         void LayoutCard()
         {
@@ -662,6 +674,7 @@ internal sealed class EcosysForm : Form
             sendFileProgress.Width = contentWidth;
             sendFileProgressLabel.Width = contentWidth;
             fileDevicesButton.Location = new Point(24 + chooseFileButton.Width + 10, 198);
+            nfcSendButton.Location = new Point(fileDevicesButton.Right + 10, 198);
         }
 
         layoutSendFileCard = LayoutCard;
@@ -1273,6 +1286,8 @@ internal sealed class EcosysForm : Form
             chooseFileButton.Click += async (_, _) => await ChooseFileAsync();
         }
 
+        nfcSendButton.Click += async (_, _) => await SendFileViaNfcAsync();
+
         nearbyCard.ScanRequested += async (_, _) => await ScanAsync();
         nearbyCard.ConnectRequested += async (_, device) => await ConnectAsync(device);
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
@@ -1833,6 +1848,130 @@ internal sealed class EcosysForm : Form
         await fileTransfers.StartSendAsync(dialog.FileName);
     }
 
+    private async Task SendFileViaNfcAsync()
+    {
+        if (disposed || nfcSendBusy || fileTransfers is null || !IsUiAlive)
+            return;
+
+        if (nfcPairingService is null || noiseIdentity is null)
+        {
+            NoticeDialog.Show(
+                this,
+                "Mit NFC senden",
+                "NFC nicht verfügbar",
+                "Die geschützte Noise-Identität ist nicht geladen. NFC kann erst nach sicherem Start verwendet werden.",
+                null,
+                NoticeKind.Warning);
+            return;
+        }
+
+        if (!CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            NoticeDialog.Show(
+                this,
+                "Mit NFC senden",
+                "Erst Gerät sicher verbinden",
+                "NFC startet nur die Übertragung über eine bereits authentifizierte Verbindung. Verbinde zuerst ein Gerät und warte auf die SAS-Bestätigung.",
+                null,
+                NoticeKind.Warning);
+            return;
+        }
+
+        if (!NfcPcscReader.HasReader(out _, out var readerError))
+        {
+            NoticeDialog.Show(
+                this,
+                "Mit NFC senden",
+                "Kein NFC-Leser gefunden",
+                readerError ?? "Dieser PC hat keinen nutzbaren NFC-Leser. Bitte einen PC/SC-NFC-Leser (z. B. ACR122U) anschließen und den Treiber installieren.",
+                "Ohne PC/SC-Leser bleibt der normale Dateiversand über „Datei auswählen“ verfügbar.",
+                NoticeKind.Warning);
+            return;
+        }
+
+        var localFingerprint = NfcToken.FingerprintOf(noiseIdentity.PublicKey);
+        if (localFingerprint is null)
+        {
+            NoticeDialog.Show(
+                this,
+                "Mit NFC senden",
+                "NFC nicht verfügbar",
+                "Die lokale Noise-Identität hat ein ungültiges Format.",
+                null,
+                NoticeKind.Warning);
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Datei für NFC-Versand auswählen",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Alle Dateien (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        nfcSendBusy = true;
+        UpdateAllState();
+        AddLog("NFC aktiv – halte das Android-Gerät an den NFC-Leser");
+        SetStatus("NFC aktiv – halte das Android-Gerät an den NFC-Leser …");
+        try
+        {
+            var (ok, message) = await nfcPairingService.WaitForSendAsync(localFingerprint, lifetime.Token);
+            if (!IsUiAlive || disposed)
+                return;
+            if (!ok)
+            {
+                SetStatus(message);
+                AddLog($"NFC nicht bestätigt: {message}");
+                NoticeDialog.Show(this, "Mit NFC senden", "NFC nicht bestätigt", message, null, NoticeKind.Warning);
+                return;
+            }
+
+            if (!CanTransferFiles() || !fileTransfers.CanStartSend)
+            {
+                SetStatus("NFC bestätigt, aber die sichere Verbindung ist nicht mehr aktiv");
+                NoticeDialog.Show(
+                    this,
+                    "Mit NFC senden",
+                    "Verbindung nicht mehr aktiv",
+                    "Die NFC-Bestätigung war erfolgreich, aber die sichere Verbindung wurde inzwischen getrennt. Bitte erneut verbinden und noch einmal antippen.",
+                    null,
+                    NoticeKind.Warning);
+                return;
+            }
+
+            AddLog("NFC bestätigt – Datei wird über die bestehende Verbindung gesendet");
+            SetStatus("NFC bestätigt – Datei wird gesendet …");
+            await fileTransfers.StartSendAsync(dialog.FileName);
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            // The window is closing; no dialog is needed.
+        }
+        catch (Exception ex)
+        {
+            if (!IsUiAlive)
+                return;
+            AddLog($"NFC-Versand fehlgeschlagen: {ex.Message}");
+            SetStatus("NFC-Versand fehlgeschlagen");
+            NoticeDialog.Show(
+                this,
+                "Mit NFC senden",
+                "NFC-Versand fehlgeschlagen",
+                "Die Datei konnte nach der NFC-Bestätigung nicht gestartet werden.",
+                ex.Message,
+                NoticeKind.Warning);
+        }
+        finally
+        {
+            nfcSendBusy = false;
+            if (IsUiAlive)
+                UpdateAllState();
+        }
+    }
+
     private void ShowFileOffer(IncomingFileOffer offer)
     {
         if (!IsUiAlive || fileTransfers is null)
@@ -1947,6 +2086,7 @@ internal sealed class EcosysForm : Form
             sendFileProgress.AccessibleDescription = progressText;
         }
         chooseFileButton.Enabled = canTransfer && fileTransfers.CanStartSend;
+        nfcSendButton.Enabled = canTransfer && fileTransfers.CanStartSend && !nfcSendBusy;
         if (sendLayoutChanged)
             layoutSendFileCard?.Invoke();
 
@@ -2158,6 +2298,7 @@ internal sealed class EcosysForm : Form
 
     private void InitializeNoiseIdentity()
     {
+        nfcPairingService ??= new NfcPairingService();
         try
         {
             nativeNoise = new NativeNoise();
@@ -2192,7 +2333,8 @@ internal sealed class EcosysForm : Form
                     return;
                 }
 
-                using var dialog = new PairingDialog(pairingCode, cancellationToken);
+                var localFingerprint = noiseIdentity is null ? null : NfcToken.FingerprintOf(noiseIdentity.PublicKey);
+                using var dialog = new PairingDialog(pairingCode, cancellationToken, nfcPairingService, localFingerprint);
                 var result = dialog.ShowDialog(this);
                 completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
             }
