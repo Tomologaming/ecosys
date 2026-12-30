@@ -50,6 +50,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
@@ -98,6 +99,17 @@ class MainActivity : ComponentActivity() {
     private var pendingRemoteClipboardPeer: String? = null
     private var pendingRemoteClipboardGeneration = -1L
 
+    // NFC (pairing / SAS replacement and "Mit NFC senden" trigger).
+    private var nfcCoordinator: NfcPairingCoordinator? = null
+    private lateinit var nfcStatusText: TextView
+    private var nfcToggleButton: Button? = null
+    private var nfcSendButton: Button? = null
+    private var pendingNfcSendUri: Uri? = null
+    private var activeNfcSendUri: Uri? = null
+    private var pairingDialogApprover: (() -> Unit)? = null
+    private var pairingDialogStatus: ((String) -> Unit)? = null
+    private var pairingDialogNfcReset: (() -> Unit)? = null
+
     private lateinit var prefs: SharedPreferences
     private var transport: BluetoothTransport? = null
     private var identity: DeviceIdentity? = null
@@ -128,6 +140,11 @@ class MainActivity : ComponentActivity() {
     private val openFileLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri != null) fileTransferManager?.startSend(uri)
+        }
+
+    private val nfcSendLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri != null) armNfcSend(uri)
         }
 
     private val discoveryReceiver = object : BroadcastReceiver() {
@@ -221,6 +238,42 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )
+        nfcCoordinator = NfcPairingCoordinator(
+            activity = this,
+            localFingerprint = { noiseIdentity?.publicKey?.let(NfcToken::fingerprint) },
+            listener = object : NfcPairingCoordinator.Listener {
+                override fun onNfcStatus(message: String) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (::nfcStatusText.isInitialized) nfcStatusText.text = message
+                        pairingDialogStatus?.invoke(message)
+                        updateFileUi()
+                    }
+                }
+
+                override fun onNfcPairingConfirmed(peer: NfcToken) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        pairingDialogApprover?.invoke()
+                    }
+                }
+
+                override fun onNfcSendAcknowledged(peer: NfcToken) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        startNfcSendAfterTap()
+                    }
+                }
+
+                override fun onNfcSendRequest(peer: NfcToken) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        showNfcSendRequestNotice(peer)
+                    }
+                }
+            }
+        )
+
         clipboardManager = getSystemService(ClipboardManager::class.java)
         val allowedClipboardPeers = prefs.getStringSet(CLIPBOARD_PEERS_KEY, emptySet())?.toSet() ?: emptySet()
         clipboardCoordinator = ClipboardCoordinator(
@@ -238,9 +291,11 @@ class MainActivity : ComponentActivity() {
         renderFileState()
         updateOverview()
         updateClipboardUi()
+        updateNfcUi()
 
         registerDiscoveryReceiver()
         addLog("Ecosys gestartet")
+        handleNfcSendIntent(intent)
 
         if (hasRequiredPermissions()) {
             startBluetooth()
@@ -285,6 +340,9 @@ class MainActivity : ComponentActivity() {
 
         content.addView(sectionLabel("VERBINDUNG"), topMargin(26))
         content.addView(buildConnectionCard(), topMargin(8))
+
+        content.addView(sectionLabel("NFC"), topMargin(26))
+        content.addView(buildNfcCard(), topMargin(8))
 
         content.addView(sectionLabel("DATEIEN"), topMargin(26))
         content.addView(buildFileCard(), topMargin(8))
@@ -622,6 +680,167 @@ class MainActivity : ComponentActivity() {
         return card
     }
 
+    private fun buildNfcCard(): View {
+        val card = cardContainer()
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconTile(R.drawable.ic_link, 36, color(R.color.ecosys_accent), 18))
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        headerTexts.addView(label("NFC zum Bestätigen und Starten", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        headerTexts.addView(
+            label(
+                "NFC bestätigt den Sicherheitscode oder startet das Senden. Die Datei läuft danach über Bluetooth.",
+                R.dimen.text_caption,
+                color(R.color.ecosys_muted)
+            ).apply {
+                setPadding(0, 3.dp, 0, 0)
+                setLineSpacing(2.dp.toFloat(), 1f)
+            }
+        )
+        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
+
+        nfcStatusText = label(
+            "NFC ist aus. Aktiviere den Modus, um Geräte aneinanderzuhalten.",
+            R.dimen.text_small,
+            color(R.color.ecosys_muted)
+        ).apply {
+            setPadding(0, 12.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        card.addView(nfcStatusText)
+
+        nfcToggleButton = actionButton("NFC-Pairing-Modus einschalten", primary = false, iconRes = R.drawable.ic_link).apply {
+            setOnClickListener { toggleNfcPairingMode() }
+        }
+        card.addView(nfcToggleButton, topMargin(12))
+
+        card.addView(
+            label(
+                "Android kann NFC lesen und bereitstellen. iOS und Windows können nur lesen; dort braucht NFC ein Android-Gerät als Gegenstelle. NFC allein überträgt keine Dateien.",
+                R.dimen.text_caption,
+                color(R.color.ecosys_muted)
+            ).apply {
+                setPadding(0, 8.dp, 0, 0)
+                setLineSpacing(2.dp.toFloat(), 1f)
+            }
+        )
+        return card
+    }
+
+    // ------------------------------------------------------------------ NFC
+
+    private fun updateNfcUi() {
+        if (!::nfcStatusText.isInitialized) return
+        val coordinator = nfcCoordinator
+        val toggle = nfcToggleButton ?: return
+        if (coordinator == null || !coordinator.hasHardware) {
+            toggle.isEnabled = false
+            toggle.alpha = 0.45f
+            toggle.text = "NFC nicht verfügbar"
+            nfcStatusText.text = "Dieses Gerät hat kein NFC."
+            updateFileUi()
+            return
+        }
+        toggle.isEnabled = true
+        toggle.alpha = 1f
+        val on = coordinator.isPairingModeActive
+        toggle.text = if (on) "NFC-Pairing-Modus ausschalten" else "NFC-Pairing-Modus einschalten"
+        if (on) {
+            nfcStatusText.text = "NFC-Pairing-Modus aktiv – halte die Geräte aneinander."
+        } else if (nfcStatusText.text?.startsWith("NFC-Pairing-Modus aktiv") == true) {
+            nfcStatusText.text = "NFC ist aus. Aktiviere den Modus, um Geräte aneinanderzuhalten."
+        }
+        updateFileUi()
+    }
+
+    private fun toggleNfcPairingMode() {
+        val coordinator = nfcCoordinator ?: return
+        if (coordinator.isPairingModeActive) {
+            coordinator.setPairingMode(false)
+        } else if (!coordinator.setPairingMode(true)) {
+            updateNfcUi()
+            return
+        }
+        updateNfcUi()
+    }
+
+    private fun armNfcSend(uri: Uri) {
+        if (transport?.canSendSecurePayload != true) {
+            pendingNfcSendUri = uri
+            setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
+            updateFileUi()
+            return
+        }
+        val coordinator = nfcCoordinator
+        if (coordinator == null || !coordinator.hasHardware) {
+            setStatus("Dieses Gerät hat kein NFC")
+            return
+        }
+        if (coordinator.isSendArmed) {
+            pendingNfcSendUri = uri
+            activeNfcSendUri = uri
+            return
+        }
+        if (!coordinator.armSend()) {
+            updateFileUi()
+            return
+        }
+        activeNfcSendUri = uri
+        pendingNfcSendUri = null
+        updateFileUi()
+    }
+
+    private fun startNfcSendAfterTap() {
+        val uri = activeNfcSendUri
+        activeNfcSendUri = null
+        if (uri == null) {
+            setStatus("NFC bestätigt, aber es ist keine Datei ausgewählt.")
+            updateFileUi()
+            return
+        }
+        if (transport?.canSendSecurePayload != true) {
+            setStatus("NFC bestätigt, aber die sichere Verbindung ist nicht mehr aktiv.")
+            updateFileUi()
+            return
+        }
+        fileTransferManager?.startSend(uri)
+        updateFileUi()
+    }
+
+    private fun showNfcSendRequestNotice(peer: NfcToken) {
+        if (isFinishing || isDestroyed) return
+        val dialog = AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+            .setTitle("NFC-Sendeanfrage empfangen")
+            .setMessage(
+                "Ein Gerät (${peer.fingerprint.take(8)}…) möchte per NFC senden. " +
+                    "Bleib in Ecosys und warte auf das Dateiangebot über die sichere Verbindung. " +
+                    "Nichts wird automatisch angenommen."
+            )
+            .setPositiveButton("OK", null)
+            .create()
+        dialog.show()
+    }
+
+    private fun handleNfcSendIntent(intent: Intent?) {
+        if (intent?.action != ACTION_NFC_SEND) return
+        val raw = intent.getStringExtra(EXTRA_NFC_SEND_URI) ?: return
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
+        intent.action = null
+        pendingNfcSendUri = uri
+        if (transport?.canSendSecurePayload == true) {
+            armNfcSend(uri)
+        } else {
+            setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
+            updateFileUi()
+        }
+    }
+
     private fun buildFileCard(): View {
         val card = cardContainer()
 
@@ -662,6 +881,22 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { openFileLauncher.launch(arrayOf("*/*")) }
         }
         card.addView(fileSendButton, topMargin(14))
+
+        val nfcButton = actionButton("Mit NFC senden", primary = false, iconRes = R.drawable.ic_link).apply {
+            isEnabled = false
+            alpha = 0.45f
+            setOnClickListener {
+                when {
+                    transport?.canSendSecurePayload != true ->
+                        setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
+                    nfcCoordinator?.hasHardware != true ->
+                        setStatus("Dieses Gerät hat kein NFC")
+                    else -> nfcSendLauncher.launch(arrayOf("*/*"))
+                }
+            }
+        }
+        nfcSendButton = nfcButton
+        card.addView(nfcButton, topMargin(10))
 
         card.addView(
             label(
@@ -721,6 +956,14 @@ class MainActivity : ComponentActivity() {
             FileTransferManager.Stage.WAITING_FOR_ACCEPT -> "Warte auf Annahme …"
             FileTransferManager.Stage.SENDING -> "Datei wird gesendet …"
             else -> "Datei senden"
+        }
+        nfcSendButton?.let { button ->
+            val nfcReady = canSend && nfcCoordinator?.hasHardware == true
+            button.isEnabled = nfcReady
+            button.alpha = if (nfcReady) 1f else 0.45f
+            button.text = if (nfcCoordinator?.isSendArmed == true)
+                "NFC-Senden aktiv – Gerät antippen"
+            else "Mit NFC senden"
         }
         val incomingOffer = incoming.offer
         val fraction: Double? = when {
@@ -1054,6 +1297,11 @@ class MainActivity : ComponentActivity() {
                         updateSecureSendButton()
                         if (state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")) {
                             connectionDetail.text = "Geräte authentifiziert · verschlüsselte Textnachrichten bereit."
+                            val pendingShare = pendingNfcSendUri
+                            if (pendingShare != null) {
+                                pendingNfcSendUri = null
+                                armNfcSend(pendingShare)
+                            }
                         }
                     }
                 },
@@ -1095,7 +1343,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun requestNoisePairingApproval(sas: String): Boolean {
         val completed = CountDownLatch(1)
-        var approved = false
+        val approved = AtomicBoolean(false)
         runOnUiThread {
             if (isFinishing || isDestroyed) {
                 completed.countDown()
@@ -1121,24 +1369,78 @@ class MainActivity : ComponentActivity() {
                 }
                 content.addView(code, topMargin(16))
 
+                val coordinator = nfcCoordinator
+                val nfcAvailable = coordinator?.hasHardware == true
+                val nfcStatus = label(
+                    if (nfcAvailable) "Optional: Geräte aneinanderhalten, um den Code per NFC zu bestätigen."
+                    else "NFC ist auf diesem Gerät nicht verfügbar. Der Code muss manuell bestätigt werden.",
+                    R.dimen.text_small,
+                    color(R.color.ecosys_muted)
+                ).apply {
+                    setPadding(0, 14.dp, 0, 0)
+                    setLineSpacing(3.dp.toFloat(), 1f)
+                }
+                content.addView(nfcStatus)
+                val nfcButton = actionButton("Mit NFC authentifizieren", primary = false, iconRes = R.drawable.ic_link).apply {
+                    isEnabled = nfcAvailable
+                    alpha = if (nfcAvailable) 1f else 0.45f
+                }
+                content.addView(nfcButton, topMargin(8))
+
+                val dialogRef = arrayOfNulls<AlertDialog>(1)
+                val finishDialog: (Boolean) -> Unit = { value ->
+                    approved.set(value)
+                    completed.countDown()
+                    dialogRef[0]?.let { open -> if (open.isShowing) open.dismiss() }
+                }
+                nfcButton.setOnClickListener {
+                    if (coordinator?.armPairing(sas) == true) {
+                        nfcButton.isEnabled = false
+                        nfcStatus.text = "NFC aktiv – halte die Geräte aneinander."
+                    } else {
+                        nfcStatus.text = "NFC konnte nicht aktiviert werden. Prüfe, ob NFC eingeschaltet ist."
+                    }
+                }
+
                 val dialog = AlertDialog.Builder(dialogContext)
                     .setTitle("Sicheres Gerät koppeln?")
                     .setView(content)
                     .setPositiveButton("Code stimmt überein") { _, _ ->
-                        approved = true
+                        approved.set(true)
                         completed.countDown()
                     }
                     .setNegativeButton("Ablehnen") { _, _ -> completed.countDown() }
                     .setOnCancelListener { completed.countDown() }
                     .create()
+                dialogRef[0] = dialog
                 dialog.setOnShowListener {
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(color(R.color.ecosys_accent))
                     dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(color(R.color.ecosys_muted))
                 }
+                dialog.setOnDismissListener {
+                    pairingDialogApprover = null
+                    pairingDialogStatus = null
+                    pairingDialogNfcReset = null
+                    coordinator?.disarmPairing()
+                }
+                pairingDialogApprover = { finishDialog(true) }
+                pairingDialogStatus = { message -> if (dialog.isShowing) nfcStatus.text = message }
+                pairingDialogNfcReset = {
+                    nfcButton.isEnabled = nfcAvailable
+                    nfcStatus.text = if (nfcAvailable)
+                        "NFC angehalten – zum Fortsetzen „Mit NFC authentifizieren“ antippen."
+                    else "NFC ist auf diesem Gerät nicht verfügbar. Der Code muss manuell bestätigt werden."
+                }
                 dialog.show()
+                if (coordinator != null && coordinator.isPairingModeActive) {
+                    if (coordinator.armPairing(sas)) {
+                        nfcButton.isEnabled = false
+                        nfcStatus.text = "NFC aktiv – halte die Geräte aneinander."
+                    }
+                }
             }
         }
-        return completed.await(120, TimeUnit.SECONDS) && approved
+        return completed.await(120, TimeUnit.SECONDS) && approved.get()
     }
 
     @SuppressLint("MissingPermission")
@@ -1832,10 +2134,19 @@ class MainActivity : ComponentActivity() {
         receiverRegistered = true
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNfcSendIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
         registerClipboardListener()
+        nfcCoordinator?.onResume()
+        pairingDialogNfcReset?.invoke()
+        updateNfcUi()
         pendingRemoteClipboard?.let { text ->
             val generation = pendingRemoteClipboardGeneration
             val peer = pendingRemoteClipboardPeer
@@ -1850,6 +2161,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        activeNfcSendUri = null
+        nfcCoordinator?.onPause()
+        updateFileUi()
         activityResumed = false
         unregisterClipboardListener()
         super.onPause()
@@ -1866,6 +2180,11 @@ class MainActivity : ComponentActivity() {
             runCatching { unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false
         }
+        pairingDialogApprover = null
+        pairingDialogStatus = null
+        pairingDialogNfcReset = null
+        nfcCoordinator?.close()
+        nfcCoordinator = null
         fileOfferDialog?.dismiss()
         fileOfferDialog = null
         fileTransferManager?.close()
@@ -1890,11 +2209,13 @@ class MainActivity : ComponentActivity() {
     private val Int.dp: Int
         get() = (this * resources.displayMetrics.density).toInt()
 
-    private companion object {
-        const val PREFS = "ecosys"
-        const val PEERS_KEY = "knownPeers"
-        const val CLIPBOARD_PEERS_KEY = "clipboardPeers"
-        const val CLIPBOARD_POLL_DELAY_MS = 450L
+    companion object {
+        const val ACTION_NFC_SEND = "com.tomologaming.ecosys.action.NFC_SEND"
+        const val EXTRA_NFC_SEND_URI = "com.tomologaming.ecosys.extra.NFC_SEND_URI"
+        private const val PREFS = "ecosys"
+        private const val PEERS_KEY = "knownPeers"
+        private const val CLIPBOARD_PEERS_KEY = "clipboardPeers"
+        private const val CLIPBOARD_POLL_DELAY_MS = 450L
     }
 }
 

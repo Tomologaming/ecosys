@@ -8,6 +8,7 @@ struct ContentView: View {
     @StateObject private var transferCoordinator: ShareTransferCoordinator
     @StateObject private var clipboard: ClipboardCoordinator
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
+    @StateObject private var nfc = NfcCoordinator()
     @State private var draftMessage = ""
     @State private var isFileImporterPresented = false
     @State private var fileSelectionError: String?
@@ -71,6 +72,14 @@ struct ContentView: View {
             allowsMultipleSelection: true,
             onCompletion: handleFileSelection
         )
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase != .active {
+                nfc.cancel()
+            }
+        }
+        .onDisappear {
+            nfc.cancel()
+        }
         .overlay { pairingOverlay }
     }
 
@@ -223,6 +232,65 @@ struct ContentView: View {
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
+                Button {
+                    tapHaptic()
+                    guard let localFingerprint = bluetooth.localNoiseFingerprint else {
+                        nfc.showError("NFC ist nicht verfügbar: Die lokale Geräte-ID konnte nicht geladen werden.")
+                        return
+                    }
+                    if let code = bluetooth.pendingPairingCode, let digits = NfcToken.normalizedSAS(code) {
+                        // A pairing is waiting for the SAS comparison: confirm it
+                        // by NFC so the file flow can continue.
+                        nfc.scanForPairing(sasDigits: digits, localFingerprint: localFingerprint) {
+                            guard bluetooth.pendingPairingCode != nil else { return }
+                            bluetooth.confirmPairing()
+                        }
+                    } else {
+                        nfc.scanForSend(localFingerprint: localFingerprint) {
+                            if case .authenticated = transferCoordinator.state {
+                                transferCoordinator.beginTransferFromUser()
+                                nfc.setStatus("NFC bestätigt – Übertragung wird gestartet.")
+                            } else {
+                                nfc.setStatus("NFC bestätigt – wähle ein Gerät und tippe dann auf „Jetzt teilen“.")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "wave.3.right.circle.fill")
+                        Text(nfc.isScanning ? "NFC aktiv – Geräte aneinanderhalten…" : "Mit NFC senden")
+                        Spacer(minLength: 0)
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .padding(16)
+                    .frame(maxWidth: .infinity)
+                    .liquidGlass(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+                .disabled(nfc.isScanning)
+                .opacity(nfc.isScanning ? 0.65 : 1)
+                .accessibilityLabel("Mit NFC senden")
+                .accessibilityHint("Startet die Übertragung per NFC-Berührung. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein. Die Datei läuft danach über den vorhandenen sicheren Transport.")
+                if let error = nfc.errorMessage {
+                    Text(error)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let status = nfc.statusMessage {
+                    Text(status)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(blue)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("NFC ist auf dem iPhone nur ein Leser: Das andere Gerät muss ein Android-Telefon mit NFC-Modus sein. Im iOS-Share-Sheet ist NFC nicht verfügbar; NFC startet hier in der App.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ink.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Text(transferCoordinator.isTransferFlowActive
                      ? "Während einer laufenden Übertragung ist die Dateiauswahl gesperrt."
@@ -559,6 +627,57 @@ struct ContentView: View {
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button {
+                            tapHaptic()
+                            guard let context = bluetooth.nfcPairingContext else {
+                                nfc.showError("NFC-Kontext nicht verfügbar. Bitte erneut verbinden.")
+                                return
+                            }
+                            nfc.scanForPairing(
+                                sasDigits: context.sasDigits,
+                                localFingerprint: context.localFingerprint
+                            ) {
+                                guard bluetooth.pendingPairingCode != nil else { return }
+                                bluetooth.confirmPairing()
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wave.3.right.circle.fill")
+                                Text(nfc.isScanning ? "NFC aktiv – Geräte aneinanderhalten…" : "Mit NFC authentifizieren")
+                                Spacer(minLength: 0)
+                                Image(systemName: "lock.fill")
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(ink)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 13)
+                            .frame(maxWidth: .infinity)
+                            .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(nfc.isScanning)
+                        .opacity(nfc.isScanning ? 0.65 : 1)
+                        .accessibilityLabel("Mit NFC authentifizieren")
+                        .accessibilityHint("Bestätigt diesen Sicherheitscode per NFC. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein.")
+                        if let error = nfc.errorMessage {
+                            Text(error)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let status = nfc.statusMessage {
+                            Text(status)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(blue)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("NFC auf dem iPhone liest nur. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein; iOS-Geräte können kein NFC-Tag emulieren.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ink.opacity(0.55))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(20)
