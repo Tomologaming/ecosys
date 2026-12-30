@@ -43,17 +43,54 @@ enum IOSNoiseRole: UInt32 {
 final class IOSPairingAttemptLimiter {
     private let lock = NSLock()
     private var attempts: [String: [TimeInterval]] = [:]
+    private var transportSteps: [String: TimeInterval] = [:]
     private let maximumPeers = 256
     private let maximumAttempts = 5
     private let window: TimeInterval = 10 * 60
 
     func tryAcquire(peerID: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        let key = peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = normalizedKey(peerID)
+        guard !key.isEmpty else { return false }
+
+        lock.lock()
+        defer { lock.unlock() }
+        return acquireLocked(key: key, now: now)
+    }
+
+    /// Counts the transport-internal steps of one connection (for example a
+    /// GATT subscription followed by an L2CAP channel open within seconds) as
+    /// one pairing attempt. Without this, a single connection that opens L2CAP
+    /// and then subscribes to GATT consumes two of the five attempts per peer
+    /// and the next L2CAP open is rejected. A step after `dedupeWindow` is a
+    /// new attempt and is limited like any other.
+    func tryAcquireTransportStep(
+        peerID: String,
+        dedupeWindow: TimeInterval,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> Bool {
+        let key = normalizedKey(peerID)
         guard !key.isEmpty else { return false }
 
         lock.lock()
         defer { lock.unlock() }
 
+        if dedupeWindow > 0, let last = transportSteps[key], now >= last, now - last < dedupeWindow {
+            return true
+        }
+        guard acquireLocked(key: key, now: now) else { return false }
+        if transportSteps.count >= maximumPeers, transportSteps[key] == nil {
+            let keepWindow = max(dedupeWindow, window)
+            transportSteps = transportSteps.filter { now - $0.value < keepWindow }
+        }
+        transportSteps[key] = now
+        return true
+    }
+
+    private func normalizedKey(_ peerID: String) -> String {
+        peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func acquireLocked(key: String, now: TimeInterval) -> Bool {
         let cutoff = now - window
         for existingKey in Array(attempts.keys) {
             let recent = (attempts[existingKey] ?? []).filter { $0 > cutoff }

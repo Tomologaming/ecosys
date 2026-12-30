@@ -241,6 +241,9 @@ final class ShareTransferCoordinator: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if !ready {
+                        // A WLAN transfer does not depend on Bluetooth. Keep it
+                        // running when Bluetooth is off or unavailable.
+                        if self.bluetooth.isLANTransportActive { return }
                         if self.activeJob != nil, self.isOutgoingActiveState {
                             self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", keepJob: true, sendCancel: false)
                         }
@@ -413,12 +416,10 @@ final class ShareTransferCoordinator: ObservableObject {
         state = .scanning
         errorMessage = nil
         canRetry = false
-        detailText = "Suche nach einem Ecosys-iPhone in der Nähe…"
+        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
         persistState(.scanning)
         updateLiveActivity(status: .connecting, detail: "Suche nach Geräten…", force: true)
-        if bluetooth.isReady {
-            bluetooth.scanForTransfer()
-        }
+        bluetooth.scanForTransfer()
     }
 
     // MARK: - Device selection and SAS
@@ -447,7 +448,7 @@ final class ShareTransferCoordinator: ObservableObject {
             guard let self, self.activeJob != nil, case .deviceSelected = self.state else { return }
             self.state = .connecting(name)
             self.persistState(.connecting)
-            self.detailText = "Bluetooth-Verbindung und Noise-XX-Handshake werden aufgebaut…"
+            self.detailText = "Verbindung und Noise-XX-Handshake werden aufgebaut…"
             self.updateLiveActivity(status: .connecting, detail: "Verbindung wird hergestellt…", force: true)
             self.bluetooth.connect(to: device)
             if self.bluetooth.status.contains("Zu viele Pairing") {
@@ -546,7 +547,7 @@ final class ShareTransferCoordinator: ObservableObject {
         persistState(.authenticated)
         errorMessage = nil
         canRetry = false
-        detailText = "Sichere Noise-XX-Sitzung authentifiziert. Tippe auf „Jetzt teilen“, um die Übertragung zu starten."
+        detailText = "Sichere Noise-XX-Sitzung über \(bluetooth.activeTransportName) authentifiziert. Tippe auf „Jetzt teilen“, um die Übertragung zu starten."
         updateLiveActivity(status: .readyToShare, detail: "Bereit zum Teilen", force: true)
         bluetooth.stopScan()
     }
@@ -584,10 +585,10 @@ final class ShareTransferCoordinator: ObservableObject {
     private func handleTransportConnected(_ connected: Bool) {
         guard !connected else { return }
         if activeJob != nil, isOutgoingActiveState {
-            failOutgoing("Bluetooth-Verbindung wurde während des Transfers getrennt.", keepJob: true, sendCancel: false)
+            failOutgoing("Verbindung wurde während des Transfers getrennt.", keepJob: true, sendCancel: false)
         }
         if incomingOffer != nil || incomingReceiver != nil {
-            failIncoming("Bluetooth-Verbindung wurde während des Empfangs getrennt.", transferID: incomingOffer?.transferID, code: nil, sendError: false)
+            failIncoming("Verbindung wurde während des Empfangs getrennt.", transferID: incomingOffer?.transferID, code: nil, sendError: false)
         }
     }
 
@@ -859,7 +860,7 @@ final class ShareTransferCoordinator: ObservableObject {
         case "protocol_error":
             return "Die Gegenstelle hat gegen das Übertragungsprotokoll verstoßen."
         case "connection_lost":
-            return "Die Bluetooth-Verbindung wurde getrennt."
+            return "Die Verbindung wurde getrennt."
         case "invalid_offer":
             return "Das Dateiangebot ist ungültig."
         default:

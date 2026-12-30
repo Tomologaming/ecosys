@@ -293,7 +293,7 @@ internal sealed class NearbyDevicesCard : GlassPanel
         scanButton = RoundedButton.Primary("Suchen", Glyph.Search);
         scanButton.Size = new Size(160, 38);
         scanButton.AccessibleName = "Nach Ecosys-Geräten suchen";
-        scanButton.AccessibleDescription = "Sucht in der Nähe nach Ecosys-Geräten über Bluetooth.";
+        scanButton.AccessibleDescription = "Sucht in der Nähe nach Ecosys-Geräten über WLAN und Bluetooth.";
         scanButton.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
 
         list.Location = new Point(24, 74);

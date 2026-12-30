@@ -1,6 +1,6 @@
 # Ecosys Roadmap
 
-Status snapshot: 28 December 2026. A checked box means the repository contains that implementation
+Status snapshot: 30 December 2026. A checked box means the repository contains that implementation
 slice; it does not imply physical-device validation or production security certification.
 
 ## Shared security core
@@ -41,6 +41,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Validate inbound RFCOMM/BLE envelopes and bind sender to the authenticated Noise peer
 - [x] Route validated hello/text/receipts into UI
 - [x] Consent-gated file send/receive over RFCOMM and BLE using Rust file encoders and `FileTransferReceiver` (quarantine, SHA-256 verification, cleanup on failure or disconnect); BLE application frames fragmented/reassembled with the shared Rust framing
+- [x] WLAN/LAN fast path (LocalSend-inspired): HTTP-style discovery probe plus Noise-XX-authenticated TCP stream on port 53318 with the existing file protocol, active listener and subnet scan (source implemented; physical/firewall validation pending)
 
 ## iOS / iPadOS
 
@@ -50,6 +51,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Live BLE Noise XX pairing and authenticated frame read/write (PRs #97, #98, #103)
 - [x] Integrate shared message validation and route hello/text/receipts into UI
 - [x] Swift BLE fragmentation for every Noise message, Share Extension foreground transfer view without App Group, in-app file picker (`.fileImporter`), file import from the Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes` + `.onOpenURL`, no extension), explicit „Jetzt teilen“ button, consent-gated file protocol (`file.offer`/`ack`/`finish`/`complete`), Rust quarantine receiver, Live Activity/widget and unit tests implemented in source
+- [x] WLAN/LAN fast path (LocalSend-inspired): subnet discovery and TCP port 53318 with the same Noise XX/SAS and file protocol; main app listens, Share Extension and app scan/connect (CI build and unit tests passed; physical validation pending)
 - [ ] Xcode/CI build, Swift tests and physical iPhone-to-iPhone / iOS-to-Windows validation (background BLE, ATT limits, Live Activity); Android-to-iOS file transfer is not possible (no common transport)
 
 ## App features and other transports
@@ -62,9 +64,9 @@ slice; it does not imply physical-device validation or production security certi
 - [ ] Unify iOS and Windows/Android BLE framing and file protocol; add explicit cancel, resume and chunk ACK (protocol v2) for Windows/Android; run cross-platform physical file tests
 - [ ] Web Bluetooth secure-session integration
 - [ ] macOS client
-- [ ] Wi-Fi/LAN transport
+- [x] Wi-Fi/LAN transport (LocalSend-inspired, Windows and iOS; source implemented, physical-device validation pending; Android not yet included)
 - [ ] USB transport
 
 ## Current hard gate
 
-The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates ecosys/1 messages including bounded file-transfer envelopes; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI receives validated hello/text/receipt/file events. User-initiated text sending and automatic delivery receipts are implemented over authenticated Noise frames on all three native platforms. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) send and receive files after explicit consent, with quarantine-only writes, Rust-validated sequential 32 KiB chunks, SHA-256 verification and cleanup on failure or disconnect. iOS implements the Share-Sheet file flow using `file.offer`/`ack`/`finish`/`complete` (source/unit tests; Xcode/CI and device validation pending). iOS and Windows share the same BLE framing (`core/src/ble_fragment.rs`) for every Noise message (handshake and encrypted frames), and Windows is compatible with the iOS flow (receiver sends `file.ack` per persisted chunk and answers `file.finish` with `file.complete`; the iOS receiver accepts the legacy Windows `file.complete`), so iOS↔Windows BLE file transfer is implemented in source. Android has no BLE transport, so Android↔iOS file transfer is not possible. Windows discovers nearby unpaired devices with an active BLE advertisement watcher. BLE file transfer is slower than RFCOMM/Wi-Fi. Clipboard sharing remains disabled everywhere. Physical-device interoperability and real BLE MTU validation remain outstanding. Seeded fuzz corpora cover valid/invalid envelopes, a large framed payload and the receipt-ledger eviction boundary. CI runs 45-second per-target smoke tests on relevant pull requests and pushes, plus weekly/manual 10-minute campaigns. Multi-hour/multi-day campaigns and independent cryptographic review remain outstanding.
+The native Bluetooth transports authenticate encrypted frames on Android RFCOMM, Windows RFCOMM/BLE GATT and iOS BLE. The shared Rust core validates ecosys/1 messages including bounded file-transfer envelopes; Android JNI and iOS/Windows C ABIs enforce authenticated sender binding and replay protection, and each native UI receives validated hello/text/receipt/file events. User-initiated text sending and automatic delivery receipts are implemented over authenticated Noise frames on all three native platforms. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) send and receive files after explicit consent, with quarantine-only writes, Rust-validated sequential 32 KiB chunks, SHA-256 verification and cleanup on failure or disconnect. iOS implements the Share-Sheet file flow using `file.offer`/`ack`/`finish`/`complete` (source/unit tests; Xcode/CI and device validation pending). iOS and Windows share the same BLE framing (`core/src/ble_fragment.rs`) for every Noise message (handshake and encrypted frames), and Windows is compatible with the iOS flow (receiver sends `file.ack` per persisted chunk and answers `file.finish` with `file.complete`; the iOS receiver accepts the legacy Windows `file.complete`), so iOS↔Windows BLE file transfer is implemented in source. Android has no BLE transport, so Android↔iOS file transfer is not possible. Windows discovers nearby unpaired devices with an active BLE advertisement watcher. BLE file transfer is slower than RFCOMM/Wi-Fi. A WLAN/LAN fast path (LocalSend-inspired, no LocalSend code) is implemented in source for Windows and iOS: an HTTP-style discovery probe and a Noise-XX-authenticated TCP stream on port 53318 carry the same encrypted `file.*` flow (explicit consent, quarantine, SHA-256); physical WLAN validation, firewall and local-network permission checks remain outstanding. Clipboard sharing remains disabled everywhere. Physical-device interoperability and real BLE MTU validation remain outstanding. Seeded fuzz corpora cover valid/invalid envelopes, a large framed payload and the receipt-ledger eviction boundary. CI runs 45-second per-target smoke tests on relevant pull requests and pushes, plus weekly/manual 10-minute campaigns. Multi-hour/multi-day campaigns and independent cryptographic review remain outstanding.

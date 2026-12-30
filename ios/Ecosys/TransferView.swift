@@ -313,24 +313,20 @@ struct TransferView: View {
 
     private var scanContent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !bluetooth.isReady {
-                infoPill(bluetooth.status.isEmpty ? "Bluetooth ist nicht verfügbar." : bluetooth.status, symbol: "bluetooth.slash", color: orange)
-            } else {
-                HStack(spacing: 9) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .foregroundStyle(blue)
-                        .symbolEffect(.pulse, isActive: bluetooth.isScanning)
-                    Text(bluetooth.status)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.68))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            HStack(spacing: 9) {
+                Image(systemName: bluetooth.isReady ? "dot.radiowaves.left.and.right" : "wifi")
+                    .foregroundStyle(blue)
+                    .symbolEffect(.pulse, isActive: bluetooth.isScanning)
+                Text(bluetooth.status.isEmpty ? "Suche nach Geräten im WLAN und per Bluetooth…" : bluetooth.status)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ink.opacity(0.68))
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if bluetooth.devices.isEmpty {
                 Text(bluetooth.isScanning
-                     ? "Suche nach Ecosys-Geräten in der Nähe…"
-                     : "Noch kein Ecosys-iPhone gefunden. Öffne Ecosys auf dem anderen iPhone und starte die Suche erneut.")
+                     ? "Suche nach Ecosys-Geräten im WLAN und per Bluetooth…"
+                     : "Noch kein Ecosys-Gerät gefunden. Öffne Ecosys auf dem anderen Gerät (gleiches WLAN oder Bluetooth) und starte die Suche erneut.")
                     .font(.system(size: 12))
                     .foregroundStyle(ink.opacity(0.62))
                     .fixedSize(horizontal: false, vertical: true)
@@ -346,7 +342,7 @@ struct TransferView: View {
                             Text(device.name)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(ink)
-                            Text("Ecosys-iPhone · \(device.detail)")
+                            Text(device.detail)
                                 .font(.system(size: 11))
                                 .foregroundStyle(ink.opacity(0.6))
                         }
@@ -372,15 +368,13 @@ struct TransferView: View {
             HStack(spacing: 9) {
                 Button {
                     EcosysHaptics.tap()
-                    if bluetooth.isReady {
-                        bluetooth.scanForTransfer()
-                    }
+                    bluetooth.scanForTransfer()
                 } label: {
                     actionLabel("Erneut suchen", symbol: "arrow.clockwise")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(bluetooth.isReady ? blue : ink.opacity(0.4))
-                .disabled(!bluetooth.isReady || bluetooth.isScanning)
+                .foregroundStyle(bluetooth.isScanning ? ink.opacity(0.4) : blue)
+                .disabled(bluetooth.isScanning)
 
                 cancelButton(title: "Abbrechen", fill: false)
             }

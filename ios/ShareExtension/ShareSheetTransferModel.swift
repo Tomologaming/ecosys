@@ -200,14 +200,14 @@ final class ShareSheetTransferModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, !self.isTornDown else { return }
                     if !ready {
-                        if self.isActiveTransferPhase {
+                        if self.isActiveTransferPhase && !self.bluetooth.isLANTransportActive {
                             self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", sendCancel: false)
                         }
                         return
                     }
                     if self.phase == .scanning {
                         self.bluetooth.scanForTransfer()
-                        self.detailText = "Suche nach einem Ecosys-Gerät in der Nähe…"
+                        self.detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
                     }
                 }
             }
@@ -225,22 +225,15 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .scanning
         errorMessage = nil
         canRetry = false
-        if bluetooth.isReady {
-            detailText = "Suche nach einem Ecosys-Gerät in der Nähe…"
-            bluetooth.scanForTransfer()
-        } else {
-            detailText = bluetooth.status.isEmpty ? "Bluetooth wird initialisiert…" : bluetooth.status
-        }
+        // WLAN discovery works even when Bluetooth is off, so always search.
+        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
+        bluetooth.scanForTransfer()
     }
 
     func rescan() {
         guard phase == .scanning, !isTornDown else { return }
-        if bluetooth.isReady {
-            detailText = "Suche nach einem Ecosys-Gerät in der Nähe…"
-            bluetooth.scanForTransfer()
-        } else {
-            detailText = bluetooth.status.isEmpty ? "Bluetooth wird initialisiert…" : bluetooth.status
-        }
+        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
+        bluetooth.scanForTransfer()
     }
 
     func selectDevice(_ device: EcosysDevice) {
@@ -314,7 +307,7 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .ready(name)
         errorMessage = nil
         canRetry = false
-        detailText = "Sichere Verbindung hergestellt. Tippe auf „Jetzt teilen“, um zu starten."
+        detailText = "Sichere Verbindung über \(bluetooth.activeTransportName) hergestellt. Tippe auf „Jetzt teilen“, um zu starten."
         bluetooth.stopScan()
     }
 
@@ -342,7 +335,7 @@ final class ShareSheetTransferModel: ObservableObject {
 
     private func handleTransportConnected(_ connected: Bool) {
         guard !connected, !isTornDown, isActiveTransferPhase else { return }
-        failOutgoing("Bluetooth-Verbindung wurde unterbrochen.", sendCancel: false)
+        failOutgoing("Verbindung wurde unterbrochen.", sendCancel: false)
     }
 
     private func resetConnectionState() {
@@ -810,7 +803,7 @@ final class ShareSheetTransferModel: ObservableObject {
         case "protocol_error":
             return "Die Gegenstelle hat gegen das Übertragungsprotokoll verstoßen."
         case "connection_lost":
-            return "Die Bluetooth-Verbindung wurde getrennt."
+            return "Die Verbindung wurde getrennt."
         case "invalid_offer":
             return "Das Dateiangebot ist ungültig."
         default:

@@ -19,6 +19,6 @@ Ecosys legt sicherheitskritische Protokolllogik in einen gemeinsamen Rust-Core. 
 | Windows | C ABI/.NET | RFCOMM und BLE GATT | DPAPI CurrentUser |
 | Web | Browser Bridge | lokale Erkennung/Staging | kein Noise-Core-Binding |
 
-Der gemeinsame Core verhindert, dass drei getrennte Kryptografie-Implementierungen auseinanderlaufen. macOS, Linux, Wi-Fi/LAN und USB sind noch nicht implementiert.
+Der gemeinsame Core verhindert, dass drei getrennte Kryptografie-Implementierungen auseinanderlaufen. Der WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code) ist für Windows und iOS im Quellcode umgesetzt; macOS, Linux, USB und WLAN auf Android sind noch nicht implementiert.
 
 [Quellcode: Rust-Core](https://github.com/Tomologaming/ecosys/tree/main/core)

@@ -379,8 +379,8 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                         .foregroundStyle(blue)
                         .accessibilityHint(bluetooth.connectedName == device.name
-                            ? "Trennt die bestehende Bluetooth-Verbindung."
-                            : "Baut eine Bluetooth-Verbindung zu \(device.name) auf.")
+                            ? "Trennt die bestehende Verbindung."
+                            : "Baut eine Verbindung zu \(device.name) auf (WLAN oder Bluetooth).")
                     }
                     .padding(13)
                     .liquidGlass(cornerRadius: 22)
@@ -669,7 +669,7 @@ struct ContentView: View {
     private var statusTitle: String {
         if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert · App-Daten gesperrt" }
         if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
-        return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit"
+        return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit – WLAN möglich"
     }
 
     private func tapHaptic() {

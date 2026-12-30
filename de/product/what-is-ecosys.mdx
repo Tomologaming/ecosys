@@ -40,7 +40,7 @@ Eine Zustellbestätigung belegt technische Zustellung und Validierung, nicht das
 
 ## Was ist noch nicht verfügbar?
 
-Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, Wi-Fi/LAN, USB und Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone und Windows (der Windows-Empfänger bestätigt Chunks per `file.ack` und beantwortet `file.finish` mit `file.complete`). BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
+Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, USB und Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Ein WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code) ist für Windows und iOS im Quellcode umgesetzt; physische Gerätevalidierung und Android-Unterstützung stehen aus. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone und Windows (der Windows-Empfänger bestätigt Chunks per `file.ack` und beantwortet `file.finish` mit `file.complete`). BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
 
 ## Projektlinks
 

@@ -168,17 +168,15 @@ struct ShareSheetTransferView: View {
     private var scanningCard: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: bluetooth.isReady ? "dot.radiowaves.left.and.right" : "bluetooth.slash")
+                Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "wifi")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(bluetooth.isReady ? blue : orange)
+                    .foregroundStyle(blue)
                     .frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(bluetooth.isReady ? "Gerät auswählen" : "Bluetooth nicht bereit")
+                    Text("Gerät auswählen")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(ink)
-                    Text(bluetooth.isReady
-                         ? "Wähle das Ecosys-Gerät in der Nähe aus. Der Sicherheitscode erscheint nur bei neuen oder länger nicht bestätigten Geräten."
-                         : "Aktiviere Bluetooth, damit Ecosys das andere Gerät finden kann.")
+                    Text("Wähle das Ecosys-Gerät in der Nähe (WLAN oder Bluetooth) aus. Der Sicherheitscode erscheint nur bei neuen oder länger nicht bestätigten Geräten.")
                         .font(.system(size: 12))
                         .foregroundStyle(ink.opacity(0.65))
                         .fixedSize(horizontal: false, vertical: true)
@@ -194,8 +192,8 @@ struct ShareSheetTransferView: View {
 
             if bluetooth.devices.isEmpty {
                 Text(bluetooth.isScanning
-                     ? "Suche nach Ecosys-Geräten in der Nähe… Öffne Ecosys auf dem anderen Gerät."
-                     : (bluetooth.isReady ? "Noch kein Ecosys-Gerät gefunden. Tippe auf „Erneut suchen“." : "Erlaube Bluetooth in den Einstellungen oder aktiviere es."))
+                     ? "Suche nach Ecosys-Geräten im WLAN und per Bluetooth… Öffne Ecosys auf dem anderen Gerät."
+                     : (bluetooth.isReady ? "Noch kein Ecosys-Gerät gefunden. Tippe auf „Erneut suchen“." : "Kein Gerät gefunden. Prüfe WLAN, lokalen Netzwerkzugriff und Bluetooth oder tippe auf „Erneut suchen“."))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(ink.opacity(0.6))
                     .fixedSize(horizontal: false, vertical: true)
@@ -208,7 +206,7 @@ struct ShareSheetTransferView: View {
                             model.selectDevice(device)
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "iphone.gen3")
+                                Image(systemName: device.icon)
                                     .font(.system(size: 17, weight: .medium))
                                     .foregroundStyle(blue)
                                     .frame(width: 38, height: 38)
@@ -218,7 +216,7 @@ struct ShareSheetTransferView: View {
                                         .font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(ink)
                                         .lineLimit(1)
-                                    Text("Ecosys-Gerät in der Nähe")
+                                    Text(device.detail)
                                         .font(.system(size: 11))
                                         .foregroundStyle(ink.opacity(0.58))
                                 }
@@ -246,8 +244,8 @@ struct ShareSheetTransferView: View {
                     secondaryLabel("Erneut suchen", symbol: "arrow.clockwise")
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle((bluetooth.isReady && !bluetooth.isScanning) ? blue : ink.opacity(0.38))
-                .disabled(!bluetooth.isReady || bluetooth.isScanning)
+                .foregroundStyle(!bluetooth.isScanning ? blue : ink.opacity(0.38))
+                .disabled(bluetooth.isScanning)
 
                 Spacer(minLength: 0)
 

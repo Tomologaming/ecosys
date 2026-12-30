@@ -273,9 +273,18 @@ Android has no BLE transport and is therefore not reachable from iOS.
   frames) with a 4-byte big-endian length prefix (`L2CAPStreamCodec`) and reuse the same
   Rust Noise handshake, confirmations, SAS/pin policy and `file.*` flow. Windows peers and
   older builds have no PSM characteristic and keep using GATT; if the channel does not
-  open within 2.5 s or the handshake does not complete within 6 s, the central falls back
+  open within 4 s or the handshake does not complete within 6 s, the central falls back
   to the GATT fragment transport (`BLEFragmentCodec`). All security checks are identical
-  on both transports; L2CAP carries only opaque handshake/encrypted bytes.
+  on both transports; L2CAP carries only opaque handshake/encrypted bytes. The responder
+  accepts the L2CAP channel even when `CBL2CAPChannel.peer` is nil or not a `CBCentral`
+  (the peer is only used as a rate-limit key). A GATT subscription that arrives while
+  L2CAP is active is remembered without closing L2CAP; if L2CAP closes later, the
+  responder resumes the Noise-XX handshake on GATT. The GATT subscribe and L2CAP open of
+  one connection count as one pairing attempt (`tryAcquireTransportStep`, 30 s dedupe
+  window) instead of using two of the five attempts per peer per ten minutes, and a late
+  L2CAP PSM callback re-adds the service with the PSM characteristic. The ready text
+  shows the active transport (`L2CAP` or `BLE-GATT`). Windows has no L2CAP API, so
+  iOS→Windows stays on GATT.
 - SAS rejection, timeout or missing mutual confirmation never authorizes a session.
 - Error cases covered in code/UI: Bluetooth off/unavailable, device unreachable/timeout,
   mid-transfer disconnect, SAS rejected/timeout, invalid transfer ID, manipulated

@@ -53,6 +53,8 @@
     <string>Ecosys verwendet Bluetooth, um Geräte direkt miteinander zu verbinden.</string>
     <key>NSBluetoothPeripheralUsageDescription</key>
     <string>Ecosys verwendet Bluetooth, um anderen Geräten eine direkte Verbindung anzubieten.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Ecosys verwendet das lokale WLAN, um Dateien direkt und schnell zwischen Geräten in der Nähe zu übertragen.</string>
     <key>UIApplicationSupportsIndirectInputEvents</key>
     <true/>
     <key>UILaunchScreen</key>

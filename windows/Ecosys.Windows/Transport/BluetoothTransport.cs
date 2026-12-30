@@ -1,7 +1,11 @@
 using Ecosys.Windows.Security;
 using System.Globalization;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
@@ -38,11 +42,21 @@ public sealed class BluetoothTransport : ITransport
     private readonly SemaphoreSlim bleReceiveLock = new(1, 1);
     private NativeNoise.BleFrameReassembler? bleReassembler;
 
+    // WLAN/LAN fast path (LocalSend-inspired, Ecosys Noise-authenticated).
+    // A small TCP listener answers HTTP-style discovery probes and accepts
+    // Noise sessions on the same port; the existing Noise coordinator and file
+    // transfer state machines handle every byte after the connection is made.
+    private const int LanPort = 53318;
+    private readonly SemaphoreSlim lanListenerLock = new(1, 1);
+    private StreamSocketListener? lanListener;
+    private bool lanTransportActive;
+
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
     /// <summary>Envelope limit for both RFCOMM and fragmented BLE application frames.</summary>
     public int MaximumSecurePayloadBytes => 60 * 1024;
     public bool IsBleConnection => gattTx is not null || (gattServerRx is not null && activeGattClient is not null);
+    public bool IsLanConnection => lanTransportActive;
     public SecureSessionGate.SessionState SecurityState => sessionGate.State;
 
     public event EventHandler<string>? StatusChanged;
@@ -54,6 +68,7 @@ public sealed class BluetoothTransport : ITransport
     public bool IsConnected =>
         gattTx is not null ||
         socket is not null ||
+        lanTransportActive ||
         (gattServerRx is not null && gattServerRx.SubscribedClients.Count > 0);
 
     public void ConfigureNoise(
@@ -78,7 +93,7 @@ public sealed class BluetoothTransport : ITransport
         noiseCoordinator.Authenticated += (_, _) =>
         {
             sessionGate.OnApplicationFramesReady();
-            ReportStatus("Noise XX authentifiziert · verschlüsselte App-Frames über Bluetooth bereit.");
+            ReportStatus("Noise XX authentifiziert · verschlüsselte App-Frames bereit.");
         };
         noiseCoordinator.SecurePayloadReceived += payload =>
         {
@@ -117,6 +132,7 @@ public sealed class BluetoothTransport : ITransport
         gattRx = null;
         activeGattClient = null;
         gattServerSessionActive = false;
+        lanTransportActive = false;
         ResetBleReassembler();
         sessionGate.OnDisconnected();
     }
@@ -248,7 +264,7 @@ public sealed class BluetoothTransport : ITransport
             return;
         }
 
-        throw new IOException("Kein aktiver Bluetooth-Kanal für Noise-Nachrichten.");
+        throw new IOException("Kein aktiver Transport für Noise-Nachrichten.");
     }
 
     private void ReportStatus(string message) => StatusChanged?.Invoke(this, message);
@@ -358,7 +374,11 @@ public sealed class BluetoothTransport : ITransport
         {
             // Never let a WinRT callback exception escape to the OS thread.
             ReportStatus($"BLE-Verbindungsstatus fehlgeschlagen: {ex.Message}");
+            activeGattClient = null;
+            gattServerSessionActive = false;
             ResetBleReassembler();
+            try { _ = noiseCoordinator?.AbortAsync(); }
+            catch { }
             sessionGate.OnDisconnected();
         }
     }
@@ -402,13 +422,31 @@ public sealed class BluetoothTransport : ITransport
             }
             activeGattClient = sender.SubscribedClients.FirstOrDefault();
             gattServerSessionActive = activeGattClient is not null;
-            if (gattServerSessionActive && activeGattClient is not null &&
-                !PairingAttemptLimiter.TryAcquire(activeGattClient.Session.DeviceId.Id))
+            if (gattServerSessionActive && activeGattClient is not null)
             {
-                activeGattClient = null;
-                gattServerSessionActive = false;
-                ReportStatus("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
-                return;
+                // GattSubscribedClient.Session and GattSession.DeviceId are not
+                // guaranteed while the link is still settling. Reading them
+                // unchecked threw a NullReferenceException inside the WinRT
+                // callback and aborted the whole pairing session.
+                string? peerId = null;
+                try
+                {
+                    var session = activeGattClient.Session;
+                    peerId = session?.DeviceId?.Id;
+                }
+                catch (Exception)
+                {
+                    peerId = null;
+                }
+                // Without an identifier this attempt is not rate-limited, but
+                // the session still runs; Noise authentication stays mandatory.
+                if (!string.IsNullOrWhiteSpace(peerId) && !PairingAttemptLimiter.TryAcquire(peerId))
+                {
+                    activeGattClient = null;
+                    gattServerSessionActive = false;
+                    ReportStatus("Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten.");
+                    return;
+                }
             }
             if (gattServerSessionActive)
             {
@@ -426,11 +464,14 @@ public sealed class BluetoothTransport : ITransport
         GattLocalCharacteristic sender,
         GattWriteRequestedEventArgs args)
     {
-        var deferral = args.GetDeferral();
         GattWriteRequest? request = null;
         var responded = false;
+        global::Windows.Foundation.Deferral? deferral = null;
         try
         {
+            if (args is null)
+                return;
+            deferral = args.GetDeferral();
             request = await args.GetRequestAsync();
             if (request is null)
                 return;
@@ -478,7 +519,12 @@ public sealed class BluetoothTransport : ITransport
         }
         finally
         {
-            deferral.Complete();
+            if (deferral is not null)
+            {
+                // An async-void WinRT callback must not throw from Complete().
+                try { deferral.Complete(); }
+                catch { }
+            }
         }
     }
 
@@ -499,11 +545,446 @@ public sealed class BluetoothTransport : ITransport
         }
     }
 
+    // ---------------------------------------------------------------- WLAN/LAN
+
+    private async Task EnsureLanListenerAsync()
+    {
+        await lanListenerLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (lanListener is not null)
+                return;
+            var listener = new StreamSocketListener();
+            listener.ConnectionReceived += OnLanConnectionReceived;
+            try
+            {
+                await listener.BindServiceNameAsync(LanPort.ToString(CultureInfo.InvariantCulture))
+                    .AsTask().ConfigureAwait(false);
+                lanListener = listener;
+            }
+            catch (Exception ex)
+            {
+                listener.ConnectionReceived -= OnLanConnectionReceived;
+                try { listener.Dispose(); } catch { }
+                ReportStatus($"WLAN-Empfang nicht verfügbar: {ex.Message}");
+            }
+        }
+        finally
+        {
+            lanListenerLock.Release();
+        }
+    }
+
+    private async void OnLanConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
+    {
+        var connection = args.Socket;
+        DataReader? reader = null;
+        var ownershipTransferred = false;
+        try
+        {
+            reader = new DataReader(connection.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
+            var loaded = await reader.LoadAsync(1).AsTask().ConfigureAwait(false);
+            if (loaded == 0)
+                return;
+            var first = new byte[1];
+            reader.ReadBytes(first);
+            if (first[0] == (byte)'G')
+            {
+                // Discovery probes are plain HTTP-like requests. Noise handshake
+                // messages always start with a length byte that is 0x00 here, so
+                // real Noise connections never take this branch.
+                await HandleLanDiscoveryProbeAsync(connection, reader, first).ConfigureAwait(false);
+                return;
+            }
+            if (await TryAttachLanResponderAsync(connection, reader, first).ConfigureAwait(false))
+            {
+                ownershipTransferred = true;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            ReportStatus($"WLAN-Verbindung fehlgeschlagen: {ex.Message}");
+        }
+        finally
+        {
+            if (!ownershipTransferred)
+            {
+                try { reader?.Dispose(); } catch { }
+                try { connection.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private async Task HandleLanDiscoveryProbeAsync(StreamSocket connection, DataReader reader, byte[] first)
+    {
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var received = new List<byte>(first);
+        var marker = new byte[] { 13, 10, 13, 10 };
+        while (received.Count < 1024 && !ContainsSequence(received, marker))
+        {
+            var loaded = await reader.LoadAsync(256).AsTask(timeoutCts.Token).ConfigureAwait(false);
+            if (loaded == 0)
+                break;
+            var chunk = new byte[checked((int)loaded)];
+            reader.ReadBytes(chunk);
+            received.AddRange(chunk);
+        }
+        var body = BuildLanInfoBody();
+        var header = $"HTTP/1.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+        using var writer = new DataWriter(connection.OutputStream);
+        writer.WriteBytes(Encoding.ASCII.GetBytes(header));
+        writer.WriteBytes(body);
+        await writer.StoreAsync().AsTask(timeoutCts.Token).ConfigureAwait(false);
+        await writer.FlushAsync().AsTask(timeoutCts.Token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TryAttachLanResponderAsync(StreamSocket connection, DataReader reader, byte[] first)
+    {
+        if (socket is not null || gattTx is not null || gattServerSessionActive || IsConnected)
+        {
+            ReportStatus("WLAN-Verbindung abgelehnt: Es ist bereits ein Gerät verbunden.");
+            return false;
+        }
+        if (!PairingAttemptLimiter.TryAcquire("lan-inbound"))
+        {
+            ReportStatus("Zu viele Pairing-Versuche. Bitte zehn Minuten warten.");
+            return false;
+        }
+        try
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+            running = true;
+            socket = connection;
+            lanTransportActive = true;
+            rfcommWriter = new DataWriter(connection.OutputStream);
+            sessionGate.OnTransportConnected();
+            legacyPayloadWarningReported = false;
+            var coordinator = noiseCoordinator
+                ?? throw new InvalidOperationException("Rust Noise oder DPAPI-Identität ist nicht verfügbar.");
+            ReportStatus("WLAN-Verbindung von einem Gerät. Starte Noise-XX-Responder …");
+            await coordinator.StartResponderAsync().ConfigureAwait(false);
+            _ = ReadLanLoopAsync(connection, reader, first);
+            return true;
+        }
+        catch
+        {
+            try { await DisconnectAsync().ConfigureAwait(false); } catch { }
+            throw;
+        }
+    }
+
+    private async Task ReadLanLoopAsync(StreamSocket connectedSocket, DataReader reader, byte[] initial)
+    {
+        try
+        {
+            var pending = new List<byte>(initial);
+            while (running && ReferenceEquals(socket, connectedSocket))
+            {
+                while (pending.Count < 2)
+                {
+                    if (!await LoadMoreLanAsync(reader, pending).ConfigureAwait(false))
+                        throw new EndOfStreamException("WLAN stream ended inside a Noise length prefix.");
+                }
+                var length = RfcommNoiseFraming.DecodeLength(new ReadOnlySpan<byte>(pending.ToArray(), 0, 2));
+                while (pending.Count < 2 + length)
+                {
+                    if (!await LoadMoreLanAsync(reader, pending).ConfigureAwait(false))
+                        throw new EndOfStreamException("WLAN stream ended inside a Noise message.");
+                }
+                var message = new byte[length];
+                pending.CopyTo(2, message, 0, length);
+                pending.RemoveRange(0, 2 + length);
+                try
+                {
+                    if (noiseCoordinator is null)
+                        throw new InvalidOperationException("Noise pairing coordinator is unavailable.");
+                    await noiseCoordinator.ReceiveAsync(message).ConfigureAwait(false);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(message);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (running && ReferenceEquals(socket, connectedSocket))
+                ReportStatus($"WLAN-Noise-Verbindung beendet: {ex.Message}");
+        }
+        finally
+        {
+            try { reader.Dispose(); } catch { }
+            if (ReferenceEquals(socket, connectedSocket))
+            {
+                await (noiseCoordinator?.AbortAsync() ?? Task.CompletedTask).ConfigureAwait(false);
+                sessionGate.OnDisconnected();
+                socket = null;
+                lanTransportActive = false;
+                rfcommWriter?.Dispose();
+                rfcommWriter = null;
+                connectedSocket.Dispose();
+                ReportStatus("WLAN-Verbindung getrennt. Noise-Sitzung geschlossen.");
+            }
+        }
+    }
+
+    private static async Task<bool> LoadMoreLanAsync(DataReader reader, List<byte> pending)
+    {
+        var loaded = await reader.LoadAsync(64 * 1024).AsTask().ConfigureAwait(false);
+        if (loaded == 0)
+            return false;
+        var chunk = new byte[checked((int)loaded)];
+        reader.ReadBytes(chunk);
+        pending.AddRange(chunk);
+        CryptographicOperations.ZeroMemory(chunk);
+        return true;
+    }
+
+    private static byte[] BuildLanInfoBody()
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["service"] = "ecosys-lan",
+            ["version"] = 1,
+            ["name"] = SanitizeDeviceName(Environment.MachineName),
+            ["platform"] = "windows",
+            ["port"] = LanPort
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(payload);
+    }
+
+    private static string SanitizeDeviceName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "Ecosys-Gerät";
+        var cleaned = new string(raw.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (cleaned.Length == 0)
+            return "Ecosys-Gerät";
+        return cleaned.Length <= 64 ? cleaned : cleaned[..64];
+    }
+
+    private static bool ContainsSequence(List<byte> buffer, byte[] sequence)
+    {
+        if (buffer.Count < sequence.Length)
+            return false;
+        for (var i = 0; i <= buffer.Count - sequence.Length; i++)
+        {
+            var match = true;
+            for (var j = 0; j < sequence.Length; j++)
+            {
+                if (buffer[i + j] == sequence[j])
+                    continue;
+                match = false;
+                break;
+            }
+            if (match)
+                return true;
+        }
+        return false;
+    }
+
+    private async Task<List<BluetoothDeviceInfo>> DiscoverLanDevicesAsync(TimeSpan probeTimeout, CancellationToken cancellationToken)
+    {
+        var results = new List<BluetoothDeviceInfo>();
+        try
+        {
+            var hosts = GetLocalSubnetHosts();
+            if (hosts.Count == 0)
+                return results;
+            using var gate = new SemaphoreSlim(64, 64);
+            var found = new System.Collections.Concurrent.ConcurrentDictionary<string, BluetoothDeviceInfo>(StringComparer.Ordinal);
+            var tasks = hosts.Select(async host =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var device = await ProbeLanHostAsync(host, LanPort, probeTimeout, cancellationToken).ConfigureAwait(false);
+                    if (device is not null)
+                        found.TryAdd(device.Id, device);
+                }
+                catch (OperationCanceledException) { }
+                catch { }
+                finally
+                {
+                    gate.Release();
+                }
+            }).ToList();
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            results.AddRange(found.Values.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            ReportStatus($"WLAN-Suche nicht verfügbar: {ex.Message}");
+        }
+        return results;
+    }
+
+    private static async Task<BluetoothDeviceInfo?> ProbeLanHostAsync(string host, int port, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            if (!IPAddress.TryParse(host, out var address))
+                return null;
+            using var client = new System.Net.Sockets.TcpClient(AddressFamily.InterNetwork);
+            await client.ConnectAsync(address, port, timeoutCts.Token).ConfigureAwait(false);
+            using var stream = client.GetStream();
+            var request = Encoding.ASCII.GetBytes("GET /ecosys/info HTTP/1.0\r\nHost: ecosys.local\r\nUser-Agent: Ecosys-LAN/1\r\n\r\n");
+            await stream.WriteAsync(request.AsMemory(), timeoutCts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+            var buffer = new byte[4096];
+            var total = 0;
+            while (total < buffer.Length)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), timeoutCts.Token).ConfigureAwait(false);
+                if (read <= 0)
+                    break;
+                total += read;
+                var headerEnd = FindHeaderEnd(buffer, total);
+                if (headerEnd < 0)
+                    continue;
+                var header = Encoding.ASCII.GetString(buffer, 0, headerEnd);
+                var lines = header.Split("\r\n");
+                if (lines.Length == 0 || !lines[0].StartsWith("HTTP/1.", StringComparison.Ordinal) || !lines[0].Contains(" 200", StringComparison.Ordinal))
+                    return null;
+                var contentLength = -1;
+                foreach (var line in lines.Skip(1))
+                {
+                    if (!line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!int.TryParse(line["Content-Length:".Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out contentLength))
+                        return null;
+                }
+                var bodyStart = headerEnd + 4;
+                if (contentLength is < 0 or > 8192)
+                    return null;
+                if (total < bodyStart + contentLength)
+                    continue;
+                var json = Encoding.UTF8.GetString(buffer, bodyStart, contentLength);
+                using var document = JsonDocument.Parse(json);
+                var root = document.RootElement;
+                if (!root.TryGetProperty("service", out var service) || service.GetString() != "ecosys-lan")
+                    return null;
+                if (!root.TryGetProperty("version", out var version) || !version.TryGetInt32(out var versionValue) || versionValue != 1)
+                    return null;
+                if (!root.TryGetProperty("port", out var remotePortElement) || !remotePortElement.TryGetInt32(out var remotePort))
+                    return null;
+                if (remotePort is < 1 or > 65535)
+                    return null;
+                var name = root.TryGetProperty("name", out var nameElement) ? nameElement.GetString() : null;
+                return new BluetoothDeviceInfo(
+                    $"lan:{host}:{remotePort}",
+                    SanitizeDeviceName(name),
+                    "WLAN · schnelles lokales Netz");
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static int FindHeaderEnd(byte[] buffer, int length)
+    {
+        for (var i = 0; i + 3 < length; i++)
+        {
+            if (buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10)
+                return i;
+        }
+        return -1;
+    }
+
+    private static List<string> GetLocalSubnetHosts()
+    {
+        var candidates = new List<(int Priority, uint Network, uint Broadcast, uint Self)>();
+        NetworkInterface[] interfaces;
+        try
+        {
+            interfaces = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+        foreach (var nic in interfaces)
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up)
+                continue;
+            if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                continue;
+            IPInterfaceProperties properties;
+            try
+            {
+                properties = nic.GetIPProperties();
+            }
+            catch
+            {
+                continue;
+            }
+            var hasGateway = properties.GatewayAddresses.Any(g =>
+                g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
+            var priority = hasGateway
+                ? 0
+                : nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet ? 1 : 2;
+            foreach (var unicast in properties.UnicastAddresses)
+            {
+                if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || unicast.IPv4Mask is null)
+                    continue;
+                var bytes = unicast.Address.GetAddressBytes();
+                if (bytes[0] == 127 || (bytes[0] == 169 && bytes[1] == 254))
+                    continue;
+                var maskBytes = unicast.IPv4Mask.GetAddressBytes();
+                if (bytes.Length != 4 || maskBytes.Length != 4)
+                    continue;
+                var ip = ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
+                var mask = ((uint)maskBytes[0] << 24) | ((uint)maskBytes[1] << 16) | ((uint)maskBytes[2] << 8) | maskBytes[3];
+                if (mask == 0)
+                    continue;
+                var network = ip & mask;
+                var broadcast = network | ~mask;
+                candidates.Add((priority, network, broadcast, ip));
+            }
+        }
+        var hosts = new List<string>();
+        var seen = new HashSet<uint>();
+        foreach (var candidate in candidates.OrderBy(c => c.Priority).Take(4))
+        {
+            var start = candidate.Network + 1;
+            var end = candidate.Broadcast - 1;
+            if (candidate.Broadcast <= candidate.Network + 1 || end < start)
+                continue;
+            if ((ulong)end - start > 253)
+            {
+                var baseAddress = candidate.Self & 0xFFFFFF00u;
+                start = baseAddress + 1;
+                end = baseAddress + 254;
+            }
+            for (var address = start; address <= end; address++)
+            {
+                if (address == candidate.Self)
+                    continue;
+                if (!seen.Add(address))
+                    continue;
+                hosts.Add($"{(address >> 24) & 0xFF}.{(address >> 16) & 0xFF}.{(address >> 8) & 0xFF}.{address & 0xFF}");
+                if (hosts.Count >= 508)
+                    return hosts;
+            }
+        }
+        return hosts;
+    }
+
     public async Task<IReadOnlyList<BluetoothDeviceInfo>> ScanAsync(CancellationToken cancellationToken = default)
     {
         running = true;
         await EnsureGattServerAsync();
-        ReportStatus("Bluetooth-Geräte werden gesucht …");
+        await EnsureLanListenerAsync();
+        ReportStatus("Ecosys-Geräte werden über Bluetooth und WLAN gesucht …");
+        var lanTask = DiscoverLanDevicesAsync(TimeSpan.FromMilliseconds(450), cancellationToken);
 
         var classicSelector = RfcommDeviceService.GetDeviceSelector(
             RfcommServiceId.FromUuid(BluetoothTransportUuids.ServiceUuid));
@@ -541,6 +1022,7 @@ public sealed class BluetoothTransport : ITransport
                     "ble:" + pair.Key.ToString("X12", CultureInfo.InvariantCulture),
                     pair.Value,
                     "Bluetooth Low Energy · in der Nähe")))
+            .Concat(await lanTask.ConfigureAwait(false))
             .GroupBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToList();
@@ -638,6 +1120,11 @@ public sealed class BluetoothTransport : ITransport
 
         try
         {
+            if (deviceInfo.Id.StartsWith("lan:", StringComparison.Ordinal))
+            {
+                await ConnectLanAsync(deviceInfo, cancellationToken);
+                return;
+            }
             if (deviceInfo.Id.StartsWith("gatt:", StringComparison.Ordinal) ||
                 deviceInfo.Id.StartsWith("ble:", StringComparison.Ordinal))
             {
@@ -654,6 +1141,55 @@ public sealed class BluetoothTransport : ITransport
             await DisconnectAsync();
             throw;
         }
+    }
+
+    private async Task ConnectLanAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken)
+    {
+        var suffix = deviceInfo.Id["lan:".Length..];
+        var separator = suffix.LastIndexOf(':');
+        if (separator <= 0 ||
+            !int.TryParse(suffix[(separator + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
+            port is < 1 or > 65535)
+            throw new InvalidOperationException("Die WLAN-Adresse des Geräts ist ungültig.");
+        var host = suffix[..separator];
+        if (!IPAddress.TryParse(host, out var address) || address.AddressFamily != AddressFamily.InterNetwork)
+            throw new InvalidOperationException("Die WLAN-Adresse des Geräts ist ungültig.");
+        ReportStatus($"Verbinde per WLAN mit {deviceInfo.Name} …");
+        socket = new StreamSocket();
+        lanTransportActive = true;
+        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        connectCts.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            await socket.ConnectAsync(new global::Windows.Networking.HostName(address.ToString()), port.ToString(CultureInfo.InvariantCulture))
+                .AsTask(connectCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            socket.Dispose();
+            socket = null;
+            lanTransportActive = false;
+            throw new TimeoutException("Die WLAN-Verbindung konnte innerhalb von 8 Sekunden nicht aufgebaut werden.");
+        }
+        catch
+        {
+            lanTransportActive = false;
+            throw;
+        }
+        var connectedSocket = socket;
+        if (connectedSocket is null)
+        {
+            lanTransportActive = false;
+            throw new InvalidOperationException("Die WLAN-Verbindung wurde nicht aufgebaut.");
+        }
+        sessionGate.OnTransportConnected();
+        legacyPayloadWarningReported = false;
+        if (noiseCoordinator is null)
+            throw new InvalidOperationException("Rust Noise oder DPAPI-Identität ist nicht verfügbar.");
+        rfcommWriter = new DataWriter(connectedSocket.OutputStream);
+        ReportStatus($"WLAN verbunden mit {deviceInfo.Name}. Starte Noise-XX-Initiator …");
+        _ = ReadLoopAsync(connectedSocket);
+        await noiseCoordinator.StartInitiatorAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task ConnectRfcommAsync(BluetoothDeviceInfo deviceInfo, CancellationToken cancellationToken)
@@ -802,6 +1338,7 @@ public sealed class BluetoothTransport : ITransport
         rfcommWriter = null;
         activeGattClient = null;
         gattServerSessionActive = false;
+        lanTransportActive = false;
 
         if (gattRx is not null)
         {
@@ -942,7 +1479,7 @@ public sealed class BluetoothTransport : ITransport
         catch (Exception ex)
         {
             if (running && ReferenceEquals(socket, connectedSocket))
-                ReportStatus($"RFCOMM-Noise-Verbindung beendet: {ex.Message}");
+                ReportStatus($"Noise-Verbindung beendet: {ex.Message}");
         }
         finally
         {
@@ -951,10 +1488,11 @@ public sealed class BluetoothTransport : ITransport
                 await (noiseCoordinator?.AbortAsync() ?? Task.CompletedTask).ConfigureAwait(false);
                 sessionGate.OnDisconnected();
                 socket = null;
+                lanTransportActive = false;
                 rfcommWriter?.Dispose();
                 rfcommWriter = null;
                 connectedSocket.Dispose();
-                ReportStatus("Bluetooth-Verbindung getrennt. Noise-Sitzung geschlossen.");
+                ReportStatus("Verbindung getrennt. Noise-Sitzung geschlossen.");
             }
         }
     }
@@ -980,6 +1518,13 @@ public sealed class BluetoothTransport : ITransport
     public async ValueTask DisposeAsync()
     {
         running = false;
+        if (lanListener is not null)
+        {
+            lanListener.ConnectionReceived -= OnLanConnectionReceived;
+            try { lanListener.Dispose(); } catch { }
+            lanListener = null;
+        }
+        lanTransportActive = false;
         var coordinator = noiseCoordinator;
         noiseCoordinator = null;
         if (coordinator is not null)

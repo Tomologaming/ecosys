@@ -1,5 +1,6 @@
 import Foundation
 import CoreBluetooth
+import Network
 import UIKit
 import Combine
 
@@ -8,7 +9,29 @@ struct EcosysDevice: Identifiable {
     let name: String
     let detail: String
     let icon: String
-    let peripheral: CBPeripheral
+    let peripheral: CBPeripheral?
+    let lanHost: String?
+    let lanPort: UInt16?
+
+    init(peripheral: CBPeripheral, name: String, detail: String, icon: String) {
+        self.id = peripheral.identifier
+        self.name = name
+        self.detail = detail
+        self.icon = icon
+        self.peripheral = peripheral
+        self.lanHost = nil
+        self.lanPort = nil
+    }
+
+    init(lanHost: String, lanPort: UInt16, name: String, detail: String, icon: String = "wifi") {
+        self.id = UUID()
+        self.name = name
+        self.detail = detail
+        self.icon = icon
+        self.peripheral = nil
+        self.lanHost = lanHost
+        self.lanPort = lanPort
+    }
 }
 
 enum EcosysBLETransportError: Error, LocalizedError {
@@ -104,6 +127,20 @@ final class BluetoothManager: NSObject, ObservableObject {
         $isReady.eraseToAnyPublisher()
     }
 
+    /// Transport of the current connection for status text ("WLAN", "L2CAP" or "BLE-GATT").
+    var activeTransportName: String {
+        switch transportMode {
+        case .l2cap: return "L2CAP"
+        case .lan: return "WLAN"
+        case .gatt: return "BLE-GATT"
+        }
+    }
+
+    /// True while a WLAN/LAN connection is being established or active.
+    var isLANTransportActive: Bool {
+        transportMode == .lan || lanConnection != nil
+    }
+
     private let peerStore: KnownPeers
     private let trustRecency = IOSNoiseTrustRecencyStore()
     private var central: CBCentralManager!
@@ -112,6 +149,13 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var rxCharacteristic: CBCharacteristic?
     private let noiseIdentityStore = IOSNoiseIdentityStore()
     private let pairingAttemptLimiter = IOSPairingAttemptLimiter()
+    /// The GATT subscribe and the L2CAP open of one connection are steps of the
+    /// same pairing attempt and must not consume two limiter tokens.
+    private let responderAttemptDedupeWindow: TimeInterval = 30
+    /// Set when a GATT subscription arrives while an L2CAP channel already
+    /// carries the session, so a later L2CAP close can resume on GATT without
+    /// tearing down the live L2CAP transport.
+    private var peripheralGATTSubscriptionDuringL2CAP = false
     private var noiseHandshake: IOSNoiseHandshake?
     private var pendingNoiseSession: IOSNoisePendingSession?
     private var secureNoiseSession: IOSNoiseSecureSession?
@@ -148,7 +192,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     // and encrypted frames with a 4-byte length prefix, without the ATT
     // 185-byte packetization. GATT remains the fallback and the transport for
     // Windows peers (which have no L2CAP PSM characteristic).
-    private enum TransportMode { case gatt, l2cap }
+    private enum TransportMode { case gatt, l2cap, lan }
     private var transportMode: TransportMode = .gatt
     private var l2capChannel: CBL2CAPChannel?
     private var l2capInputStream: InputStream?
@@ -168,8 +212,21 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var l2capFallbackWorkItem: DispatchWorkItem?
     private var l2capHandshakeWorkItem: DispatchWorkItem?
     private let maximumQueuedL2CAPWriteBytes = 512 * 1024
-    private let l2capFallbackDelay: TimeInterval = 2.5
+    private let l2capFallbackDelay: TimeInterval = 4.0
     private let l2capHandshakeFallbackDelay: TimeInterval = 6
+
+    // WLAN/LAN fast path (LocalSend-inspired, Ecosys Noise-authenticated).
+    // Only the main app listens; the Share Extension only scans and connects
+    // as initiator. All LAN connections use the same Noise state machine as BLE.
+    private var lanListener: LANListener?
+    private var lanConnection: NWConnection?
+    private var lanRole: IOSNoiseRole?
+    private var lanReassembler = LANStreamCodec.Reassembler()
+    private var lanWriteBuffer = Data()
+    private var lanWriteInFlight = false
+    private var lanConnectTimeout: DispatchWorkItem?
+    private let maximumQueuedLANWriteBytes = 512 * 1024
+    private var scanGeneration = 0
 
     /// The main app uses state restoration identifiers for background BLE.
     /// The Share Extension runs foreground-only and opts out so both processes
@@ -178,6 +235,26 @@ final class BluetoothManager: NSObject, ObservableObject {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
         super.init()
         knownPeers = peerStore.list
+        if restoreIdentifiers {
+            // The main app answers LAN discovery probes and accepts inbound
+            // WLAN Noise sessions while it is active. The Share Extension
+            // (restoreIdentifiers == false) only scans and starts connections.
+            let listener = LANListener(port: LANProtocol.defaultPort) {
+                LANDeviceInfo.infoBody(
+                    port: LANProtocol.defaultPort,
+                    name: LANDeviceInfo.localDisplayName(),
+                    platform: "ios"
+                )
+            }
+            listener.onInboundNoise = { [weak self] connection, initial in
+                self?.handleInboundLAN(connection, initialData: initial)
+            }
+            listener.onStateChange = { [weak self] message in
+                self?.status = message
+            }
+            lanListener = listener
+            listener.start()
+        }
         onSecurePayloadReceived = { [weak self] payload in
             self?.handleSecurePayload(payload)
         }
@@ -193,44 +270,60 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     // MARK: - Scanning
 
-    func scan() {
-        guard central.state == .poweredOn else {
-            status = "Bluetooth ist nicht verfügbar"
-            return
-        }
+    private func beginSearch(serviceFiltered: Bool) {
         devices.removeAll()
         isScanning = true
-        scanUsesServiceFilter = false
-        status = "Suche nach Ecosys-Geräten…"
-        central.stopScan()
-        // Do not filter at the controller level for the manual scan. Some
-        // Windows BLE stacks omit the service UUID from the first advertisement.
-        central.scanForPeripherals(withServices: nil, options: [
-            CBCentralManagerScanOptionAllowDuplicatesKey: false
-        ])
+        scanGeneration += 1
+        let generation = scanGeneration
+        lanListener?.start()
+        status = serviceFiltered ? "Suche nach Ecosys-Geräten in der Nähe…" : "Suche nach Ecosys-Geräten…"
+        // WLAN discovery runs in parallel and also works when Bluetooth is off.
+        LANDiscovery.scan { [weak self] peers in
+            guard let self, self.isScanning, self.scanGeneration == generation else { return }
+            var added = false
+            for peer in peers {
+                if self.devices.contains(where: { $0.lanHost == peer.host && $0.lanPort == peer.port }) {
+                    continue
+                }
+                self.devices.append(EcosysDevice(
+                    lanHost: peer.host,
+                    lanPort: peer.port,
+                    name: peer.name,
+                    detail: "WLAN · schnelles lokales Netz"
+                ))
+                added = true
+            }
+            if added {
+                self.status = "\(self.devices.count) Gerät(e) gefunden"
+            }
+        }
+        if central.state == .poweredOn {
+            scanUsesServiceFilter = serviceFiltered
+            central.stopScan()
+            // Do not filter at the controller level for the manual scan. Some
+            // Windows BLE stacks omit the service UUID from the first advertisement.
+            // A service filter is required for CoreBluetooth background scanning.
+            central.scanForPeripherals(withServices: serviceFiltered ? [Self.serviceUUID] : nil, options: [
+                CBCentralManagerScanOptionAllowDuplicatesKey: false
+            ])
+        } else {
+            scanUsesServiceFilter = false
+            status = "Bluetooth nicht verfügbar – Suche per WLAN…"
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            self?.stopScan()
+            guard let self, self.isScanning, self.scanGeneration == generation else { return }
+            self.stopScan()
         }
     }
 
-    /// Service-filtered scan used while a share-sheet transfer is active. A
-    /// service filter is required for CoreBluetooth background scanning.
+    func scan() {
+        beginSearch(serviceFiltered: false)
+    }
+
+    /// Service-filtered BLE scan used while a share-sheet transfer is active,
+    /// with a parallel WLAN/LAN scan for the fast local-network path.
     func scanForTransfer() {
-        guard central.state == .poweredOn else {
-            status = "Bluetooth ist nicht verfügbar"
-            return
-        }
-        devices.removeAll()
-        isScanning = true
-        scanUsesServiceFilter = true
-        status = "Suche nach Ecosys-Geräten in der Nähe…"
-        central.stopScan()
-        central.scanForPeripherals(withServices: [Self.serviceUUID], options: [
-            CBCentralManagerScanOptionAllowDuplicatesKey: false
-        ])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            self?.stopScan()
-        }
+        beginSearch(serviceFiltered: true)
     }
 
     func stopScan() {
@@ -238,6 +331,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             central.stopScan()
         }
         isScanning = false
+        scanGeneration += 1
         if connected == nil {
             status = devices.isEmpty ? "Keine Ecosys-Geräte gefunden" : "\(devices.count) Gerät(e) gefunden"
         }
@@ -246,24 +340,32 @@ final class BluetoothManager: NSObject, ObservableObject {
     // MARK: - Connection
 
     func connect(to device: EcosysDevice) {
-        if let current = connected, current.identifier != device.peripheral.identifier {
+        if let host = device.lanHost, let port = device.lanPort {
+            connectLAN(host: host, port: port, name: device.name)
+            return
+        }
+        guard let peripheral = device.peripheral else { return }
+        if transportMode == .lan || lanConnection != nil {
+            disconnect()
+        }
+        if let current = connected, current.identifier != peripheral.identifier {
             central.cancelPeripheralConnection(current)
             // Switching devices is a new transport. Discard the previous Noise
             // session, SAS state and any L2CAP channel so the next handshake can
             // never collide with an old secure session.
             resetNoiseState()
         }
-        if let current = connected, current.identifier == device.peripheral.identifier {
+        if let current = connected, current.identifier == peripheral.identifier {
             disconnect()
             return
         }
 
-        guard pairingAttemptLimiter.tryAcquire(peerID: device.peripheral.identifier.uuidString) else {
+        guard pairingAttemptLimiter.tryAcquire(peerID: peripheral.identifier.uuidString) else {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
         status = "Verbinde mit \(device.name)…"
-        connected = device.peripheral
+        connected = peripheral
         txCharacteristic = nil
         rxCharacteristic = nil
         startedGATTInitiator = false
@@ -271,8 +373,8 @@ final class BluetoothManager: NSObject, ObservableObject {
         l2capFallbackWorkItem = nil
         l2capHandshakeWorkItem?.cancel()
         l2capHandshakeWorkItem = nil
-        device.peripheral.delegate = self
-        central.connect(device.peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
+        peripheral.delegate = self
+        central.connect(peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
     }
 
     func disconnect() {
@@ -282,12 +384,12 @@ final class BluetoothManager: NSObject, ObservableObject {
         connected = nil
         txCharacteristic = nil
         rxCharacteristic = nil
-        connectedName = nil
-        resetNoiseState()
+        hasPeerSubscriber = false
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
-        hasPeerSubscriber = false
-        status = "Bluetooth bereit"
+        resetNoiseState()
+        connectedName = nil
+        status = "Bereit"
     }
 
     // MARK: - Sending
@@ -478,7 +580,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                     )
                     outgoingFragmentIndex += 1
                     sentThisTurn += 1
-                    if sentThisTurn >= 16 {
+                    if sentThisTurn >= 32 {
                         DispatchQueue.main.async { [weak self] in
                             self?.playOutgoingTransportQueue()
                         }
@@ -514,7 +616,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                     outgoingFragmentIndex = 0
                 }
                 // Yield periodically so CoreBluetooth callbacks and the UI stay responsive.
-                if sentThisTurn >= 16 {
+                if sentThisTurn >= 32 {
                     DispatchQueue.main.async { [weak self] in
                         self?.playOutgoingTransportQueue()
                     }
@@ -528,7 +630,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private func scheduleCentralWriteRetry() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { [weak self] in
             guard let self, self.isAwaitingCentralWriteReady else { return }
             self.retryCentralWriteIfReady()
         }
@@ -688,10 +790,14 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard transportMode == .l2cap else { return }
         let role = l2capRole
         let wasAuthenticated = secureNoiseSession != nil
+        let hadGATTSubscription = peripheralGATTSubscriptionDuringL2CAP
+        peripheralGATTSubscriptionDuringL2CAP = false
         if role == .responder {
-            activePeripheralCentralID = nil
-            activePeripheralCentral = nil
-            hasPeerSubscriber = false
+            if !hadGATTSubscription {
+                activePeripheralCentralID = nil
+                activePeripheralCentral = nil
+                hasPeerSubscriber = false
+            }
         }
         resetNoiseState()
         if wasAuthenticated {
@@ -701,7 +807,14 @@ final class BluetoothManager: NSObject, ObservableObject {
         } else if role == .initiator, connected != nil {
             fallbackToGATT(reason: "L2CAP nicht verfügbar (\(reason)).")
         } else if role == .responder {
-            status = "L2CAP-Kanal geschlossen."
+            if hadGATTSubscription, hasPeerSubscriber, activePeripheralCentral != nil {
+                // A GATT subscription arrived while L2CAP was active. Resume
+                // the responder handshake on GATT so the peer's fallback works.
+                status = "L2CAP-Kanal geschlossen. Verwende BLE-GATT-Transport."
+                startNoiseHandshake(role: .responder)
+            } else {
+                status = "L2CAP-Kanal geschlossen."
+            }
         }
     }
 
@@ -750,6 +863,199 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
         l2capHandshakeWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + l2capHandshakeFallbackDelay, execute: work)
+    }
+
+    // MARK: - WLAN/LAN transport (TCP byte stream)
+
+    private func connectLAN(host: String, port: UInt16, name: String) {
+        if isTransportConnected || lanConnection != nil || noiseHandshake != nil ||
+            pendingNoiseSession != nil || secureNoiseSession != nil {
+            disconnect()
+        }
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
+        guard pairingAttemptLimiter.tryAcquire(peerID: "lan:\(host):\(port)") else {
+            status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
+            return
+        }
+        if isScanning { stopScan() }
+        resetNoiseState()
+        let displayName = LANDeviceInfo.sanitizedDeviceName(name)
+        connectedName = displayName
+        transportMode = .lan
+        lanRole = .initiator
+        lanReassembler.reset()
+        lanWriteBuffer = Data()
+        lanWriteInFlight = false
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        lanConnection = connection
+        status = "Verbinde per WLAN mit \(displayName)…"
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection, self.lanConnection === connection else { return }
+            switch state {
+            case .ready:
+                self.lanConnectTimeout?.cancel()
+                self.lanConnectTimeout = nil
+                self.status = "WLAN verbunden. Noise-XX-Handshake läuft…"
+                self.startNoiseHandshake(role: .initiator)
+                self.receiveLAN()
+            case .waiting(let error):
+                self.status = "WLAN-Verbindung wartet: \(error.localizedDescription)"
+            case .failed(let error):
+                self.handleLANClosed("WLAN-Verbindung fehlgeschlagen: \(error.localizedDescription)")
+            case .cancelled:
+                self.handleLANClosed("WLAN-Verbindung beendet")
+            default:
+                break
+            }
+        }
+        connection.start(queue: .main)
+        let timeout = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection, self.lanConnection === connection, self.secureNoiseSession == nil else { return }
+            self.handleLANClosed("WLAN-Verbindung hat das Zeitlimit überschritten.")
+        }
+        lanConnectTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
+    }
+
+    private func handleInboundLAN(_ connection: NWConnection, initialData: Data) {
+        guard connected == nil, !hasPeerSubscriber, activePeripheralCentral == nil,
+              transportMode == .gatt, noiseHandshake == nil, pendingNoiseSession == nil,
+              secureNoiseSession == nil else {
+            status = "WLAN-Verbindung abgelehnt: Es ist bereits ein Gerät verbunden."
+            connection.cancel()
+            return
+        }
+        let endpointText = "\(connection.endpoint)"
+        let hostKey = endpointText.components(separatedBy: ":").first ?? endpointText
+        guard pairingAttemptLimiter.tryAcquire(peerID: "lan-in-" + hostKey) else {
+            status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
+            connection.cancel()
+            return
+        }
+        if isScanning {
+            if central.state == .poweredOn { central.stopScan() }
+            isScanning = false
+            scanGeneration += 1
+        }
+        resetNoiseState()
+        transportMode = .lan
+        lanRole = .responder
+        lanConnection = connection
+        lanReassembler.reset()
+        lanWriteBuffer = Data()
+        lanWriteInFlight = false
+        connectedName = "Ecosys-Gerät"
+        status = "WLAN-Verbindung von einem Gerät. Noise-XX-Handshake läuft…"
+        startNoiseHandshake(role: .responder)
+        if !initialData.isEmpty {
+            do {
+                let messages = try lanReassembler.feed(initialData)
+                for message in messages {
+                    guard lanConnection === connection, lanRole == .responder else { return }
+                    receive(message, from: .responder)
+                }
+            } catch {
+                handleLANClosed("WLAN-Frame ungültig verworfen: \(error)")
+                return
+            }
+        }
+        receiveLAN()
+    }
+
+    private func enqueueLANMessage(_ message: Data) throws {
+        guard transportMode == .lan, let connection = lanConnection else {
+            throw EcosysBLETransportError.noActiveTransport
+        }
+        let framed = try LANStreamCodec.encode(message)
+        guard lanWriteBuffer.count + framed.count <= maximumQueuedLANWriteBytes else {
+            throw EcosysBLETransportError.transportBusy
+        }
+        lanWriteBuffer.append(framed)
+        pumpLANWrites(connection)
+    }
+
+    private func pumpLANWrites(_ connection: NWConnection) {
+        guard transportMode == .lan, lanConnection === connection, !lanWriteInFlight, !lanWriteBuffer.isEmpty else {
+            return
+        }
+        let chunk = lanWriteBuffer
+        lanWriteBuffer.removeAll(keepingCapacity: true)
+        lanWriteInFlight = true
+        connection.send(content: chunk, completion: .contentProcessed { [weak self, weak connection] error in
+            guard let self, let connection else { return }
+            DispatchQueue.main.async {
+                guard self.lanConnection === connection, self.transportMode == .lan else { return }
+                self.lanWriteInFlight = false
+                if let error {
+                    self.handleLANClosed("WLAN-Senden fehlgeschlagen: \(error.localizedDescription)")
+                    return
+                }
+                self.pumpLANWrites(connection)
+            }
+        })
+    }
+
+    private func receiveLAN() {
+        guard transportMode == .lan, let connection = lanConnection, let role = lanRole else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self, weak connection] data, _, isComplete, error in
+            guard let self, let connection, self.lanConnection === connection else { return }
+            DispatchQueue.main.async {
+                guard self.lanConnection === connection, self.transportMode == .lan, self.lanRole == role else { return }
+                if let data, !data.isEmpty {
+                    do {
+                        let messages = try self.lanReassembler.feed(data)
+                        for message in messages {
+                            guard self.lanConnection === connection, self.lanRole == role else { return }
+                            self.receive(message, from: role)
+                        }
+                    } catch {
+                        self.handleLANClosed("WLAN-Frame ungültig verworfen: \(error)")
+                        return
+                    }
+                }
+                if let error {
+                    self.handleLANClosed("WLAN-Empfang fehlgeschlagen: \(error.localizedDescription)")
+                    return
+                }
+                if isComplete {
+                    self.handleLANClosed("Verbindung vom anderen Gerät beendet")
+                    return
+                }
+                self.receiveLAN()
+            }
+        }
+    }
+
+    private func handleLANClosed(_ reason: String) {
+        guard transportMode == .lan || lanConnection != nil else { return }
+        let hadSession = secureNoiseSession != nil || noiseHandshake != nil || pendingNoiseSession != nil
+        closeLANTransport()
+        resetNoiseState()
+        let message = "WLAN-Verbindung getrennt: \(reason)"
+        lastMessage = message
+        if hadSession {
+            lastSecurityError = message
+        }
+        status = message
+    }
+
+    private func closeLANTransport() {
+        let wasLAN = transportMode == .lan
+        lanConnectTimeout?.cancel()
+        lanConnectTimeout = nil
+        lanConnection?.stateUpdateHandler = nil
+        lanConnection?.cancel()
+        lanConnection = nil
+        lanRole = nil
+        lanReassembler.reset()
+        lanWriteBuffer = Data()
+        lanWriteInFlight = false
+        if wasLAN {
+            transportMode = .gatt
+            if connected == nil && activePeripheralCentral == nil && activePeripheralCentralID == nil {
+                connectedName = nil
+            }
+        }
     }
 
     func confirmPairing() {
@@ -806,6 +1112,10 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
         if transportMode == .l2cap {
             try enqueueL2CAPMessage(message)
+            return
+        }
+        if transportMode == .lan {
+            try enqueueLANMessage(message)
             return
         }
         try enqueueTransportMessage(message)
@@ -905,7 +1215,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             authenticatedSessionID = UUID()
             lastSecurityError = nil
             trustRecency.recordVerified(remoteStaticKey)
-            status = "Noise XX authentifiziert · verschlüsselte BLE-Frames bereit."
+            status = "Noise XX authentifiziert · verschlüsselte \(activeTransportName)-Frames bereit."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
@@ -936,6 +1246,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         startedGATTInitiator = false
         resetTransportQueues()
         closeL2CAPTransport()
+        closeLANTransport()
     }
 
     /// Before authorization, BLE bytes are exclusively Noise handshake/control messages.
@@ -1008,7 +1319,7 @@ final class BluetoothManager: NSObject, ObservableObject {
                 }
                 try session.validateMessage(plaintext)
                 onSecurePayloadReceived?(plaintext)
-                status = "Authentifizierter BLE-Frame empfangen."
+                status = "Authentifizierter Frame empfangen."
             } catch {
                 failNoiseHandshake("Authentifizierter Frame ungültig: \(error.localizedDescription)")
             }
@@ -1065,11 +1376,10 @@ extension BluetoothManager: CBCentralManagerDelegate {
         guard hasEcosysService || hasEcosysName || scanUsesServiceFilter else { return }
 
         devices.append(EcosysDevice(
-            id: peripheral.identifier,
+            peripheral: peripheral,
             name: name,
             detail: "Bluetooth Low Energy",
-            icon: "antenna.radiowaves.left.and.right",
-            peripheral: peripheral
+            icon: "antenna.radiowaves.left.and.right"
         ))
     }
 
@@ -1414,6 +1724,19 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             return
         }
         l2capPSM = PSM
+        if let existing = peripheralService, psmCharacteristic == nil {
+            // The fallback already added the service without a PSM
+            // characteristic. Re-add it with the PSM once nobody is using the
+            // service, so iOS peers can still find the L2CAP fast path.
+            if activePeripheralCentralID == nil, activePeripheralCentral == nil,
+               !hasPeerSubscriber, connected == nil {
+                peripheralManager.stopAdvertising()
+                peripheralService = nil
+                peripheralManager.remove(existing)
+                addPeripheralService(psm: PSM)
+            }
+            return
+        }
         addPeripheralService(psm: PSM)
     }
 
@@ -1422,21 +1745,24 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             status = "L2CAP-Kanal konnte nicht geöffnet werden\(error.map { ": \($0.localizedDescription)" } ?? "")."
             return
         }
-        guard let peer = channel.peer as? CBCentral else {
-            channel.inputStream.close()
-            channel.outputStream.close()
-            status = "L2CAP-Kanal ohne gültigen Peer verworfen."
-            return
-        }
-        guard pairingAttemptLimiter.tryAcquire(peerID: peer.identifier.uuidString) else {
-            channel.inputStream.close()
-            channel.outputStream.close()
+        // CBL2CAPChannel.peer is optional and may be nil or a plain CBPeer on
+        // the peripheral side. Never close a working channel because of that;
+        // the peer identifier is only a rate-limit key and bookkeeping value.
+        let peer = channel.peer as? CBCentral
+        let peerKey = peer?.identifier.uuidString ?? "l2cap-unknown-peer"
+        guard pairingAttemptLimiter.tryAcquireTransportStep(
+            peerID: peerKey,
+            dedupeWindow: responderAttemptDedupeWindow
+        ) else {
+            channel.inputStream?.close()
+            channel.outputStream?.close()
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
         // A new L2CAP channel is a fresh transport. Any older GATT/L2CAP
         // session (for example from a previous in-app connection) is discarded
         // so its Noise state can never reject the new handshake.
+        peripheralGATTSubscriptionDuringL2CAP = false
         resetNoiseState()
         guard attachL2CAP(channel, role: .responder) else {
             activePeripheralCentralID = nil
@@ -1444,7 +1770,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
             hasPeerSubscriber = false
             return
         }
-        activePeripheralCentralID = peer.identifier
+        activePeripheralCentralID = peer?.identifier
         activePeripheralCentral = peer
         hasPeerSubscriber = true
         startNoiseHandshake(role: .responder)
@@ -1530,7 +1856,21 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == Self.rxUUID else { return }
-        guard pairingAttemptLimiter.tryAcquire(peerID: central.identifier.uuidString) else {
+        if transportMode == .l2cap {
+            // A late GATT subscription (for example from a fallback that
+            // started while the L2CAP channel was opening) must not tear down
+            // the live L2CAP transport. Remember the subscription so a later
+            // L2CAP close can resume the responder handshake on GATT.
+            activePeripheralCentralID = central.identifier
+            activePeripheralCentral = central
+            hasPeerSubscriber = true
+            peripheralGATTSubscriptionDuringL2CAP = true
+            return
+        }
+        guard pairingAttemptLimiter.tryAcquireTransportStep(
+            peerID: central.identifier.uuidString,
+            dedupeWindow: responderAttemptDedupeWindow
+        ) else {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
@@ -1539,6 +1879,7 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         // earlier connection (for example the main app's background link before
         // the user opened the Share Extension) instead of letting the old
         // session reject the new Noise-XX handshake as an invalid frame.
+        peripheralGATTSubscriptionDuringL2CAP = false
         resetNoiseState()
         activePeripheralCentralID = central.identifier
         activePeripheralCentral = central
@@ -1552,7 +1893,10 @@ extension BluetoothManager: CBPeripheralManagerDelegate {
         guard characteristic.uuid == Self.rxUUID, activePeripheralCentralID == central.identifier else { return }
         // A GATT unsubscribe from an old link must not tear down an active
         // L2CAP session with the same device.
-        guard transportMode == .gatt else { return }
+        if transportMode == .l2cap {
+            peripheralGATTSubscriptionDuringL2CAP = false
+            return
+        }
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
         hasPeerSubscriber = false
