@@ -664,6 +664,69 @@ enum IOSNoiseMessageEncoder {
         return try takeBuffer(&output)
     }
 
+    static func clipboardSet(localPublicKey: Data, messageID: String, timestampMs: Int64, text: String) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let body = Data(text.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                body.withUnsafeBytes { textBytes in
+                    ecosys_ios_encode_clipboard_set(
+                        key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                        timestampMs,
+                        textBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), textBytes.count,
+                        &output
+                    )
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    static func clipboardState(
+        localPublicKey: Data, messageID: String, timestampMs: Int64,
+        enabled: Bool, maxChars: UInt32
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                ecosys_ios_encode_clipboard_state(
+                    key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                    idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                    timestampMs,
+                    enabled ? UInt8(1) : UInt8(0), maxChars,
+                    &output
+                )
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    /// Derives the protocol `noise-…` device ID from a 32-byte Noise static public key.
+    /// The mapping lives in the shared Rust core so Swift never reimplements it.
+    static func deviceID(fromStaticKey staticKey: Data) throws -> String {
+        guard staticKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = staticKey.withUnsafeBytes { key in
+            ecosys_ios_device_id_from_static_key(
+                key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                &output
+            )
+        }
+        try checkCore(result)
+        let data = try takeBuffer(&output)
+        guard let identifier = String(data: data, encoding: .utf8),
+              identifier.hasPrefix("noise-"), identifier.count <= 128
+        else { throw IOSNoiseError.invalidBuffer }
+        return identifier
+    }
+
     static func fileOffer(
         localPublicKey: Data, messageID: String, timestampMs: Int64,
         transferID: String, fileName: String, size: UInt64, chunks: UInt32, sha256: String

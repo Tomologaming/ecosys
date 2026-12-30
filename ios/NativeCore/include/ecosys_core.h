@@ -87,6 +87,14 @@ int32_t ecosys_ios_session_decrypt_frame(
 int32_t ecosys_ios_encode_text_message(
     const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *text, size_t text_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_device_id_from_static_key(
+    const uint8_t *static_key, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_clipboard_set(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *text, size_t text_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_clipboard_state(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, uint8_t enabled, uint32_t max_chars, EcosysIOSBuffer *output);
 int32_t ecosys_ios_encode_delivery_receipt(
     const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,

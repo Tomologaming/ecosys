@@ -67,6 +67,10 @@
  100000000000000000000057 /* NfcToken.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000039 /* NfcToken.swift */; };
  100000000000000000000058 /* NfcTokenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000041 /* NfcTokenTests.swift */; };
  100000000000000000000059 /* NfcToken.swift in Share Extension Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000039 /* NfcToken.swift */; };
+ 100000000000000000000060 /* ClipboardSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000042 /* ClipboardSync.swift */; };
+ 100000000000000000000061 /* ClipboardSync.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000042 /* ClipboardSync.swift */; };
+ 100000000000000000000062 /* ClipboardSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000043 /* ClipboardSyncTests.swift */; };
+ 100000000000000000000063 /* ClipboardCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000044 /* ClipboardCoordinator.swift */; };
 /* End PBXBuildFile section */
 
 /* PBXFileReference section */
@@ -112,6 +116,9 @@
  200000000000000000000039 /* NfcToken.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NfcToken.swift; sourceTree = "<group>"; };
  200000000000000000000040 /* NfcCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NfcCoordinator.swift; sourceTree = "<group>"; };
  200000000000000000000041 /* NfcTokenTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NfcTokenTests.swift; sourceTree = "<group>"; };
+ 200000000000000000000042 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
+ 200000000000000000000043 /* ClipboardSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSyncTests.swift; sourceTree = "<group>"; };
+ 200000000000000000000044 /* ClipboardCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardCoordinator.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* PBXFrameworksBuildPhase section */
@@ -145,6 +152,8 @@
  200000000000000000000038,
  200000000000000000000039,
  200000000000000000000040,
+ 200000000000000000000042,
+ 200000000000000000000044,
  ); path = Ecosys; sourceTree = "<group>"; };
  400000000000000000000005 = {isa = PBXGroup; children = (
  200000000000000000000011,
@@ -162,6 +171,7 @@
  200000000000000000000033,
  200000000000000000000034,
  200000000000000000000041,
+ 200000000000000000000043,
  ); path = EcosysTests; sourceTree = "<group>"; };
  400000000000000000000006 = {isa = PBXGroup; children = (
  200000000000000000000025,
@@ -225,7 +235,9 @@
  100000000000000000000050,
  100000000000000000000052,
  100000000000000000000055,
- 100000000000000000000056
+ 100000000000000000000056,
+ 100000000000000000000060,
+ 100000000000000000000063
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
  100000000000000000000009,
@@ -263,7 +275,9 @@
  100000000000000000000040,
  100000000000000000000054,
  100000000000000000000057,
- 100000000000000000000058
+ 100000000000000000000061,
+ 100000000000000000000058,
+ 100000000000000000000062
  ); runOnlyForDeploymentPostprocessing = 0; };
 
  800000000000000000000002 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (100000000000000000000010,100000000000000000000028); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };

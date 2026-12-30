@@ -133,7 +133,7 @@ The shared Rust core implements Noise XX, SAS derivation, encrypted mutual CONFI
 - Windows: C ABI + .NET wrapper + DPAPI CurrentUser; live RFCOMM/BLE GATT Noise XX/SAS and authenticated encrypted-frame I/O. Incoming envelopes are validated and routed to the Windows UI. Consent-gated file transfer is implemented in both directions over RFCOMM and fragmented BLE (including BLE sessions with iOS peers): offers need explicit approval, chunks are validated and hashed by Rust before quarantine writes, the receiver sends best-effort `file.ack` after each persisted chunk and answers `file.finish` with `file.complete`, SHA-256 and byte count are verified before publishing under a safe local name, and partial files are deleted on rejection, protocol error or disconnect. Every BLE Noise message (handshake and encrypted frames) is split/reassembled with the shared Rust transport framing; no raw handshake fallback exists. Scanning also uses an active BLE advertisement watcher for unpaired nearby devices and connects to them by Bluetooth address. RFCOMM and GATT connection attempts are throttled per OS device identifier. A LocalSend-inspired WLAN/LAN fast path is implemented in source: a `StreamSocketListener` on TCP port 53318 answers the unauthenticated `GET /ecosys/info` discovery probe and accepts inbound Noise responder sessions; a bounded scan of the local IPv4 `/24` probes port 53318 on up to 254 hosts. LAN peers are listed separately (`WLAN · schnelles lokales Netz`) and use the same Noise XX/SAS/pins, encrypted frames and file receiver; Windows firewall permission for private networks is required.
 - Web Bluetooth: no Noise binding and no secure application-data path.
 
-Validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) implement consent-gated file transfer between each other (private quarantine, Rust receiver state machine, SHA-256 verification, failure cleanup, `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow); clipboard remains disabled. The iOS Share-Sheet transfer below uses `file.offer`/`file.ack`/`file.finish`/`file.complete`; iOS and Windows share the same BLE framing for every Noise message as well as the receiver acknowledgement (`file.ack`) and finish (`file.finish` → `file.complete`) flow, while the iOS receiver also accepts a legacy `file.complete` from Windows/Android senders. Android has no BLE transport, so Android-to-iOS file transfer remains impossible. With the WLAN/LAN fast path on iOS and Windows (no LocalSend code; Apache-2.0-licensed LocalSend served only as product inspiration), LAN connections carry the same encrypted `file.*` flow over TCP; discovery metadata itself is unauthenticated and never authorizes a transfer. Physical-device validation, cross-platform file-transfer interoperability tests (including LAN), fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
+Validated receive-side hello, text and delivery-receipt messages are displayed on all native clients. User-initiated encrypted text sending is implemented on Android, Windows and iOS. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) implement consent-gated file transfer between each other (private quarantine, Rust receiver state machine, SHA-256 verification, failure cleanup, `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow). Text clipboard sharing is implemented in source on all three clients: `clipboard.state`/`clipboard.set` are validated and encoded in Rust, sent only through authenticated Noise frames, gated by explicit per-peer consent stored as a Noise-bound `noise-…` device ID allowlist, and protected against plaintext persistence/logging and echo loops; physical clipboard validation remains outstanding. The iOS Share-Sheet transfer below uses `file.offer`/`file.ack`/`file.finish`/`file.complete`; iOS and Windows share the same BLE framing for every Noise message as well as the receiver acknowledgement (`file.ack`) and finish (`file.finish` → `file.complete`) flow, while the iOS receiver also accepts a legacy `file.complete` from Windows/Android senders. Android has no BLE transport, so Android-to-iOS file transfer remains impossible. With the WLAN/LAN fast path on iOS and Windows (no LocalSend code; Apache-2.0-licensed LocalSend served only as product inspiration), LAN connections carry the same encrypted `file.*` flow over TCP; discovery metadata itself is unauthenticated and never authorizes a transfer. Physical-device validation, cross-platform file-transfer interoperability tests (including LAN), fuzzing and independent cryptographic review remain outstanding. This is not a production security certification.
 
 ## iOS Share-Sheet file transfer (15 December 2026)
 
@@ -201,6 +201,32 @@ The iPhone-to-iPhone path is implemented in source and adds the following securi
   ATT limits and Live Activity behavior) and Xcode/iOS CI compilation have not been
   performed in the implementation workspace; see `docs/ios-share-sheet-file-transfer.md`.
 
+
+## Clipboard sync safeguards (30 December 2026)
+
+- Consent is per authenticated peer: Windows stores an allowlist JSON file under
+  LocalApplicationData/Ecosys, Android a SharedPreferences string set and iOS a UserDefaults
+  array. Only `noise-…` IDs derived from the authenticated remote Noise static key are accepted;
+  corrupt allowlists fail closed to empty. Clipboard text and hashes are never written to these
+  stores, logs, or any other file.
+- Sending requires an authenticated session with application frames ready, local allowlisting,
+  and the peer's `clipboard.state` with `enabled: true` and a compatible `maxChars`. Receiving
+  requires local allowlisting. Unknown clipboard formats are ignored.
+- Rust rejects empty text, more than 65,536 Unicode code points, non-matching SHA-256 prefix or
+  UTF-8 byte length, and envelopes over 60 KiB. `clipboard.set` and `clipboard.state` are bound to
+  the authenticated sender and covered by per-session replay protection.
+- Echo suppression keeps a remote value from being sent back automatically. The explicit
+  "send now" action may resend one unchanged value; a failed automatic send can be retried once
+  on the next poll. Session end, peer change and disconnect clear in-memory clipboard state.
+- Access is active/foreground only: Windows polls the clipboard on its UI thread while running,
+  Android registers a clipboard listener only while resumed (Android 10+ blocks background reads)
+  and iOS polls `UIPasteboard.changeCount` only while active, where the system may also show a
+  paste-permission prompt. In-memory clipboard strings cannot be guaranteed to be zeroized by the
+  managed/Swift runtimes.
+- Test status: Rust core tests pass (74), Windows builds with zero warnings/errors and pure
+  coordinator checks pass in a Linux harness. The Windows app/SelfTest executable, Android JVM
+  tests/APK build and iOS Xcode build/XCTest have not been run in this workspace; physical
+  device and cross-platform clipboard tests are outstanding. See `docs/clipboard-sync.md`.
 
 ## Compatibility
 
