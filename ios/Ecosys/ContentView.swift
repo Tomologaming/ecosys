@@ -15,6 +15,7 @@ struct ContentView: View {
     @State private var pendingOpenURLs: [URL] = []
     @State private var openURLBatchTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init() {
         let manager = BluetoothManager()
@@ -24,8 +25,7 @@ struct ContentView: View {
     }
 
     private let ink = EcosysTheme.ink
-    private let blue = EcosysTheme.blue
-    private let green = EcosysTheme.green
+    private let blue = EcosysTheme.accent
 
     var body: some View {
         ZStack {
@@ -47,9 +47,11 @@ struct ContentView: View {
                     knownPeersSection
                     footer
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, EcosysTheme.screenPadding)
                 .padding(.top, 12)
-                .padding(.bottom, 30)
+                .padding(.bottom, 32)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: transferCoordinator.isTransferFlowActive)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: bluetooth.devices.count)
             }
         }
         .tint(blue)
@@ -87,7 +89,7 @@ struct ContentView: View {
 
     private var clipboardSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("ZWISCHENABLAGE")
+            EcosysSectionLabel("ZWISCHENABLAGE")
 
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: Binding(
@@ -96,22 +98,22 @@ struct ContentView: View {
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Zwischenablage teilen")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(EcosysFont.bodyStrong)
                             .foregroundStyle(ink)
                         Text("Nur Text · verschlüsselt · nur für dieses gekoppelte Gerät")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ink.opacity(0.58))
+                            .font(EcosysFont.caption)
+                            .foregroundStyle(EcosysTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .tint(blue)
+                .tint(EcosysTheme.accentStrong)
                 .disabled(!clipboard.canConfigureSharing)
                 .opacity(clipboard.canConfigureSharing ? 1 : 0.6)
                 .accessibilityHint("Erlaubt das Teilen der Text-Zwischenablage mit dem aktuell authentifizierten gekoppelten Gerät.")
 
                 Text(clipboard.statusText)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.62))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button {
@@ -121,51 +123,35 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "doc.on.clipboard")
                         Text("Jetzt senden")
-                        Spacer()
+                        Spacer(minLength: 0)
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(EcosysFont.captionStrong)
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(15)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        LinearGradient(
-                            colors: clipboard.canSendNow
-                                ? EcosysTheme.sendButtonGradient
-                                : EcosysTheme.disabledButtonGradient,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.sendButtonGradient))
                 .disabled(!clipboard.canSendNow)
-                .opacity(clipboard.canSendNow ? 1 : 0.55)
                 .accessibilityHint("Sendet die aktuelle Text-Zwischenablage verschlüsselt an das gekoppelte Gerät.")
 
                 if let event = clipboard.eventText {
-                    Text(event)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(ink.opacity(0.72))
-                        .fixedSize(horizontal: false, vertical: true)
+                    EcosysBanner(text: event, symbol: "checkmark.circle.fill", tone: .success)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 if let error = clipboard.errorText {
-                    Text(error)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                    EcosysBanner(text: error, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                        .transition(.opacity)
                 }
 
                 Text("Automatisch nur, solange Ecosys aktiv ist. iOS kann beim Lesen der Zwischenablage eine Einfüge-Bestätigung anzeigen.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .liquidGlass(cornerRadius: 22)
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: clipboard.eventText)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: clipboard.errorText)
         }
     }
 
@@ -177,12 +163,12 @@ struct ContentView: View {
 
     private var fileSendSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("DATEIEN SENDEN")
+            EcosysSectionLabel("DATEIEN SENDEN")
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte) oder teile eine Datei in einer anderen App über „Teilen“ → „Ecosys“ („Öffnen in“). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt per Bluetooth.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(ink.opacity(0.68))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button {
@@ -193,44 +179,28 @@ struct ContentView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "folder.fill.badge.plus")
                         Text("Dateien auswählen")
-                        Spacer()
+                        Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(EcosysFont.captionStrong)
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(17)
-                    .frame(maxWidth: .infinity)
-                    .background(
-                        LinearGradient(
-                            colors: isFileSendBusy
-                                ? EcosysTheme.disabledButtonGradient
-                                : EcosysTheme.primaryButtonGradient,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysPrimaryButtonStyle())
                 .disabled(isFileSendBusy)
-                .opacity(isFileSendBusy ? 0.6 : 1)
                 .accessibilityHint("Öffnet die Dateiauswahl. Die Dateien werden nur verschlüsselt per Bluetooth übertragen.")
 
                 if transferCoordinator.isPreparingFiles {
                     HStack(spacing: 9) {
                         ProgressView().tint(blue)
                         Text("Dateien werden geprüft und vorbereitet…")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(ink.opacity(0.7))
+                            .font(EcosysFont.footnoteMedium)
+                            .foregroundStyle(EcosysTheme.muted)
                     }
+                    .transition(.opacity)
                 }
 
                 if let message = fileSelectionError ?? transferCoordinator.prepareError {
-                    Text(message)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                    EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                        .transition(.opacity)
                 }
 
                 Button {
@@ -262,45 +232,40 @@ struct ContentView: View {
                         Text(nfc.isScanning ? "NFC aktiv – Geräte aneinanderhalten…" : "Mit NFC senden")
                         Spacer(minLength: 0)
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(EcosysFont.captionStrong)
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .padding(16)
-                    .frame(maxWidth: .infinity)
-                    .liquidGlass(cornerRadius: 18)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.controlCorner, foreground: ink))
                 .disabled(nfc.isScanning)
-                .opacity(nfc.isScanning ? 0.65 : 1)
                 .accessibilityLabel("Mit NFC senden")
                 .accessibilityHint("Startet die Übertragung per NFC-Berührung. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein. Die Datei läuft danach über den vorhandenen sicheren Transport.")
                 if let error = nfc.errorMessage {
-                    Text(error)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
+                    EcosysBanner(text: error, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                        .transition(.opacity)
                 }
                 if let status = nfc.statusMessage {
-                    Text(status)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(blue)
-                        .fixedSize(horizontal: false, vertical: true)
+                    EcosysBanner(text: status, symbol: "wave.3.right.circle.fill", tone: .accent)
+                        .transition(.opacity)
                 }
                 Text("NFC ist auf dem iPhone nur ein Leser: Das andere Gerät muss ein Android-Telefon mit NFC-Modus sein. Im iOS-Share-Sheet ist NFC nicht verfügbar; NFC startet hier in der App.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text(transferCoordinator.isTransferFlowActive
                      ? "Während einer laufenden Übertragung ist die Dateiauswahl gesperrt."
                      : "Danach wählst du das Zielgerät. Bei einem neuen Gerät wird der Sicherheitscode auf beiden Geräten verglichen; erst mit „Jetzt teilen“ startet die Übertragung.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .liquidGlass(cornerRadius: 22)
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: nfc.errorMessage)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: nfc.statusMessage)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: fileSelectionError)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: transferCoordinator.prepareError)
         }
     }
 
@@ -353,49 +318,82 @@ struct ContentView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Circle()
-                .fill(blue.opacity(0.15))
-                .frame(width: 250, height: 250)
-                .blur(radius: 55)
-                .offset(x: 150, y: -300)
-            Circle()
-                .fill(green.opacity(0.13))
-                .frame(width: 240, height: 240)
-                .blur(radius: 60)
-                .offset(x: -150, y: 170)
+            RadialGradient(
+                colors: [EcosysTheme.accentStrong.opacity(0.22), .clear],
+                center: .topTrailing,
+                startRadius: 10,
+                endRadius: 300
+            )
+            RadialGradient(
+                colors: [EcosysTheme.teal.opacity(0.16), .clear],
+                center: .bottomLeading,
+                startRadius: 10,
+                endRadius: 320
+            )
         }
         .ignoresSafeArea()
     }
 
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Ecosys")
-                        .font(.system(size: 38, weight: .bold, design: .rounded))
-                        .tracking(-1.2)
+                        .font(EcosysFont.display)
+                        .tracking(-0.8)
+                        .foregroundStyle(ink)
                     Text("PRIVAT. DIREKT. DEINS.")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .tracking(2.1)
-                        .foregroundStyle(ink.opacity(0.62))
+                        .font(EcosysFont.section)
+                        .tracking(2.0)
+                        .foregroundStyle(EcosysTheme.muted)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(blue)
+                    .foregroundStyle(EcosysTheme.accent)
                     .frame(width: 54, height: 54)
-                    .liquidGlass(cornerRadius: 18)
+                    .background(
+                        Color(uiColor: EcosysTheme.accentSurfaceColor),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                    }
                     .accessibilityHidden(true)
             }
-
             Text("Deine Geräte, direkt verbunden.")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(ink.opacity(0.78))
+                .font(EcosysFont.bodyMedium)
+                .foregroundStyle(ink.opacity(0.82))
         }
-        .foregroundStyle(ink)
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlass(cornerRadius: 28)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: EcosysTheme.heroGradient,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [EcosysTheme.accent.opacity(0.55), EcosysTheme.glassStroke],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        }
+        .shadow(color: EcosysTheme.shadow, radius: 20, x: 0, y: 10)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Ecosys. Deine Geräte, direkt verbunden. Ohne Cloud.")
     }
@@ -404,147 +402,146 @@ struct ContentView: View {
         HStack(spacing: 12) {
             ZStack {
                 Circle()
-                    .fill(statusColor.opacity(0.16))
+                    .fill(statusTone.surface)
                     .frame(width: 42, height: 42)
                 Circle()
-                    .fill(statusColor)
+                    .fill(statusTone.foreground)
                     .frame(width: 10, height: 10)
             }
+            .overlay {
+                Circle()
+                    .strokeBorder(statusTone.border, lineWidth: 1)
+                    .frame(width: 42, height: 42)
+            }
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(statusTitle)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(EcosysFont.bodyStrong)
                     .foregroundStyle(ink)
                 Text(bluetooth.status)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.65))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             Image(systemName: bluetooth.isReady ? "checkmark.circle.fill" : "wave.3.right")
-                .font(.system(size: 20))
-                .foregroundStyle(statusColor)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(statusTone.foreground)
                 .accessibilityHidden(true)
         }
-        .padding(16)
-        .liquidGlass(cornerRadius: 22)
+        .padding(EcosysTheme.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
         .accessibilityElement(children: .combine)
     }
 
     private var securityCard: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill((noiseCore.isReady ? green : Color.orange).opacity(0.16))
-                    .frame(width: 42, height: 42)
-                Image(systemName: noiseCore.isReady ? "lock.shield.fill" : "exclamationmark.shield.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(noiseCore.isReady ? green : Color.orange)
-            }
+            EcosysIconTile(
+                symbol: noiseCore.isReady ? "lock.shield.fill" : "exclamationmark.shield.fill",
+                tone: noiseCore.isReady ? .success : .warning
+            )
             VStack(alignment: .leading, spacing: 4) {
                 Text(noiseCore.title)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(EcosysFont.bodyStrong)
                     .foregroundStyle(ink)
                 Text(noiseCore.detail)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.65))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
-        .padding(16)
-        .liquidGlass(cornerRadius: 22)
+        .padding(EcosysTheme.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
         .accessibilityElement(children: .combine)
     }
 
     private var deviceCard: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            sectionLabel("DIESES GERÄT")
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysSectionLabel("DIESES GERÄT")
 
             HStack(spacing: 13) {
-                Image(systemName: "iphone.gen3")
-                    .font(.system(size: 25, weight: .medium))
-                    .foregroundStyle(blue)
-                    .frame(width: 52, height: 52)
-                    .liquidGlass(cornerRadius: 17)
-                    .accessibilityHidden(true)
+                EcosysIconTile(symbol: "iphone.gen3", tone: .accent, size: 52)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(UIDevice.current.name)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(EcosysFont.headline)
                         .foregroundStyle(ink)
                     Text("iPhone · Ecosys")
-                        .font(.system(size: 13))
-                        .foregroundStyle(ink.opacity(0.60))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                 }
-                Spacer()
+                Spacer(minLength: 0)
                 Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(green)
-                    .font(.system(size: 18))
+                    .foregroundStyle(EcosysTheme.success)
+                    .font(.system(size: 18, weight: .semibold))
                     .accessibilityLabel("Bereit")
             }
-            .padding(16)
-            .liquidGlass(cornerRadius: 22)
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
         }
     }
 
     private var nearbySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("GERÄTE IN DER NÄHE")
+            EcosysSectionLabel("GERÄTE IN DER NÄHE")
 
             if bluetooth.devices.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right")
                         .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(blue)
-                        .symbolEffect(.pulse, isActive: bluetooth.isScanning)
+                        .foregroundStyle(EcosysTheme.accent)
+                        .symbolEffect(.pulse, isActive: bluetooth.isScanning && !reduceMotion)
                         .accessibilityHidden(true)
                     Text(bluetooth.isScanning ? "Suche läuft…" : "Noch keine Geräte gefunden")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(EcosysFont.bodyStrong)
                         .foregroundStyle(ink)
                     Text("Starte eine Suche und öffne Ecosys auf dem anderen Gerät.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(ink.opacity(0.62))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
+                .padding(.vertical, 26)
                 .padding(.horizontal, 16)
-                .liquidGlass(cornerRadius: 22)
+                .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+                .accessibilityElement(children: .combine)
+                .transition(.opacity)
             } else {
                 ForEach(bluetooth.devices) { device in
+                    let isConnected = bluetooth.connectedName == device.name
                     HStack(spacing: 12) {
-                        Image(systemName: device.icon)
-                            .font(.system(size: 20))
-                            .foregroundStyle(blue)
-                            .frame(width: 44, height: 44)
-                            .liquidGlass(cornerRadius: 14)
-                            .accessibilityHidden(true)
+                        EcosysIconTile(symbol: device.icon, tone: isConnected ? .success : .accent, size: 44)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(device.name)
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(EcosysFont.bodyStrong)
                                 .foregroundStyle(ink)
-                            Text(bluetooth.connectedName == device.name ? "Verbunden" : device.detail)
-                                .font(.system(size: 12))
-                                .foregroundStyle(bluetooth.connectedName == device.name ? green : ink.opacity(0.62))
+                            Text(isConnected ? "Verbunden" : device.detail)
+                                .font(EcosysFont.footnote)
+                                .foregroundStyle(isConnected ? EcosysTheme.success : EcosysTheme.muted)
                         }
                         Spacer(minLength: 4)
                         Button {
                             tapHaptic()
                             bluetooth.connect(to: device)
                         } label: {
-                            Text(bluetooth.connectedName == device.name ? "Trennen" : "Verbinden")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .liquidGlass(cornerRadius: 15)
+                            Text(isConnected ? "Trennen" : "Verbinden")
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(blue)
-                        .accessibilityHint(bluetooth.connectedName == device.name
+                        .buttonStyle(EcosysSecondaryButtonStyle(
+                            cornerRadius: EcosysTheme.innerCorner,
+                            foreground: isConnected ? EcosysTheme.danger : EcosysTheme.accent,
+                            fillsWidth: false
+                        ))
+                        .accessibilityHint(isConnected
                             ? "Trennt die bestehende Verbindung."
                             : "Baut eine Verbindung zu \(device.name) auf (WLAN oder Bluetooth).")
                     }
                     .padding(13)
-                    .liquidGlass(cornerRadius: 22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
 
@@ -556,15 +553,9 @@ struct ContentView: View {
                     Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "magnifyingglass")
                     Text(bluetooth.isScanning ? "Suche läuft…" : "Geräte suchen")
                 }
-                .font(.system(size: 15, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .liquidGlass(cornerRadius: 19)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(ink)
+            .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 19, foreground: ink))
             .disabled(bluetooth.isScanning)
-            .opacity(bluetooth.isScanning ? 0.72 : 1)
             .accessibilityHint("Sucht zehn Sekunden lang nach Ecosys-Geräten in der Nähe.")
         }
     }
@@ -575,32 +566,40 @@ struct ContentView: View {
     private var pairingOverlay: some View {
         if let code = bluetooth.pendingPairingCode, !transferCoordinator.isTransferFlowActive {
             ZStack {
-                Color.black.opacity(0.45)
+                Color.black.opacity(0.5)
                     .ignoresSafeArea()
-                VStack(alignment: .leading, spacing: 12) {
+                    .accessibilityHidden(true)
+                ScrollView(.vertical, showsIndicators: false) {
+                  VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(blue)
+                            .foregroundStyle(EcosysTheme.accent)
+                            .accessibilityHidden(true)
                         Text("Sicherheitscode vergleichen")
-                            .font(.system(size: 19, weight: .bold))
+                            .font(EcosysFont.title)
                             .foregroundStyle(ink)
                     }
                     Text("Öffne Ecosys auf dem anderen Gerät. Beide Geräte müssen denselben Code anzeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(EcosysFont.bodyStrong)
                         .foregroundStyle(ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(code)
-                        .font(.system(size: 38, weight: .bold, design: .monospaced))
+                        .font(EcosysFont.codeLarge)
                         .tracking(3)
-                        .foregroundStyle(blue)
+                        .foregroundStyle(EcosysTheme.accent)
+                        .monospacedDigit()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
-                        .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                        }
                         .accessibilityLabel("Sicherheitscode \(code)")
                     Text("Bestätige nur, wenn du die Verbindung selbst auf dem anderen Gerät gestartet hast. Stimmt der Code nicht überein oder lehnst du ab, wird die Verbindung sofort beendet.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.65))
+                        .font(EcosysFont.caption)
+                        .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button {
@@ -608,25 +607,16 @@ struct ContentView: View {
                             bluetooth.rejectPairing()
                         } label: {
                             Text("Ablehnen")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .foregroundStyle(.red)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.controlCorner, fillsWidth: false))
+
                         Button {
                             tapHaptic()
                             bluetooth.confirmPairing()
                         } label: {
                             Text("Code stimmt überein")
-                                .font(.system(size: 14, weight: .bold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .foregroundStyle(.white)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: EcosysTheme.controlCorner))
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
@@ -648,60 +638,64 @@ struct ContentView: View {
                                 Text(nfc.isScanning ? "NFC aktiv – Geräte aneinanderhalten…" : "Mit NFC authentifizieren")
                                 Spacer(minLength: 0)
                                 Image(systemName: "lock.fill")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(EcosysFont.captionStrong)
                             }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(ink)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 13)
-                            .frame(maxWidth: .infinity)
-                            .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.controlCorner, foreground: ink))
                         .disabled(nfc.isScanning)
-                        .opacity(nfc.isScanning ? 0.65 : 1)
                         .accessibilityLabel("Mit NFC authentifizieren")
                         .accessibilityHint("Bestätigt diesen Sicherheitscode per NFC. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein.")
                         if let error = nfc.errorMessage {
-                            Text(error)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
+                            EcosysBanner(text: error, symbol: "exclamationmark.triangle.fill", tone: .danger)
                         }
                         if let status = nfc.statusMessage {
-                            Text(status)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(blue)
-                                .fixedSize(horizontal: false, vertical: true)
+                            EcosysBanner(text: status, symbol: "wave.3.right.circle.fill", tone: .accent)
                         }
                         Text("NFC auf dem iPhone liest nur. Das andere Gerät muss ein Android-Telefon mit eingeschaltetem NFC-Modus sein; iOS-Geräte können kein NFC-Tag emulieren.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ink.opacity(0.55))
+                            .font(EcosysFont.caption)
+                            .foregroundStyle(EcosysTheme.faint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: 420)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
+                  .padding(20)
+                  .frame(maxWidth: 420)
+                  .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                  .background(
+                      Color(uiColor: EcosysTheme.cardTopColor),
+                      in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+                  )
+                  .overlay {
+                      RoundedRectangle(cornerRadius: 26, style: .continuous)
+                          .strokeBorder(EcosysTheme.glassStrokeStrong, lineWidth: 1)
+                  }
+                  .shadow(color: EcosysTheme.shadow, radius: 30, x: 0, y: 16)
+                  .padding(22)
+                  .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                  .accessibilityElement(children: .contain)
                 }
-                .padding(24)
+                .frame(maxWidth: .infinity)
+                .defaultScrollAnchor(.center)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .transition(.opacity)
             .zIndex(10)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: bluetooth.pendingPairingCode)
         }
     }
 
     private var testSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("SICHERE TEXTNACHRICHT")
+            EcosysSectionLabel("SICHERE TEXTNACHRICHT")
 
             TextField("Nachricht eingeben …", text: $draftMessage, axis: .vertical)
+                .font(EcosysFont.body)
+                .foregroundStyle(ink)
                 .lineLimit(2...5)
                 .padding(14)
-                .liquidGlass(cornerRadius: 16)
+                .background(Color(uiColor: EcosysTheme.surfaceColor), in: RoundedRectangle(cornerRadius: EcosysTheme.controlCorner, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: EcosysTheme.controlCorner, style: .continuous)
+                        .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                }
                 .accessibilityLabel("Sichere Textnachricht")
 
             Button {
@@ -712,80 +706,73 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "paperplane.fill")
                     Text("Verschlüsselt senden")
-                    Spacer()
+                    Spacer(minLength: 0)
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(EcosysFont.captionStrong)
                 }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(17)
-                .frame(maxWidth: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: bluetooth.canSend
-                            ? EcosysTheme.sendButtonGradient
-                            : EcosysTheme.disabledButtonGradient,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous)
-                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.sendButtonGradient))
             .disabled(!bluetooth.canSend || draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .opacity(bluetooth.canSend ? 1 : 0.55)
             .accessibilityHint("Wird ausschließlich über den authentifizierten, verschlüsselten Noise-Kanal gesendet.")
 
             Text(bluetooth.canSend
                  ? "Nachrichten werden verschlüsselt übertragen. Die Zustellung wird vom Gegenüber bestätigt."
                  : "Erst nach erfolgreicher Noise-XX-Authentifizierung und Freigabe des verschlüsselten Datenkanals möglich.")
-                .font(.system(size: 12))
-                .foregroundStyle(ink.opacity(0.58))
+                .font(EcosysFont.caption)
+                .foregroundStyle(EcosysTheme.muted)
                 .padding(.leading, 3)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let lastMessage = bluetooth.lastMessage {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "text.bubble.fill")
-                        .foregroundStyle(blue)
+                        .foregroundStyle(EcosysTheme.accent)
                         .accessibilityHidden(true)
                     Text(lastMessage)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(ink.opacity(0.82))
+                        .font(EcosysFont.mono)
+                        .foregroundStyle(ink.opacity(0.9))
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(15)
-                .liquidGlass(cornerRadius: 18)
+                .padding(14)
+                .liquidGlass(cornerRadius: EcosysTheme.innerCorner)
                 .transition(.opacity.combined(with: .move(edge: .top)))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Letzte Nachricht: \(lastMessage)")
             }
         }
-        .animation(.snappy(duration: 0.25), value: bluetooth.lastMessage)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bluetooth.lastMessage)
     }
 
     private var knownPeersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("BEKANNTE GERÄTE")
+            EcosysSectionLabel("BEKANNTE GERÄTE")
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Frühere Verbindungen")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(EcosysFont.bodyStrong)
                         .foregroundStyle(ink)
                     Spacer(minLength: 0)
                     if !bluetooth.knownPeers.isEmpty {
                         Text("\(bluetooth.knownPeers.count)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ink.opacity(0.55))
-                            .padding(.horizontal, 9)
+                            .font(EcosysFont.captionStrong)
+                            .monospacedDigit()
+                            .foregroundStyle(EcosysTheme.accent)
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .liquidGlass(cornerRadius: 10)
+                            .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                            }
                             .accessibilityLabel("\(bluetooth.knownPeers.count) bekannte Geräte")
                     }
                 }
 
                 if bluetooth.knownPeers.isEmpty {
                     Text("Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.62))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach(bluetooth.knownPeers) { peer in
@@ -798,43 +785,40 @@ struct ContentView: View {
                             bluetooth.clearPeerHistory()
                         } label: {
                             Text("Verlauf leeren")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .liquidGlass(cornerRadius: 15)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(ink)
+                        .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: ink))
                         .accessibilityHint("Entfernt Geräte, die du nicht bestätigt hast. Bestätigte Geräte bleiben im Verlauf.")
                     }
                 }
             }
-            .padding(16)
-            .liquidGlass(cornerRadius: 22)
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
 
             Text("Eine lokale Freigabe ist keine kryptografische Geräteidentität. Sichere Kopplung wird noch integriert.")
-                .font(.system(size: 11))
-                .foregroundStyle(ink.opacity(0.55))
+                .font(EcosysFont.caption)
+                .foregroundStyle(EcosysTheme.faint)
                 .padding(.leading, 3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func knownPeerRow(_ peer: KnownPeer) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: peer.trusted ? "checkmark.seal.fill" : "person.crop.circle")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(peer.trusted ? green : ink.opacity(0.5))
-                .frame(width: 38, height: 38)
-                .liquidGlass(cornerRadius: 13)
-                .accessibilityHidden(true)
+            EcosysIconTile(
+                symbol: peer.trusted ? "checkmark.seal.fill" : "person.crop.circle",
+                tone: peer.trusted ? .success : .neutral,
+                size: 38
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(peer.name)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(EcosysFont.footnoteStrong)
                     .foregroundStyle(ink)
                 Text(peerDetail(peer))
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.6))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 4)
@@ -844,19 +828,23 @@ struct ContentView: View {
                 bluetooth.setTrusted(peer.id, !peer.trusted)
             } label: {
                 Text(peer.trusted ? "Freigabe entziehen" : "Lokal freigeben")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .liquidGlass(cornerRadius: 14)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(peer.trusted ? ink.opacity(0.75) : blue)
+            .buttonStyle(EcosysSecondaryButtonStyle(
+                cornerRadius: EcosysTheme.innerCorner,
+                foreground: peer.trusted ? EcosysTheme.muted : EcosysTheme.accent,
+                fillsWidth: false
+            ))
             .accessibilityHint(peer.trusted
                 ? "Nimmt die lokale Freigabe für \(peer.name) zurück."
                 : "Merkt sich \(peer.name) als lokal freigegeben. Das ist keine kryptografische Bestätigung.")
         }
         .padding(12)
-        .liquidGlass(cornerRadius: 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(EcosysTheme.line, lineWidth: 1)
+        }
     }
 
     private func peerDetail(_ peer: KnownPeer) -> String {
@@ -875,28 +863,20 @@ struct ContentView: View {
     private var footer: some View {
         HStack(spacing: 7) {
             Image(systemName: "lock.shield")
+                .accessibilityHidden(true)
             Text("Gerät zu Gerät. Kein Cloud-Konto nötig.")
         }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(ink.opacity(0.55))
+        .font(EcosysFont.captionMedium)
+        .foregroundStyle(EcosysTheme.faint)
         .frame(maxWidth: .infinity)
         .padding(.top, 6)
         .accessibilityElement(children: .combine)
     }
 
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .tracking(1.5)
-            .foregroundStyle(ink.opacity(0.62))
-            .padding(.leading, 3)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private var statusColor: Color {
-        if bluetooth.canSend { return green }
-        if bluetooth.isTransportConnected { return Color.orange }
-        return bluetooth.isReady ? blue : Color.orange
+    private var statusTone: EcosysTone {
+        if bluetooth.canSend { return .success }
+        if bluetooth.isTransportConnected { return .warning }
+        return bluetooth.isReady ? .accent : .warning
     }
 
     private var statusTitle: String {
@@ -907,24 +887,5 @@ struct ContentView: View {
 
     private func tapHaptic() {
         EcosysHaptics.tap()
-    }
-}
-
-extension View {
-    @ViewBuilder
-    func liquidGlass(cornerRadius: CGFloat) -> some View {
-        if #available(iOS 26.0, *) {
-            self.glassEffect(
-                .regular,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-        } else {
-            self
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
-                }
-        }
     }
 }

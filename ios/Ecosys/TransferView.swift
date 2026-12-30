@@ -5,15 +5,16 @@ import UIKit
 struct TransferView: View {
     @ObservedObject var coordinator: ShareTransferCoordinator
     @ObservedObject var bluetooth: BluetoothManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let ink = EcosysTheme.ink
-    private let blue = EcosysTheme.blue
-    private let green = EcosysTheme.green
-    private let orange = EcosysTheme.orange
+    private let blue = EcosysTheme.accent
+    private let green = EcosysTheme.success
+    private let orange = EcosysTheme.warning
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionLabel("DATEIÜBERTRAGUNG")
+            EcosysSectionLabel("DATEIÜBERTRAGUNG")
             outgoingCard
             incomingCard
         }
@@ -54,8 +55,8 @@ struct TransferView: View {
                 headerRow
                 if let detail = coordinator.detailText, !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.68))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let manifest = coordinator.manifest {
@@ -65,69 +66,64 @@ struct TransferView: View {
                 stateContent
             }
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlass(cornerRadius: 22)
+        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: coordinator.state)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: coordinator.itemProgress)
     }
 
     private var idleContent: some View {
         HStack(spacing: 12) {
-            Image(systemName: "square.and.arrow.up.on.square.fill")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(blue)
-                .frame(width: 42, height: 42)
-                .liquidGlass(cornerRadius: 14)
+            EcosysIconTile(symbol: "square.and.arrow.up.on.square.fill", tone: .accent)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Bereit für Dateiübertragungen")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(EcosysFont.bodyStrong)
                     .foregroundStyle(ink)
                 Text("Wähle unten Dateien aus, um sie sicher an ein anderes Ecosys-Gerät zu senden. Eingehende Dateiangebote erscheinen hier.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.65))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var headerRow: some View {
         HStack(alignment: .top, spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(stateColor.opacity(0.16))
-                    .frame(width: 42, height: 42)
-                Image(systemName: stateSymbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(stateColor)
-            }
+            EcosysIconTile(symbol: stateSymbol, tone: stateTone)
             VStack(alignment: .leading, spacing: 4) {
                 Text(coordinator.headline)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(EcosysFont.headline)
                     .foregroundStyle(ink)
                 if let peer = coordinator.peerName, !peer.isEmpty {
                     Text("Ziel: \(peer)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.64))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                 }
             }
             Spacer(minLength: 0)
             if coordinator.state == .transferring {
                 Text("\(coordinator.percent) %")
-                    .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                    .font(EcosysFont.headline.monospacedDigit())
                     .foregroundStyle(blue)
+                    .contentTransition(.numericText())
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func itemList(_ manifest: ShareHandoffManifest) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("\(manifest.items.count) Inhalt(e)")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.section)
+                    .tracking(1.0)
+                    .foregroundStyle(EcosysTheme.muted)
                 Spacer()
                 Text(formatBytes(coordinator.totalBytes))
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.captionStrong.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
             }
             ForEach(manifest.items.indices, id: \.self) { index in
                 let item = manifest.items[index]
@@ -136,46 +132,57 @@ struct TransferView: View {
                     : TransferItemProgress(id: item.id, fileName: item.fileName, byteCount: item.byteCount, state: .pending)
                 HStack(spacing: 9) {
                     Image(systemName: itemSymbol(progress.state))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(itemColor(progress.state))
+                        .font(EcosysFont.footnoteStrong)
+                        .foregroundStyle(itemTone(progress.state).foreground)
                         .frame(width: 18)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.fileName)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(EcosysFont.footnoteStrong)
                             .foregroundStyle(ink)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Text("\(formatBytes(item.byteCount)) · \(item.contentType)")
-                            .font(.system(size: 10))
-                            .foregroundStyle(ink.opacity(0.55))
+                            .font(EcosysFont.caption)
+                            .foregroundStyle(EcosysTheme.muted)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     Text(itemStateLabel(progress.state))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(itemColor(progress.state))
+                        .font(EcosysFont.captionStrong)
+                        .foregroundStyle(itemTone(progress.state).foreground)
                 }
-                .padding(.vertical, 5)
-                .padding(.horizontal, 9)
-                .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(item.fileName), \(formatBytes(item.byteCount)), \(itemStateLabel(progress.state))")
             }
         }
     }
 
     private var progressBlock: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             ProgressView(value: coordinator.overallProgress)
                 .progressViewStyle(.linear)
                 .tint(blue)
             HStack {
                 Text("\(formatBytes(coordinator.transferredBytes)) / \(formatBytes(coordinator.totalBytes))")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(ink.opacity(0.62))
+                    .font(EcosysFont.captionMedium.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
                 Spacer()
                 Text("\(coordinator.percent) %")
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    .foregroundStyle(ink.opacity(0.62))
+                    .font(EcosysFont.captionStrong.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
+                    .contentTransition(.numericText())
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Fortschritt \(coordinator.percent) Prozent, \(formatBytes(coordinator.transferredBytes)) von \(formatBytes(coordinator.totalBytes))")
     }
 
     // MARK: - State-specific controls
@@ -187,14 +194,22 @@ struct TransferView: View {
             EmptyView()
 
         case .claimed:
-            infoPill("Dateien werden vorbereitet. Die Gerätesuche startet gleich.", symbol: "tray.and.arrow.down.fill", color: blue)
+            EcosysBanner(
+                text: "Dateien werden vorbereitet. Die Gerätesuche startet gleich.",
+                symbol: "tray.and.arrow.down.fill",
+                tone: .accent
+            )
 
         case .scanning:
             scanContent
 
         case .deviceSelected(let name):
             VStack(alignment: .leading, spacing: 9) {
-                infoPill("Gerät ausgewählt: \(name). Die Verbindung wird gleich aufgebaut.", symbol: "iphone.gen3", color: blue)
+                EcosysBanner(
+                    text: "Gerät ausgewählt: \(name). Die Verbindung wird gleich aufgebaut.",
+                    symbol: "iphone.gen3",
+                    tone: .accent
+                )
                 cancelButton(title: "Transfer abbrechen")
             }
 
@@ -203,13 +218,14 @@ struct TransferView: View {
                 HStack(spacing: 9) {
                     ProgressView().tint(blue)
                     Text("Verbindung zu \(name) wird aufgebaut · Noise-XX-Handshake läuft…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.7))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if !bluetooth.status.isEmpty {
                     Text(bluetooth.status)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ink.opacity(0.55))
+                        .font(EcosysFont.monoSmall)
+                        .foregroundStyle(EcosysTheme.faint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 cancelButton(title: "Transfer abbrechen")
@@ -220,92 +236,82 @@ struct TransferView: View {
 
         case .authenticated(let name):
             VStack(alignment: .leading, spacing: 10) {
-                infoPill("Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, wird die Übertragung gestartet.", symbol: "lock.shield.fill", color: green)
+                EcosysBanner(
+                    text: "Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, wird die Übertragung gestartet.",
+                    symbol: "lock.shield.fill",
+                    tone: .success
+                )
                 shareNowButton()
-                Button {
-                    EcosysHaptics.tap()
+                actionButton("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath", foreground: blue) {
                     coordinator.rescanForDevice()
-                } label: {
-                    actionLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(blue)
                 cancelButton(title: "Abbrechen")
             }
 
         case .transferring:
             VStack(alignment: .leading, spacing: 9) {
-                warningBanner("App nicht schließen und Bildschirm nicht sperren – sonst bricht die Übertragung ab.")
-                infoPill("Datei wird übertragen. Jeder Datenblock benötigt eine authentifizierte Anwendungsbestätigung.", symbol: "arrow.up.doc.fill", color: blue)
+                EcosysBanner(
+                    text: "App nicht schließen und Bildschirm nicht sperren – sonst bricht die Übertragung ab.",
+                    symbol: "exclamationmark.triangle.fill",
+                    tone: .warning
+                )
+                EcosysBanner(
+                    text: "Datei wird übertragen. Jeder Datenblock benötigt eine authentifizierte Anwendungsbestätigung.",
+                    symbol: "arrow.up.doc.fill",
+                    tone: .accent
+                )
                 cancelButton(title: "Transfer abbrechen")
             }
 
         case .completed:
             VStack(alignment: .leading, spacing: 9) {
-                infoPill("Transfer abgeschlossen. Der Empfänger hat Dateigröße und SHA-256 geprüft und den Abschluss authentifiziert bestätigt.", symbol: "checkmark.shield.fill", color: green)
+                EcosysBanner(
+                    text: "Transfer abgeschlossen. Der Empfänger hat Dateigröße und SHA-256 geprüft und den Abschluss authentifiziert bestätigt.",
+                    symbol: "checkmark.shield.fill",
+                    tone: .success
+                )
                 if !coordinator.itemProgress.isEmpty {
-                    Button {
-                        EcosysHaptics.tap()
+                    actionButton("Schließen", symbol: "xmark", foreground: ink) {
                         coordinator.dismissFinishedTransfer()
-                    } label: {
-                        actionLabel("Schließen", symbol: "xmark")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(ink)
                 }
             }
 
         case .failed(let message):
             VStack(alignment: .leading, spacing: 9) {
-                infoPill(message, symbol: "exclamationmark.triangle.fill", color: .red)
+                EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
                 if coordinator.canRetry {
-                    Button {
-                        EcosysHaptics.tap()
+                    actionButton("Erneut versuchen", symbol: "arrow.clockwise", foreground: blue) {
                         coordinator.retryTransfer()
-                    } label: {
-                        actionLabel("Erneut versuchen", symbol: "arrow.clockwise")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(blue)
                 }
                 if coordinator.canRetry {
                     cancelButton(title: "Auftrag abbrechen und löschen")
                 } else {
-                    Button {
-                        EcosysHaptics.tap()
+                    actionButton("Schließen", symbol: "xmark", foreground: ink) {
                         coordinator.dismissFinishedTransfer()
-                    } label: {
-                        actionLabel("Schließen", symbol: "xmark")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(ink)
                 }
             }
 
         case .cancelled:
             VStack(alignment: .leading, spacing: 9) {
-                infoPill("Transfer abgebrochen. Es wurde keine Datei als erfolgreich übertragen markiert.", symbol: "xmark.circle.fill", color: orange)
+                EcosysBanner(
+                    text: "Transfer abgebrochen. Es wurde keine Datei als erfolgreich übertragen markiert.",
+                    symbol: "xmark.circle.fill",
+                    tone: .warning
+                )
                 if coordinator.canRetry {
-                    Button {
-                        EcosysHaptics.tap()
+                    actionButton("Erneut versuchen", symbol: "arrow.clockwise", foreground: blue) {
                         coordinator.retryTransfer()
-                    } label: {
-                        actionLabel("Erneut versuchen", symbol: "arrow.clockwise")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(blue)
                 }
                 if coordinator.canRetry {
                     cancelButton(title: "Auftrag abbrechen und löschen")
                 } else {
-                    Button {
-                        EcosysHaptics.tap()
+                    actionButton("Schließen", symbol: "xmark", foreground: ink) {
                         coordinator.dismissFinishedTransfer()
-                    } label: {
-                        actionLabel("Schließen", symbol: "xmark")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(ink)
                 }
             }
         }
@@ -316,10 +322,11 @@ struct TransferView: View {
             HStack(spacing: 9) {
                 Image(systemName: bluetooth.isReady ? "dot.radiowaves.left.and.right" : "wifi")
                     .foregroundStyle(blue)
-                    .symbolEffect(.pulse, isActive: bluetooth.isScanning)
+                    .symbolEffect(.pulse, isActive: bluetooth.isScanning && !reduceMotion)
+                    .accessibilityHidden(true)
                 Text(bluetooth.status.isEmpty ? "Suche nach Geräten im WLAN und per Bluetooth…" : bluetooth.status)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.68))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -327,24 +334,20 @@ struct TransferView: View {
                 Text(bluetooth.isScanning
                      ? "Suche nach Ecosys-Geräten im WLAN und per Bluetooth…"
                      : "Noch kein Ecosys-Gerät gefunden. Öffne Ecosys auf dem anderen Gerät (gleiches WLAN oder Bluetooth) und starte die Suche erneut.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.62))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(bluetooth.devices) { device in
                     HStack(spacing: 11) {
-                        Image(systemName: device.icon)
-                            .font(.system(size: 18))
-                            .foregroundStyle(blue)
-                            .frame(width: 38, height: 38)
-                            .liquidGlass(cornerRadius: 12)
+                        EcosysIconTile(symbol: device.icon, tone: .accent, size: 38)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(device.name)
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(EcosysFont.footnoteStrong)
                                 .foregroundStyle(ink)
                             Text(device.detail)
-                                .font(.system(size: 11))
-                                .foregroundStyle(ink.opacity(0.6))
+                                .font(EcosysFont.caption)
+                                .foregroundStyle(EcosysTheme.muted)
                         }
                         Spacer(minLength: 0)
                         Button {
@@ -352,16 +355,17 @@ struct TransferView: View {
                             coordinator.selectDevice(device)
                         } label: {
                             Text("Auswählen")
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .foregroundStyle(.white)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 12))
+                        .fixedSize()
                     }
                     .padding(10)
-                    .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
 
@@ -370,37 +374,50 @@ struct TransferView: View {
                     EcosysHaptics.tap()
                     bluetooth.scanForTransfer()
                 } label: {
-                    actionLabel("Erneut suchen", symbol: "arrow.clockwise")
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.clockwise")
+                        Text("Erneut suchen")
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(bluetooth.isScanning ? ink.opacity(0.4) : blue)
+                .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: blue, fillsWidth: false))
                 .disabled(bluetooth.isScanning)
 
                 cancelButton(title: "Abbrechen", fill: false)
+                Spacer(minLength: 0)
             }
         }
     }
 
     private func sasContent(code: String, deviceName: String) -> some View {
         VStack(alignment: .leading, spacing: 11) {
-            Text("SAS-Verifizierung erforderlich")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(ink)
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield.fill")
+                    .foregroundStyle(EcosysTheme.accent)
+                    .accessibilityHidden(true)
+                Text("SAS-Verifizierung erforderlich")
+                    .font(EcosysFont.headline)
+                    .foregroundStyle(ink)
+            }
             Text("Vergleiche diesen Code auf beiden Geräten (\(deviceName)). Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen.")
-                .font(.system(size: 12))
-                .foregroundStyle(ink.opacity(0.68))
+                .font(EcosysFont.footnote)
+                .foregroundStyle(EcosysTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Text(code)
-                .font(.system(size: 32, weight: .bold, design: .monospaced))
+                .font(EcosysFont.code)
                 .tracking(3)
+                .monospacedDigit()
                 .foregroundStyle(blue)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.vertical, 14)
+                .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                }
                 .accessibilityLabel("Sicherheitscode \(code)")
             Text("Eine bloße Geräteauswahl gilt nicht als Vertrauensentscheidung. Ohne übereinstimmenden Code wird keine Datei gesendet.")
-                .font(.system(size: 11))
-                .foregroundStyle(ink.opacity(0.58))
+                .font(EcosysFont.caption)
+                .foregroundStyle(EcosysTheme.faint)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button {
@@ -408,45 +425,67 @@ struct TransferView: View {
                     coordinator.rejectSAS()
                 } label: {
                     Text("Ablehnen")
-                        .font(.system(size: 14, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .foregroundStyle(.red)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: 15))
+
                 Button {
                     EcosysHaptics.tap()
                     coordinator.confirmSAS()
                 } label: {
                     Text("Code stimmt überein")
-                        .font(.system(size: 14, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 15))
             }
         }
     }
 
+    @ViewBuilder
     private func cancelButton(title: String, fill: Bool = true) -> some View {
+        if fill {
+            Button {
+                EcosysHaptics.tap()
+                coordinator.cancelTransfer()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "xmark.circle.fill")
+                    Text(title)
+                }
+            }
+            .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+        } else {
+            Button {
+                EcosysHaptics.tap()
+                coordinator.cancelTransfer()
+            } label: {
+                Text(title)
+                    .font(EcosysFont.button)
+                    .foregroundStyle(EcosysTheme.danger)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: EcosysTheme.touchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func actionButton(
+        _ title: String,
+        symbol: String,
+        foreground: Color = EcosysTheme.accent,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
             EcosysHaptics.tap()
-            coordinator.cancelTransfer()
+            action()
         } label: {
-            if fill {
-                actionLabel(title, symbol: "xmark.circle.fill")
-                    .foregroundStyle(.red)
-            } else {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.red)
-                    .padding(.vertical, 8)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: foreground))
     }
 
     private func shareNowButton() -> some View {
@@ -459,69 +498,13 @@ struct TransferView: View {
                 Text("Jetzt teilen")
                 Spacer(minLength: 0)
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(EcosysFont.captionStrong)
             }
-            .font(.system(size: 17, weight: .bold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 17)
-            .frame(maxWidth: .infinity)
-            .background(
-                LinearGradient(
-                    colors: EcosysTheme.primaryButtonGradient,
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
+            .font(EcosysFont.buttonLarge)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 18))
         .disabled(!bluetooth.canSend)
-        .opacity(bluetooth.canSend ? 1 : 0.55)
         .accessibilityHint("Startet die verschlüsselte Dateiübertragung an das ausgewählte Gerät.")
-    }
-
-    private func warningBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(orange)
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ink.opacity(0.85))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-    }
-
-    private func infoPill(_ text: String, symbol: String, color: Color) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(color)
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.opacity(0.78))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-    }
-
-    private func actionLabel(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-            Text(title)
-        }
-        .font(.system(size: 13, weight: .semibold))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 11)
-        .liquidGlass(cornerRadius: 14)
     }
 
     // MARK: - Incoming transfer card
@@ -534,14 +517,19 @@ struct TransferView: View {
 
         case .offer(let offer, let senderName):
             incomingContainer {
-                header(title: "Eingehendes Dateiangebot", symbol: "arrow.down.doc.fill", color: blue)
+                header(title: "Eingehendes Dateiangebot", symbol: "arrow.down.doc.fill", tone: .accent)
                 Text("Von \(senderName)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.62))
-                infoPill("\(offer.fileName) · \(formatBytes(Int64(offer.size)))", symbol: "doc.fill", color: blue)
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                EcosysBanner(
+                    text: "\(offer.fileName) · \(formatBytes(Int64(offer.size)))",
+                    symbol: "doc.fill",
+                    tone: .accent
+                )
                 Text("SHA-256: \(offer.sha256.prefix(16))…\nDie Datei wird erst nach deiner ausdrücklichen Annahme in Quarantäne geschrieben, vollständig geprüft und nur bei korrekter Größe und Prüfsumme nach „Received Files“ verschoben.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.6))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button {
@@ -549,33 +537,25 @@ struct TransferView: View {
                         coordinator.rejectIncomingOffer()
                     } label: {
                         Text("Ablehnen")
-                            .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                            .foregroundStyle(.red)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: 15))
                     Button {
                         EcosysHaptics.tap()
                         coordinator.acceptIncomingOffer()
                     } label: {
                         Text("Annehmen")
-                            .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                            .foregroundStyle(.white)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 15))
                 }
             }
 
         case .receiving(let offer, let receivedBytes):
             incomingContainer {
-                header(title: "Datei wird empfangen", symbol: "arrow.down.circle.fill", color: blue)
+                header(title: "Datei wird empfangen", symbol: "arrow.down.circle.fill", tone: .accent)
                 Text(offer.fileName)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(EcosysFont.bodyStrong)
                     .foregroundStyle(ink)
                 let total = max(1, Int64(offer.size))
                 let progress = min(max(Double(receivedBytes) / Double(total), 0), 1)
@@ -584,63 +564,59 @@ struct TransferView: View {
                     .tint(blue)
                 HStack {
                     Text("\(formatBytes(receivedBytes)) / \(formatBytes(Int64(offer.size)))")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(ink.opacity(0.62))
+                        .font(EcosysFont.captionMedium.monospacedDigit())
+                        .foregroundStyle(EcosysTheme.muted)
                     Spacer()
                     Text("\(Int((progress * 100).rounded(.down))) %")
-                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(ink.opacity(0.62))
+                        .font(EcosysFont.captionStrong.monospacedDigit())
+                        .foregroundStyle(EcosysTheme.muted)
+                        .contentTransition(.numericText())
                 }
                 Button {
                     EcosysHaptics.tap()
                     coordinator.cancelIncomingTransfer()
                 } label: {
-                    actionLabel("Empfang abbrechen", symbol: "xmark.circle.fill")
-                        .foregroundStyle(.red)
+                    HStack(spacing: 8) {
+                        Image(systemName: "xmark.circle.fill")
+                        Text("Empfang abbrechen")
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
             }
 
         case .saved(let fileName, _):
             incomingContainer {
-                header(title: "Datei gespeichert", symbol: "checkmark.shield.fill", color: green)
-                infoPill("\(fileName) wurde verifiziert und nach „Received Files“ verschoben. Die Quarantänedatei wurde entfernt.", symbol: "doc.badge.checkmark.fill", color: green)
-                Button {
-                    EcosysHaptics.tap()
+                header(title: "Datei gespeichert", symbol: "checkmark.shield.fill", tone: .success)
+                EcosysBanner(
+                    text: "\(fileName) wurde verifiziert und nach „Received Files“ verschoben. Die Quarantänedatei wurde entfernt.",
+                    symbol: "doc.badge.checkmark.fill",
+                    tone: .success
+                )
+                actionButton("Schließen", symbol: "xmark", foreground: ink) {
                     coordinator.dismissIncomingResult()
-                } label: {
-                    actionLabel("Schließen", symbol: "xmark")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(ink)
             }
 
         case .failed(let message):
             incomingContainer {
-                header(title: "Empfang fehlgeschlagen", symbol: "exclamationmark.triangle.fill", color: .red)
-                infoPill(message, symbol: "xmark.octagon.fill", color: .red)
-                Button {
-                    EcosysHaptics.tap()
+                header(title: "Empfang fehlgeschlagen", symbol: "exclamationmark.triangle.fill", tone: .danger)
+                EcosysBanner(text: message, symbol: "xmark.octagon.fill", tone: .danger)
+                actionButton("Schließen", symbol: "xmark", foreground: ink) {
                     coordinator.dismissIncomingResult()
-                } label: {
-                    actionLabel("Schließen", symbol: "xmark")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(ink)
             }
 
         case .cancelled:
             incomingContainer {
-                header(title: "Empfang abgebrochen", symbol: "xmark.circle.fill", color: orange)
-                infoPill("Die Quarantänedatei wurde gelöscht. Es wurde keine Datei gespeichert.", symbol: "trash.fill", color: orange)
-                Button {
-                    EcosysHaptics.tap()
+                header(title: "Empfang abgebrochen", symbol: "xmark.circle.fill", tone: .warning)
+                EcosysBanner(
+                    text: "Die Quarantänedatei wurde gelöscht. Es wurde keine Datei gespeichert.",
+                    symbol: "trash.fill",
+                    tone: .warning
+                )
+                actionButton("Schließen", symbol: "xmark", foreground: ink) {
                     coordinator.dismissIncomingResult()
-                } label: {
-                    actionLabel("Schließen", symbol: "xmark")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(ink)
             }
         }
     }
@@ -649,32 +625,23 @@ struct TransferView: View {
         VStack(alignment: .leading, spacing: 11) {
             content()
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlass(cornerRadius: 22)
+        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: coordinator.incomingState)
     }
 
-    private func header(title: String, symbol: String, color: Color) -> some View {
+    private func header(title: String, symbol: String, tone: EcosysTone) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(color)
+            EcosysIconTile(symbol: symbol, tone: tone, size: 38)
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(EcosysFont.headline)
                 .foregroundStyle(ink)
         }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Helpers
-
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
-            .tracking(1.5)
-            .foregroundStyle(ink.opacity(0.62))
-            .padding(.leading, 3)
-            .accessibilityAddTraits(.isHeader)
-    }
 
     private func formatBytes(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()
@@ -682,14 +649,12 @@ struct TransferView: View {
         return formatter.string(fromByteCount: max(0, bytes))
     }
 
-    private var stateColor: Color {
+    private var stateTone: EcosysTone {
         switch coordinator.state {
-        case .completed, .authenticated: return green
-        case .failed: return .red
-        case .cancelled: return orange
-        case .awaitingSAS, .connecting, .deviceSelected, .scanning, .claimed: return blue
-        case .transferring: return blue
-        case .idle: return blue
+        case .completed, .authenticated: return .success
+        case .failed: return .danger
+        case .cancelled, .awaitingSAS: return .warning
+        case .connecting, .deviceSelected, .scanning, .claimed, .transferring, .idle: return .accent
         }
     }
 
@@ -718,12 +683,12 @@ struct TransferView: View {
         }
     }
 
-    private func itemColor(_ state: TransferItemProgress.ItemState) -> Color {
+    private func itemTone(_ state: TransferItemProgress.ItemState) -> EcosysTone {
         switch state {
-        case .pending: return ink.opacity(0.35)
-        case .active: return blue
-        case .completed: return green
-        case .failed: return .red
+        case .pending: return .neutral
+        case .active: return .accent
+        case .completed: return .success
+        case .failed: return .danger
         }
     }
 

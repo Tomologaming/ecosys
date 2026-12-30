@@ -229,6 +229,48 @@ Android has no BLE transport and is therefore not reachable from iOS.
   the user picks files, selects a device, and taps „Jetzt teilen“ before any file byte is
   sent.
 
+## Design system
+
+- The iOS app, the Share Extension and the Live Activity share one visual language that
+  matches the Windows client (`windows/Ecosys.Windows/UI/Theme.cs`) and the Android app
+  (`android/app/src/main/res/values/colors.xml`, `dimens.xml`): deep emerald background
+  gradient with soft green/teal glow, clear glass cards, mint accent, teal send accent and
+  semantic success/warning/error tones.
+- `ios/Ecosys/EcosysTheme.swift` is the single source of tokens and shared building blocks
+  for the app and the Share Extension (the WidgetKit target does not compile this file and
+  keeps a local copy of the same palette):
+  - adaptive light/dark colours for text (`ink`, `muted`, `faint`), accents (`accent`,
+    `accentStrong`, `teal`, `onAccent`), surfaces (`surface`, `cardFill`, `cardFillStrong`,
+    `glassStroke`, `line`, `shadow`), gradients (`backgroundGradient`, `heroGradient`,
+    `cardGradient`, `primaryButtonGradient`, `sendButtonGradient`,
+    `disabledButtonGradient`) and tone surfaces/borders; text pairs meet WCAG AA contrast in
+    both appearances.
+  - `EcosysFont`: rounded relative text styles (Dynamic Type) instead of fixed point sizes.
+  - `liquidGlass(cornerRadius:)` / `ecosysCard(cornerRadius:)`: Liquid Glass on iOS 26 and
+    up, otherwise material plus emerald card gradient, top-lit border and soft shadow.
+  - `EcosysSectionLabel`, `EcosysBanner`, `EcosysIconTile`, `EcosysTone` and the button
+    styles `EcosysPrimaryButtonStyle` (mint gradient, dark text, 50 pt minimum height),
+    `EcosysSecondaryButtonStyle` and `EcosysDestructiveButtonStyle` (44 pt minimum touch
+    target).
+- `ContentView.swift` and `TransferView.swift` use the new look for hero, status, security,
+  file, clipboard, NFC, secure-text, nearby-device, known-peer, SAS-overlay and incoming /
+  outgoing transfer cards. All existing German texts and actions are unchanged; empty,
+  connected, progress, success, warning and error states use `EcosysBanner`/`EcosysTone`.
+- `ShareSheetTransferView.swift` uses the same tokens and components; the UIKit import
+  screen in `ShareViewController.swift` uses adaptive colours and Dynamic-Type-scaled fonts
+  (`UIFontMetrics`, `adjustsFontForContentSizeCategory`).
+- State changes animate with short spring/snappy transitions and numeric percent
+  transitions; when Reduce Motion is enabled, animations are disabled. Percentage and code
+  fields keep monospaced digits. Buttons keep light/medium/success/warning/error haptics.
+- Accessibility: section labels carry the header trait, combined rows/banners expose one
+  VoiceOver label, decorative icons are hidden, the SAS code and NFC buttons have explicit
+  labels/hints, and interactive controls are at least 44 pt tall.
+- Status: implemented in source only. No Xcode/Swift toolchain was available in the
+  workspace, so the Swift sources and project files were checked statically; the `build-ios`
+  workflow must compile the app, Share Extension and widget and run `EcosysTests`, and the
+  new look still needs a visual check on device/simulator in light and dark mode and with
+  larger text sizes.
+
 ## Live Activity and UI
 
 - New WidgetKit extension target `EcosysWidgets` with `TransferActivityAttributes`,
@@ -247,6 +289,10 @@ Android has no BLE transport and is therefore not reachable from iOS.
   übertragen, Transfer abgeschlossen, Transfer fehlgeschlagen, Transfer abgebrochen.
   Multi-file progress lists every item and its state. Incoming offers show accept/reject
   controls, receive progress, saved path status and errors.
+- The Live Activity uses the same dark emerald / mint palette (local `WidgetTheme` tokens):
+  emerald lock-screen background, mint progress bar, mint/teal status icons, rounded
+  Dynamic-Type-friendly fonts and a red-tinted cancel control; the Dynamic Island uses mint
+  accents and monospaced digits for the percent value.
 
 ## Security and error handling
 
