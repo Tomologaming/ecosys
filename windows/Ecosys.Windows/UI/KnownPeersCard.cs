@@ -26,7 +26,6 @@ internal sealed class KnownPeerRow : Control
             ControlStyles.ResizeRedraw,
             true);
         BackColor = Theme.Card;
-        Height = 72;
         TabStop = false;
         AccessibleRole = AccessibleRole.StaticText;
         AccessibleName = $"{peer.Name}. {Meta(peer, isConnected)}";
@@ -42,6 +41,8 @@ internal sealed class KnownPeerRow : Control
         toggle.AccessibleDescription = "Die lokale Freigabe ist eine UI-Erinnerung und kein kryptografischer Nachweis.";
         toggle.Click += (_, _) => TrustToggled?.Invoke(this, peer.Id);
         Controls.Add(toggle);
+        // OnSizeChanged raises OnResize; set the height only after toggle exists.
+        Height = 72;
         PositionToggle();
     }
 
@@ -75,6 +76,8 @@ internal sealed class KnownPeerRow : Control
 
     private void PositionToggle()
     {
+        if (toggle is null)
+            return;
         toggle.Location = new Point(Math.Max(8, Width - 16 - toggle.Width), (Height - toggle.Height) / 2);
     }
 

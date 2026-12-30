@@ -13,6 +13,7 @@ internal enum Glyph
     Settings,
     Search,
     Bluetooth,
+    Wlan,
     Lock,
     Check,
     Warning,
@@ -173,6 +174,12 @@ internal static class IconPainter
                 {
                     new PointF(12f, 20.8f), new PointF(17.2f, 16f), new PointF(7.2f, 7.7f)
                 });
+                break;
+
+            case Glyph.Wlan:
+                graphics.DrawArc(pen, 2.5f, 8.5f, 19f, 19f, 225f, 90f);
+                graphics.DrawArc(pen, 6.3f, 12.3f, 11.4f, 11.4f, 225f, 90f);
+                graphics.FillEllipse(brush, 10.8f, 16.2f, 2.4f, 2.4f);
                 break;
 
             case Glyph.Lock:

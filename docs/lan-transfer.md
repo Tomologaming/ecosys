@@ -54,9 +54,15 @@ credit is given because the feature was inspired by that project.
   `BluetoothManager` Noise state machine and `TransferCoordinator` as BLE. The existing
   pairing section shows the SAS code; incoming file offers use the existing acceptance UI.
 - The **Share Extension** (and the main app as sender) scans the local subnet and can pick a
-  `WLAN · schnelles lokales Netz` device entry. It connects as the Noise initiator; the
-  ready text reports `Sicheres Verbindung über WLAN hergestellt` (or `… über WLAN`). The
-  extension does not listen, so it is never shown as a receiver it cannot serve.
+  `WLAN · schnelles lokales Netz` device entry. WLAN entries are listed before Bluetooth
+  entries. It connects as the Noise initiator; the ready text reports `Sicheres Verbindung
+  über WLAN hergestellt` (or `… über WLAN`). The extension does not listen, so it is never
+  shown as a receiver it cannot serve.
+- If the first LAN scan finds nothing (for example because the iOS local-network permission
+  prompt was still open), it is retried once while the ten-second search is active.
+- Incoming progress is refreshed at most ten times per second and outgoing transfer state
+  is persisted at most once per second, instead of once per 32 KiB chunk, so fast WLAN
+  bursts do not spend the main thread on a view re-render or disk write per chunk.
 - The Share Extension always starts the search, even when Bluetooth is off. Receiving on
   iOS requires the main app to be active in the foreground; iOS may suspend a backgrounded
   app and its listener.
@@ -70,11 +76,21 @@ credit is given because the feature was inspired by that project.
   on startup) and a parallel subnet discovery in `ScanAsync`. Probe answers and inbound
   Noise responder sessions reuse the existing `NoisePairingCoordinator`, `ReadLoopAsync`
   framing and `FileTransferManager`.
-- LAN devices appear in the device list with the detail `WLAN · schnelles lokales Netz`
-  and an ID of the form `lan:<ip>:<port>`. Selecting one connects over TCP and starts the
-  Noise XX initiator; the existing pairing dialog shows the SAS code. The UI marks the
-  connection as WLAN and shows that transfers run quickly over WLAN instead of the slow
-  BLE hint.
+- LAN devices appear in the device list with the detail `WLAN · schnelles lokales Netz`,
+  a WLAN icon and an ID of the form `lan:<ip>:<port>`. They are listed before Bluetooth
+  entries. Selecting one connects over TCP and starts the Noise XX initiator; the existing
+  pairing dialog shows the SAS code. The UI marks the connection as WLAN and shows that
+  transfers run quickly over WLAN instead of the slow BLE hint.
+- There is no separate on/off switch for WLAN in the app: every scan searches WLAN and
+  Bluetooth together. The Settings page has a `WLAN-Einstellungen` button next to
+  `Bluetooth-Einstellungen` that opens the Windows Wi-Fi settings (`ms-settings:network-wifi`).
+- The subnet scan prefers physical Wi-Fi/Ethernet adapters over VPN or virtual adapters,
+  so those cannot push the real LAN out of the four probed candidates.
+- Fixed the crash that appeared as soon as a scan returned a device:
+  `NullReferenceException` in `DeviceRow.PositionButton` (and the same latent pattern in
+  `KnownPeerRow.PositionToggle`). `Height` was set in the constructor before the button
+  field was assigned, and `OnSizeChanged` raises `OnResize`, which positions the button.
+  The height is now set after the button exists and the positioning methods are null-safe.
 - Windows Firewall may ask for permission the first time the app listens. Allow Ecosys on
   **private networks**. If the network profile is Public, inbound connections and discovery
   can be blocked; Windows and the other device must also reach each other (no client/AP
@@ -98,6 +114,11 @@ credit is given because the feature was inspired by that project.
 
 ## Verification
 
+- Follow-up fixes (WLAN-first list, Windows WLAN button, crash fix, iOS scan retry and
+  progress throttling): Windows project builds locally with 0 warnings and 0 errors; CI
+  `build` (Windows including self-test) and `build-ios` (Xcode build and unit tests) passed
+  on commit `a11eb3a`. The crash fix addresses the reported `DeviceRow.PositionButton`
+  exception; physical-device validation and speed measurement are still pending.
 - Rust-free Swift codec/parser tests are in `ios/EcosysTests/BLEFragmentationTests.swift`
   (`testLANStreamCodecFramesAndReassemblesAcrossChunks`,
   `testLANStreamCodecRejectsEmptyLengthPrefix`,

@@ -94,7 +94,6 @@ internal sealed class DeviceRow : Control
             ControlStyles.ResizeRedraw,
             true);
         BackColor = Theme.Card;
-        Height = 74;
         TabStop = false;
         AccessibleRole = AccessibleRole.StaticText;
         AccessibleName = $"{device.Name}, {device.Detail}";
@@ -106,11 +105,17 @@ internal sealed class DeviceRow : Control
         connectButton.AccessibleDescription = "Startet den sicheren Verbindungsaufbau zu diesem Gerät.";
         connectButton.Click += (_, _) => ConnectRequested?.Invoke(this, this.device);
         Controls.Add(connectButton);
+        // OnSizeChanged raises OnResize, which positions the button. Set the
+        // height only after connectButton exists; otherwise returning scan
+        // results threw NullReferenceException in PositionButton.
+        Height = 74;
         PositionButton();
     }
 
     private void PositionButton()
     {
+        if (connectButton is null)
+            return;
         connectButton.Location = new Point(Math.Max(8, Width - 16 - connectButton.Width), (Height - connectButton.Height) / 2);
     }
 
@@ -144,7 +149,8 @@ internal sealed class DeviceRow : Control
             graphics.FillPath(badgeFill, badgePath);
             graphics.DrawPath(badgeBorder, badgePath);
         }
-        IconPainter.Draw(graphics, Glyph.Bluetooth, new RectangleF(badgeRect.X + 9, badgeRect.Y + 9, badge - 18, badge - 18), Theme.Accent);
+        var rowGlyph = device.Id.StartsWith("lan:", StringComparison.Ordinal) ? Glyph.Wlan : Glyph.Bluetooth;
+        IconPainter.Draw(graphics, rowGlyph, new RectangleF(badgeRect.X + 9, badgeRect.Y + 9, badge - 18, badge - 18), Theme.Accent);
 
         var textX = 68;
         var textWidth = Math.Max(40, connectButton.Left - textX - 14);

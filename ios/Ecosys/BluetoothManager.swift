@@ -278,25 +278,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         lanListener?.start()
         status = serviceFiltered ? "Suche nach Ecosys-Geräten in der Nähe…" : "Suche nach Ecosys-Geräten…"
         // WLAN discovery runs in parallel and also works when Bluetooth is off.
-        LANDiscovery.scan { [weak self] peers in
-            guard let self, self.isScanning, self.scanGeneration == generation else { return }
-            var added = false
-            for peer in peers {
-                if self.devices.contains(where: { $0.lanHost == peer.host && $0.lanPort == peer.port }) {
-                    continue
-                }
-                self.devices.append(EcosysDevice(
-                    lanHost: peer.host,
-                    lanPort: peer.port,
-                    name: peer.name,
-                    detail: "WLAN · schnelles lokales Netz"
-                ))
-                added = true
-            }
-            if added {
-                self.status = "\(self.devices.count) Gerät(e) gefunden"
-            }
-        }
+        scanLAN(generation: generation, allowRetry: true)
         if central.state == .poweredOn {
             scanUsesServiceFilter = serviceFiltered
             central.stopScan()
@@ -313,6 +295,42 @@ final class BluetoothManager: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, self.isScanning, self.scanGeneration == generation else { return }
             self.stopScan()
+        }
+    }
+
+    /// Probes the local network and lists WLAN entries before Bluetooth entries,
+    /// so a fast local peer is not hidden behind its slow BLE advertisement.
+    private func scanLAN(generation: Int, allowRetry: Bool) {
+        LANDiscovery.scan { [weak self] peers in
+            guard let self, self.isScanning, self.scanGeneration == generation else { return }
+            var added = false
+            for peer in peers {
+                if self.devices.contains(where: { $0.lanHost == peer.host && $0.lanPort == peer.port }) {
+                    continue
+                }
+                self.devices.append(EcosysDevice(
+                    lanHost: peer.host,
+                    lanPort: peer.port,
+                    name: peer.name,
+                    detail: "WLAN · schnelles lokales Netz"
+                ))
+                added = true
+            }
+            if added {
+                // Stable partition: WLAN first, Bluetooth entries keep their order.
+                let wlan = self.devices.filter { $0.lanHost != nil }
+                let bluetooth = self.devices.filter { $0.lanHost == nil }
+                self.devices = wlan + bluetooth
+                self.status = "\(self.devices.count) Gerät(e) gefunden"
+            }
+            // The first scan can coincide with the iOS local-network permission
+            // prompt. If nothing was found, probe once more while the search runs.
+            if allowRetry && peers.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    guard let self, self.isScanning, self.scanGeneration == generation else { return }
+                    self.scanLAN(generation: generation, allowRetry: false)
+                }
+            }
         }
     }
 
