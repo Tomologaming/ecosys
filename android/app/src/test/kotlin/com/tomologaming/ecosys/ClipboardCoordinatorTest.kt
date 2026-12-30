@@ -120,6 +120,7 @@ class ClipboardCoordinatorTest {
 
         assertNotNull(h.coordinator.onRemoteSet(ClipboardSync.FORMAT, update.text, update.hash, update.bytes))
         assertEquals(listOf("von windows"), h.applied)
+        h.coordinator.onRemoteState(true, ClipboardSync.MAX_CHARS)
         assertEquals(ClipboardSendResult.IGNORED, h.coordinator.pollLocalClipboard("von windows"))
     }
 
