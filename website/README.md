@@ -38,5 +38,5 @@ Noise-XX-Sitzung nicht für Dateiübertragungen verwendet werden.
 ## Dokumentation
 
 Die Mintlify-Dokumentation wird aus `docs.json`, `de/` und `en/` im Repository
-veröffentlicht. Die öffentliche Mintlify-Domain ist im Repository nicht hinterlegt;
-die Website verlinkt deshalb auf die Doku-Quellen auf GitHub.
+veröffentlicht und ist unter https://ecosys.devs.surf/ erreichbar (Deutsch: `/de`,
+Englisch: `/en`). Die Website und `/web` verlinken direkt darauf.
