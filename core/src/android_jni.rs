@@ -192,6 +192,18 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSendPairCo
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeSendPairRejection(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let output = with_pending(handle, |pending| pending.send_pair_rejection().ok())??;
+        Some(byte_array(&mut env, &output))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeReceivePairConfirmation(
     mut env: JNIEnv,
     _this: JObject,

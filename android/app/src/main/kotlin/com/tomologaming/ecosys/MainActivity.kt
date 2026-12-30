@@ -1070,7 +1070,7 @@ class MainActivity : ComponentActivity() {
                 }
                 content.addView(
                     label(
-                        "Vergleiche diesen Sicherheitscode mit dem anderen Gerät. Fahre nur fort, wenn beide Geräte denselben Code anzeigen.",
+                        "Vergleiche diesen Sicherheitscode mit dem anderen Gerät. Beide Geräte müssen denselben Code anzeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.",
                         R.dimen.text_small,
                         color(R.color.ecosys_muted)
                     ).apply { setLineSpacing(3.dp.toFloat(), 1f) }

@@ -154,6 +154,8 @@ impl NoiseHandshake {
             pairing_code,
             local_confirmed: false,
             remote_confirmed: false,
+            local_rejected: false,
+            remote_rejected: false,
         })
     }
 }
@@ -165,6 +167,8 @@ pub struct PendingSession {
     pairing_code: PairingCode,
     local_confirmed: bool,
     remote_confirmed: bool,
+    local_rejected: bool,
+    remote_rejected: bool,
 }
 
 impl PendingSession {
@@ -179,7 +183,7 @@ impl PendingSession {
     /// Send the encrypted CONFIRM_PAIR control message only after the local
     /// user has compared and approved the SAS on both screens.
     pub fn send_pair_confirmation(&mut self, local_user_confirmed: bool) -> Result<Vec<u8>, CoreError> {
-        if !local_user_confirmed || self.local_confirmed {
+        if !local_user_confirmed || self.local_confirmed || self.local_rejected || self.remote_rejected {
             return Err(CoreError::PairingNotConfirmed);
         }
         let mut ciphertext = [0u8; 64];
@@ -188,20 +192,42 @@ impl PendingSession {
         Ok(ciphertext[..length].to_vec())
     }
 
-    /// Accept only an authenticated, encrypted CONFIRM_PAIR message from the
-    /// remote peer. Arbitrary booleans from a platform shell cannot authorize
-    /// a new peer.
+    /// Send an encrypted REJECT_PAIR control message so the remote device
+    /// aborts immediately when the local user rejects the SAS or the codes
+    /// do not match. Rejection is terminal for this pending session.
+    pub fn send_pair_rejection(&mut self) -> Result<Vec<u8>, CoreError> {
+        if self.local_confirmed || self.local_rejected || self.remote_rejected {
+            return Err(CoreError::InvalidState);
+        }
+        let mut ciphertext = [0u8; 64];
+        let length = self.transport.write_message(&[0x03], &mut ciphertext)?;
+        self.local_rejected = true;
+        Ok(ciphertext[..length].to_vec())
+    }
+
+    /// Accept only an authenticated, encrypted CONFIRM_PAIR or REJECT_PAIR
+    /// message from the remote peer. Arbitrary booleans from a platform shell
+    /// cannot authorize or reject a pending pairing.
     pub fn receive_pair_confirmation(&mut self, ciphertext: &[u8]) -> Result<(), CoreError> {
-        if self.remote_confirmed || ciphertext.is_empty() || ciphertext.len() > 64 {
+        if self.remote_confirmed || self.remote_rejected || ciphertext.is_empty() || ciphertext.len() > 64 {
             return Err(CoreError::InvalidState);
         }
         let mut plaintext = [0u8; 64];
         let length = self.transport.read_message(ciphertext, &mut plaintext)?;
-        if length != 1 || plaintext[0] != 0x02 {
+        if length != 1 {
             return Err(CoreError::PairingNotConfirmed);
         }
-        self.remote_confirmed = true;
-        Ok(())
+        match plaintext[0] {
+            0x02 => {
+                self.remote_confirmed = true;
+                Ok(())
+            }
+            0x03 => {
+                self.remote_rejected = true;
+                Err(CoreError::PairingRejected)
+            }
+            _ => Err(CoreError::PairingNotConfirmed),
+        }
     }
 
     /// Known keys may proceed without a new prompt. Unknown keys are persisted
@@ -211,6 +237,9 @@ impl PendingSession {
         self,
         trust_store: &mut dyn TrustStore,
     ) -> Result<SecureSession, CoreError> {
+        if self.local_rejected || self.remote_rejected {
+            return Err(CoreError::PairingRejected);
+        }
         let already_trusted = trust_store.contains(&self.remote_static_key)?;
         if !already_trusted {
             if !(self.local_confirmed && self.remote_confirmed) {
@@ -339,6 +368,47 @@ mod tests {
         pending.send_pair_confirmation(true).unwrap();
         let result = pending.authorize(&mut store);
         assert!(matches!(result, Err(CoreError::PairingNotConfirmed)));
+    }
+
+    #[test]
+    fn encrypted_rejection_aborts_both_sides_and_blocks_authorization() {
+        let (mut initiator_pending, mut responder_pending) = complete_handshake();
+        let rejection = responder_pending.send_pair_rejection().unwrap();
+        assert!(matches!(
+            responder_pending.send_pair_confirmation(true),
+            Err(CoreError::PairingNotConfirmed)
+        ));
+        assert!(matches!(
+            initiator_pending.receive_pair_confirmation(&rejection),
+            Err(CoreError::PairingRejected)
+        ));
+
+        let mut initiator_store = InMemoryTrustStore::default();
+        let mut responder_store = InMemoryTrustStore::default();
+        assert!(matches!(
+            initiator_pending.authorize(&mut initiator_store),
+            Err(CoreError::PairingRejected)
+        ));
+        assert!(matches!(
+            responder_pending.authorize(&mut responder_store),
+            Err(CoreError::PairingRejected)
+        ));
+    }
+
+    #[test]
+    fn one_sided_confirmation_cannot_survive_remote_rejection() {
+        let (mut initiator_pending, mut responder_pending) = complete_handshake();
+        let _ = initiator_pending.send_pair_confirmation(true).unwrap();
+        let rejection = responder_pending.send_pair_rejection().unwrap();
+        assert!(matches!(
+            initiator_pending.receive_pair_confirmation(&rejection),
+            Err(CoreError::PairingRejected)
+        ));
+        let mut initiator_store = InMemoryTrustStore::default();
+        assert!(matches!(
+            initiator_pending.authorize(&mut initiator_store),
+            Err(CoreError::PairingRejected)
+        ));
     }
 
     #[test]

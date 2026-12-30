@@ -41,6 +41,8 @@ pub enum CoreError {
     MissingRemoteStatic,
     #[error("pairing requires confirmation by both users")]
     PairingNotConfirmed,
+    #[error("pairing was rejected by a peer")]
+    PairingRejected,
     #[error("message exceeds the protocol size limit")]
     MessageTooLarge,
     #[error("invalid application message")]

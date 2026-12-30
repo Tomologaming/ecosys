@@ -286,7 +286,7 @@ internal sealed class PairingDialog : EcosysDialog
         };
         var body = new Label
         {
-            Text = "Öffne Ecosys auf dem anderen Gerät und vergleiche die Anzeige. Fahre nur fort, wenn beide Geräte exakt denselben Code zeigen.",
+            Text = "Öffne Ecosys auf dem anderen Gerät und vergleiche die Anzeige. Beide Geräte müssen exakt denselben Code zeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.",
             Font = Theme.Body,
             ForeColor = Theme.Muted,
             BackColor = Color.Transparent,

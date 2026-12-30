@@ -54,6 +54,10 @@ int32_t ecosys_ios_pending_send_confirmation(
     uint8_t local_confirmed,
     EcosysIOSBuffer *output
 );
+int32_t ecosys_ios_pending_send_rejection(
+    EcosysIOSPending *handle,
+    EcosysIOSBuffer *output
+);
 int32_t ecosys_ios_pending_receive_confirmation(
     EcosysIOSPending *handle,
     const uint8_t *message,

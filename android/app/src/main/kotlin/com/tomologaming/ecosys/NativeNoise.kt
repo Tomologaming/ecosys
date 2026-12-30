@@ -27,6 +27,7 @@ class NativeNoise {
     private external fun nativePendingPairingCode(handle: Long): String?
     private external fun nativePendingRemoteStaticKey(handle: Long): ByteArray?
     private external fun nativeSendPairConfirmation(handle: Long, approved: Boolean): ByteArray?
+    private external fun nativeSendPairRejection(handle: Long): ByteArray?
     private external fun nativeReceivePairConfirmation(handle: Long, message: ByteArray): Boolean
     private external fun nativeAuthorize(handle: Long, trustedKeysFlat: ByteArray): Long
     private external fun nativeSessionRemoteStaticKey(handle: Long): ByteArray?
@@ -170,6 +171,15 @@ class NativeNoise {
         fun sendPairConfirmation(approved: Boolean): ByteArray = try {
             owner.nativeSendPairConfirmation(requireHandle(), approved)
                 ?: error("Local pairing confirmation was rejected.")
+        } catch (error: Throwable) {
+            close()
+            throw error
+        }
+
+        @Synchronized
+        fun sendPairRejection(): ByteArray = try {
+            owner.nativeSendPairRejection(requireHandle())
+                ?: error("Local pairing rejection could not be sent.")
         } catch (error: Throwable) {
             close()
             throw error

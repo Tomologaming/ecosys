@@ -67,9 +67,10 @@ internal object NoiseRfcommHandshake {
                 gate.onKnownPeerKeyMatched()
             } else {
                 gate.onPairingPending()
-                check(requestApproval(pending.pairingCode())) {
-                    val rejection = pending.sendPairConfirmation(false)
-                    writeMessage(output, rejection)
+                if (!requestApproval(pending.pairingCode())) {
+                    // Tell the remote side explicitly that pairing was rejected so
+                    // both devices abort instead of waiting for the timeout.
+                    runCatching { writeMessage(output, pending.sendPairRejection()) }
                     throw SecurityException("Noise pairing was rejected locally.")
                 }
                 gate.onPairingApproved()
