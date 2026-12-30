@@ -144,7 +144,7 @@ struct NfcToken: Equatable, Sendable {
         } else {
             guard sas == sendSAS else { return nil }
         }
-        let expected = macHex(kind: kind, fingerprint: fingerprint, sas: sas, nonceHex: nonceHex)
+        let expected = NfcToken.macHex(kind: kind, fingerprint: fingerprint, sas: sas, nonceHex: nonceHex)
         guard constantTimeEquals(macHex, expected) else { return nil }
         return NfcToken(
             kind: kind,
