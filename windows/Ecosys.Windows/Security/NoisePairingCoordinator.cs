@@ -22,6 +22,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
     private NativeNoise.NoiseSecureSession? session;
     private bool localConfirmed;
     private bool remoteConfirmed;
+    private string? peerDeviceId;
     private bool disposed;
 
     public event EventHandler<string>? StatusChanged;
@@ -31,6 +32,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
     public event Action<ReadOnlyMemory<byte>>? SecurePayloadReceived;
 
     public bool IsAuthenticated => session is not null;
+    /// <summary>Noise-key-bound `noise-...` ID of the authenticated peer, or null before authentication.</summary>
+    public string? PeerDeviceId => session is not null ? peerDeviceId : null;
 
     public NoisePairingCoordinator(
         NativeNoise core,
@@ -311,6 +314,23 @@ internal sealed class NoisePairingCoordinator : IDisposable
             // managed copy of the remote static key immediately.
             completing.Dispose();
         }
+        peerDeviceId = null;
+        byte[]? remoteKey = null;
+        try
+        {
+            remoteKey = session.RemoteStaticKey;
+            peerDeviceId = NativeNoise.DeriveDeviceId(remoteKey);
+        }
+        catch
+        {
+            // The session stays authenticated; clipboard consent simply waits for
+            // the peer's first validated application frame instead.
+        }
+        finally
+        {
+            if (remoteKey is not null)
+                CryptographicOperations.ZeroMemory(remoteKey);
+        }
         gate.OnAuthenticatedAfterNoiseCore();
         timeout?.Cancel();
         Report("Noise XX und gegenseitige Gerätebestätigung erfolgreich.");
@@ -381,6 +401,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
         localConfirmed = false;
         remoteConfirmed = false;
         initiatorRole = false;
+        peerDeviceId = null;
     }
 
     public async Task AbortAsync()

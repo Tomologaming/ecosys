@@ -23,7 +23,8 @@ class BluetoothTransport internal constructor(
     private val noiseIdentity: NoiseIdentityMaterial?,
     private val identityStore: NoiseIdentityStore?,
     private val requestPairingApproval: (String) -> Boolean,
-    private val onMessageReceived: (ByteArray) -> Unit = {}
+    private val onMessageReceived: (ByteArray) -> Unit = {},
+    private val onPeerAuthenticated: (String) -> Unit = {}
 ) {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
@@ -37,6 +38,10 @@ class BluetoothTransport internal constructor(
     private val writeLock = Any()
 
     @Volatile var peerName: String? = null
+        private set
+
+    /** Noise-bound `noise-...` ID of the authenticated peer; cleared when the session ends. */
+    @Volatile var authenticatedPeerDeviceId: String? = null
         private set
 
     val isConnected: Boolean
@@ -125,8 +130,14 @@ class BluetoothTransport internal constructor(
                     established.close()
                     return@thread
                 }
+                val peerId = core.deviceIdFromStaticKey(established.remoteStaticKey())
+                    ?: throw IllegalStateException("Authenticated peer device ID is unavailable.")
                 secureSession = established
+                authenticatedPeerDeviceId = peerId
                 sessionGate.onApplicationFramesReady()
+                // Runs only after the frame gate is open, so an allowlisted peer can announce
+                // clipboard.state immediately through the authenticated send path.
+                onPeerAuthenticated(peerId)
                 onState("Noise XX authentifiziert · verschlüsselte RFCOMM-Frames bereit")
                 readLoop(connected)
             } catch (t: Throwable) {
@@ -224,6 +235,7 @@ class BluetoothTransport internal constructor(
     }
 
     private fun closeSession() {
+        authenticatedPeerDeviceId = null
         runCatching { secureSession?.close() }
         secureSession = null
     }

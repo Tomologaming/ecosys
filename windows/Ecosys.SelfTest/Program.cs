@@ -381,6 +381,9 @@ Check("null text is rejected", ClipboardSync.Create(null) is null);
 Check("empty text is rejected", ClipboardSync.Create("") is null);
 Check("text over the limit is rejected", ClipboardSync.Create(new string('a', ClipboardSync.MaxChars + 1)) is null);
 Check("text at the limit is accepted", ClipboardSync.Create(new string('a', ClipboardSync.MaxChars)) is not null);
+var emojiAtLimit = ClipboardSync.Create(string.Concat(Enumerable.Repeat("😀", ClipboardSync.MaxChars)));
+Check("the limit counts Unicode code points, not UTF-16 units", emojiAtLimit is not null && emojiAtLimit.Bytes == ClipboardSync.MaxChars * 4);
+Check("code points over the limit are rejected", ClipboardSync.Create(string.Concat(Enumerable.Repeat("😀", ClipboardSync.MaxChars + 1))) is null);
 
 var hallo = ClipboardSync.Create("hallo")!;
 Check("valid payload is accepted", ClipboardSync.Accept("hallo", hallo.Hash, hallo.Bytes) == hallo);
@@ -419,6 +422,95 @@ sync.SetEnabled(true);
 CheckEqual("re-enabling forgets the send cache", "hallo", sync.Outgoing("hallo")?.Text);
 sync.AllowResend();
 CheckEqual("explicit resend pushes the same value again", "hallo", sync.Outgoing("hallo")?.Text);
+
+// ------------------------------------------------- clipboard peer consent
+var peerIdA = "noise-" + new string('a', 64);
+var peerIdB = "noise-" + new string('b', 64);
+var clipStore = new ClipboardPeerStore();
+Check("clipboard allowlist starts empty", !clipStore.IsAllowed(peerIdA));
+Check("legacy display ids are rejected for clipboard consent", !clipStore.SetAllowed("android-1", true) && !clipStore.IsAllowed("android-1"));
+Check("malformed noise ids are rejected", !clipStore.SetAllowed("noise-ABC", true));
+Check("a key-bound authenticated peer can be allowlisted", clipStore.SetAllowed(peerIdA, true));
+Check("allowlisting twice reports no change", !clipStore.SetAllowed(peerIdA, true));
+Check("another peer stays disallowed", !clipStore.IsAllowed(peerIdB));
+Check("forgetting a peer reports a change", clipStore.SetAllowed(peerIdA, false));
+Check("forgetting a peer twice reports no change", !clipStore.SetAllowed(peerIdA, false));
+Check("forgetting keeps other peers disallowed", !clipStore.IsAllowed(peerIdB));
+clipStore.SetAllowed(peerIdA, true);
+
+Check("damaged clipboard allowlist decodes to empty", ClipboardPeerStore.Decode("{nope").Count == 0);
+Check("wrong clipboard allowlist version decodes to empty", ClipboardPeerStore.Decode("{\"version\":2,\"peers\":[]}").Count == 0);
+Check("invalid clipboard allowlist entry fails closed", ClipboardPeerStore.Decode("{\"version\":1,\"peers\":[\"android-1\"]}").Count == 0);
+
+var clipboardStoreRoot = Path.Combine(Path.GetTempPath(), "ecosys-clipboard-selftest-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(clipboardStoreRoot);
+var clipboardStorePath = Path.Combine(clipboardStoreRoot, "clipboard-peers.json");
+var persistedClipboardStore = ClipboardPeerStore.Open(clipboardStorePath);
+Check("clipboard allowlist creates its file", persistedClipboardStore.SetAllowed(peerIdA, true) && File.Exists(clipboardStorePath));
+var reloadedClipboardStore = ClipboardPeerStore.Open(clipboardStorePath);
+Check("clipboard allowlist survives a restart", reloadedClipboardStore.IsAllowed(peerIdA) && !reloadedClipboardStore.IsAllowed(peerIdB));
+Check("clipboard allowlist stores only peer ids", reloadedClipboardStore.Peers.Count == 1 && reloadedClipboardStore.Peers.First() == peerIdA);
+var corruptClipboardPath = Path.Combine(clipboardStoreRoot, "corrupt.json");
+File.WriteAllText(corruptClipboardPath, "{nope");
+var corruptClipboardStore = ClipboardPeerStore.Open(corruptClipboardPath);
+Check("corrupt clipboard allowlist fails closed to empty", corruptClipboardStore.Peers.Count == 0 && !corruptClipboardStore.IsAllowed(peerIdA));
+try { Directory.Delete(clipboardStoreRoot, recursive: true); } catch { /* Best effort cleanup of test-only files. */ }
+
+// ------------------------------------------------- clipboard coordinator
+var coordStore = new ClipboardPeerStore();
+coordStore.SetAllowed(peerIdA, true);
+var coordinator = new ClipboardCoordinator(coordStore);
+Check("clipboard coordinator is idle before authentication", !coordinator.SessionReady && coordinator.PrepareAutoSend("hallo").Block == ClipboardSendBlock.NoSession);
+Check("clipboard consent cannot be toggled without a session", !coordinator.CanToggle && !coordinator.Toggle(out _));
+
+coordinator.SetSession(true);
+Check("peer is unknown until a validated frame arrives", !coordinator.CanToggle && !coordinator.PeerAllowed && coordinator.PrepareManualSend("hallo").Block == ClipboardSendBlock.NoSession);
+Check("attaching the allowlisted peer enables sharing", coordinator.AttachPeer(peerIdA) && coordinator.PeerAllowed && coordinator.SharingEnabled);
+Check("invalid peer ids are ignored", !coordinator.AttachPeer("android-1") && coordinator.PeerDeviceId == peerIdA);
+Check("remote clipboard starts disabled", !coordinator.RemoteEnabled && coordinator.PrepareAutoSend("hallo").Block == ClipboardSendBlock.RemoteDisabled);
+Check("manual send also waits for remote consent", coordinator.PrepareManualSend("hallo").Block == ClipboardSendBlock.RemoteDisabled);
+
+Check("remote consent is tracked", coordinator.HandleRemoteState(true, ClipboardSync.MaxChars) && coordinator.RemoteEnabled);
+var autoFirst = coordinator.PrepareAutoSend("hallo");
+Check("first clipboard value passes all gates", autoFirst.CanSend && autoFirst.Update?.Text == "hallo");
+Check("unchanged value is not auto-sent twice", coordinator.PrepareAutoSend("hallo").Block == ClipboardSendBlock.NotSendable);
+var manualRepeat = coordinator.PrepareManualSend("hallo");
+Check("explicit send resends the same local value", manualRepeat.CanSend && manualRepeat.Update?.Text == "hallo");
+
+var fromPeer = ClipboardSync.Create("von ios")!;
+Check("non-text clipboard formats are ignored", !coordinator.HandleIncomingSet("image/png", fromPeer.Text, fromPeer.Hash, fromPeer.Bytes, out var ignoredFormat) && ignoredFormat is null);
+Check("valid clipboard.set from the allowed peer is applied", coordinator.HandleIncomingSet(ClipboardSync.Format, fromPeer.Text, fromPeer.Hash, fromPeer.Bytes, out var appliedFromPeer) && appliedFromPeer == fromPeer);
+Check("applied remote value is not auto-sent back", coordinator.PrepareAutoSend("von ios").Block == ClipboardSendBlock.NotSendable);
+var manualRemote = coordinator.PrepareManualSend("von ios");
+Check("explicit send can resend a value just received from the peer", manualRemote.CanSend && manualRemote.Update == fromPeer);
+coordinator.OnSendFailed();
+Check("a failed manual resend keeps echo suppression for the remote value", coordinator.PrepareAutoSend("von ios").Block == ClipboardSendBlock.NotSendable);
+Check("the user can explicitly retry the remote value after a failure", coordinator.PrepareManualSend("von ios").CanSend);
+Check("tampered incoming hash is ignored", !coordinator.HandleIncomingSet(ClipboardSync.Format, "fremd", "sha256:0000000000000000", 5, out _));
+Check("a new local value still auto-sends", coordinator.PrepareAutoSend("lokal").CanSend);
+
+Check("remote limit blocks oversized automatic values", coordinator.HandleRemoteState(true, 4) && coordinator.PrepareAutoSend("12345").Block == ClipboardSendBlock.TooLarge);
+Check("empty manual send is rejected", coordinator.PrepareManualSend("").Block == ClipboardSendBlock.Empty);
+coordinator.HandleRemoteState(true, ClipboardSync.MaxChars);
+
+Check("toggle off changes consent and requests a state message", coordinator.Toggle(out var offState) && offState is { Enabled: false } && !coordinator.PeerAllowed && !coordinator.SharingEnabled);
+Check("disabled peer cannot auto-send", coordinator.PrepareAutoSend("neu").Block == ClipboardSendBlock.PeerNotAllowed);
+Check("disabled peer cannot apply clipboard.set", !coordinator.HandleIncomingSet(ClipboardSync.Format, fromPeer.Text, fromPeer.Hash, fromPeer.Bytes, out _));
+Check("toggle on restores consent and requests a state message", coordinator.Toggle(out var onState) && onState is { Enabled: true } && coordinator.PeerAllowed && coordinator.SharingEnabled);
+Check("re-enabled sharing forgets the previous send cache", coordinator.PrepareAutoSend("hallo").CanSend);
+
+coordinator.SetSession(false);
+Check("session end clears clipboard state but keeps the allowlist", !coordinator.SessionReady && !coordinator.PeerAllowed && !coordinator.RemoteEnabled && coordinator.PeerDeviceId is null && coordStore.IsAllowed(peerIdA));
+coordinator.SetSession(true);
+coordinator.AttachPeer(peerIdA);
+Check("reconnected allowlisted peer needs a fresh remote state", coordinator.PeerAllowed && !coordinator.RemoteEnabled && coordinator.PrepareAutoSend("hallo").Block == ClipboardSendBlock.RemoteDisabled);
+
+var otherCoordinator = new ClipboardCoordinator(coordStore);
+otherCoordinator.SetSession(true);
+otherCoordinator.AttachPeer(peerIdB);
+Check("a non-allowlisted peer is not shared with", !otherCoordinator.PeerAllowed && otherCoordinator.PrepareAutoSend("hallo").Block == ClipboardSendBlock.PeerNotAllowed);
+otherCoordinator.HandleRemoteState(true, ClipboardSync.MaxChars);
+Check("non-allowlisted peer cannot apply clipboard.set", !otherCoordinator.HandleIncomingSet(ClipboardSync.Format, fromPeer.Text, fromPeer.Hash, fromPeer.Bytes, out _));
 
 // ------------------------------------------------------------- envelopes
 var message = EcosysMessage.ClipboardSet("windows-abc", hallo);

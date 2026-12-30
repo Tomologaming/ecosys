@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @StateObject private var bluetooth: BluetoothManager
     @StateObject private var transferCoordinator: ShareTransferCoordinator
+    @StateObject private var clipboard: ClipboardCoordinator
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @State private var draftMessage = ""
     @State private var isFileImporterPresented = false
@@ -18,6 +19,7 @@ struct ContentView: View {
         let manager = BluetoothManager()
         _bluetooth = StateObject(wrappedValue: manager)
         _transferCoordinator = StateObject(wrappedValue: ShareTransferCoordinator(bluetooth: manager))
+        _clipboard = StateObject(wrappedValue: ClipboardCoordinator(bluetooth: manager))
     }
 
     private let ink = EcosysTheme.ink
@@ -34,6 +36,7 @@ struct ContentView: View {
                     statusCard
                     TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
                     fileSendSection
+                    clipboardSection
                     securityCard
                     deviceCard
                     if !transferCoordinator.isTransferFlowActive {
@@ -51,10 +54,14 @@ struct ContentView: View {
         .tint(blue)
         .onAppear {
             transferCoordinator.handleScenePhaseActive()
+            clipboard.setActive(true)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 transferCoordinator.handleScenePhaseActive()
+                clipboard.setActive(true)
+            } else {
+                clipboard.setActive(false)
             }
         }
         .onOpenURL(perform: handleOpenURL)
@@ -65,6 +72,92 @@ struct ContentView: View {
             onCompletion: handleFileSelection
         )
         .overlay { pairingOverlay }
+    }
+
+    // MARK: - Encrypted text clipboard
+
+    private var clipboardSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionLabel("ZWISCHENABLAGE")
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: Binding(
+                    get: { clipboard.isSharingEnabled },
+                    set: { clipboard.setSharing($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Zwischenablage teilen")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ink)
+                        Text("Nur Text · verschlüsselt · nur für dieses gekoppelte Gerät")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ink.opacity(0.58))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(blue)
+                .disabled(!clipboard.canConfigureSharing)
+                .opacity(clipboard.canConfigureSharing ? 1 : 0.6)
+                .accessibilityHint("Erlaubt das Teilen der Text-Zwischenablage mit dem aktuell authentifizierten gekoppelten Gerät.")
+
+                Text(clipboard.statusText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ink.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button {
+                    tapHaptic()
+                    clipboard.sendNow()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "doc.on.clipboard")
+                        Text("Jetzt senden")
+                        Spacer()
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(15)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        LinearGradient(
+                            colors: clipboard.canSendNow
+                                ? EcosysTheme.sendButtonGradient
+                                : EcosysTheme.disabledButtonGradient,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!clipboard.canSendNow)
+                .opacity(clipboard.canSendNow ? 1 : 0.55)
+                .accessibilityHint("Sendet die aktuelle Text-Zwischenablage verschlüsselt an das gekoppelte Gerät.")
+
+                if let event = clipboard.eventText {
+                    Text(event)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ink.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let error = clipboard.errorText {
+                    Text(error)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("Automatisch nur, solange Ecosys aktiv ist. iOS kann beim Lesen der Zwischenablage eine Einfüge-Bestätigung anzeigen.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ink.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .liquidGlass(cornerRadius: 22)
+        }
     }
 
     // MARK: - In-app file selection

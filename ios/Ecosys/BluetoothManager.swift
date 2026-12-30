@@ -77,12 +77,20 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var areApplicationFramesReady = false
     /// Changes whenever a fresh Noise session becomes authorized or is closed.
     @Published private(set) var authenticatedSessionID: UUID?
+    /// Stable device ID (`noise-…`) derived by Rust from the authenticated remote Noise key.
+    @Published private(set) var authenticatedPeerDeviceID: String?
+    /// Display name learned from the authenticated HELLO of the active session.
+    @Published private(set) var authenticatedPeerName: String?
     /// Last fail-closed security/handshake error, if any. Cleared on a fresh
     /// handshake, successful authorization or manual reset.
     @Published private(set) var lastSecurityError: String?
 
     /// Authenticated payloads are valid only during this synchronous callback.
     var onSecurePayloadReceived: ((Data) -> Void)?
+
+    /// Main-app-only callback for Rust-validated clipboard envelopes. The Share
+    /// Extension never installs it (and has no pasteboard coordinator).
+    var onClipboardEnvelope: ((Data) -> Void)?
 
     /// Parsed file-transfer messages from an authenticated, peer-bound envelope.
     /// The parsed value already contains copied bytes; it is safe to hand it to
@@ -420,10 +428,19 @@ final class BluetoothManager: NSObject, ObservableObject {
             let payload = envelope["payload"] as? [String: Any]
         else { return }
 
+        // Every envelope that reaches this point passed Noise authentication, sender
+        // binding and replay checks in Rust. The peer ID is normally derived from the
+        // remote Noise key at authorization; never replace it with a different value.
+        if authenticatedPeerDeviceID == nil,
+           let sender = envelope["sender"] as? String, sender.hasPrefix("noise-") {
+            authenticatedPeerDeviceID = sender
+        }
+
         switch kind {
         case "hello":
             let name = payload["deviceName"] as? String ?? "Ecosys-Gerät"
             let platform = payload["platform"] as? String ?? "unbekannte Plattform"
+            if authenticatedPeerName != name { authenticatedPeerName = name }
             status = "\(name) (\(platform)) ist Noise-authentifiziert."
             lastMessage = "Sicheres Hello von \(name) (\(platform))"
         case "text":
@@ -440,6 +457,8 @@ final class BluetoothManager: NSObject, ObservableObject {
             lastMessage = "Authentifizierter Ping empfangen."
         case "pong":
             lastMessage = "Authentifizierter Pong empfangen."
+        case "clipboard.state", "clipboard.set":
+            onClipboardEnvelope?(data)
         case "file.offer", "file.start", "file.accept", "file.reject", "file.chunk",
              "file.ack", "file.finish", "file.complete", "file.cancel", "file.error":
             guard let message = IOSFileTransferWireParser.parse(envelope: envelope) else {
@@ -493,6 +512,37 @@ final class BluetoothManager: NSObject, ObservableObject {
         } catch {
             status = "Zustellbestätigung konnte nicht sicher gesendet werden."
         }
+    }
+
+    /// Sends the local clipboard sharing state over the authenticated session only.
+    func sendClipboardState(enabled: Bool, maxChars: Int) throws {
+        guard canSend, secureNoiseSession != nil else { throw IOSNoiseError.missingHandle }
+        let identity = try noiseIdentityStore.loadOrCreateIdentity()
+        let messageID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        var envelope = try IOSNoiseMessageEncoder.clipboardState(
+            localPublicKey: identity.publicKey,
+            messageID: messageID,
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+            enabled: enabled,
+            maxChars: UInt32(clamping: maxChars)
+        )
+        defer { envelope.resetBytes(in: 0..<envelope.count) }
+        try sendSecurePayload(envelope)
+    }
+
+    /// Sends one clipboard value as a Rust-encoded envelope over authenticated Noise.
+    func sendClipboardSet(_ text: String) throws {
+        guard canSend, secureNoiseSession != nil else { throw IOSNoiseError.missingHandle }
+        let identity = try noiseIdentityStore.loadOrCreateIdentity()
+        let messageID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        var envelope = try IOSNoiseMessageEncoder.clipboardSet(
+            localPublicKey: identity.publicKey,
+            messageID: messageID,
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
+            text: text
+        )
+        defer { envelope.resetBytes(in: 0..<envelope.count) }
+        try sendSecurePayload(envelope)
     }
 
     /// Negotiated ATT payload limit for the currently active BLE role.
@@ -1255,6 +1305,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard localPairingConfirmed && remotePairingConfirmed else { return }
         let remoteStaticKey = pending.remoteStaticKey
         do {
+            // Derive the consent identity from the authenticated Noise key before
+            // any application frame can be sent. Rust owns the key-to-ID mapping.
+            let peerDeviceID = try IOSNoiseMessageEncoder.deviceID(fromStaticKey: remoteStaticKey)
             let session = try pending.authorize(using: noiseIdentityStore)
             pendingNoiseSession = nil
             secureNoiseSession = session
@@ -1262,8 +1315,9 @@ final class BluetoothManager: NSObject, ObservableObject {
             isNoiseAuthenticated = true
             handshakeTimeout?.cancel()
             handshakeTimeout = nil
-            areApplicationFramesReady = true
             authenticatedSessionID = UUID()
+            authenticatedPeerDeviceID = peerDeviceID
+            areApplicationFramesReady = true
             lastSecurityError = nil
             trustRecency.recordVerified(remoteStaticKey)
             status = "Noise XX authentifiziert · verschlüsselte \(activeTransportName)-Frames bereit."
@@ -1293,6 +1347,8 @@ final class BluetoothManager: NSObject, ObservableObject {
         isNoiseAuthenticated = false
         areApplicationFramesReady = false
         authenticatedSessionID = nil
+        authenticatedPeerDeviceID = nil
+        authenticatedPeerName = nil
         lastSecurityError = nil
         startedGATTInitiator = false
         resetTransportQueues()

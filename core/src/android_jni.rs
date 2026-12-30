@@ -335,6 +335,50 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeText
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeClipboardSet(
+    mut env: JNIEnv, _this: JObject, local_key: JByteArray, message_id: JString,
+    timestamp_ms: jlong, text: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let body: String = env.get_string(&text).ok()?.into();
+        let encoded = crate::message::encode_clipboard_set(&id, &key, timestamp_ms, &body).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeClipboardState(
+    mut env: JNIEnv, _this: JObject, local_key: JByteArray, message_id: JString,
+    timestamp_ms: jlong, enabled: jboolean, max_chars: jint,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let max_chars = u32::try_from(max_chars).ok()?;
+        let encoded = crate::message::encode_clipboard_state(&id, &key, timestamp_ms, enabled != 0, max_chars).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+fn device_id_from_static_key_bytes(static_key: &[u8]) -> Option<String> {
+    let key: [u8; 32] = static_key.try_into().ok()?;
+    Some(crate::message::device_id_from_static_key(&key))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeDeviceIdFromStaticKey(
+    mut env: JNIEnv, _this: JObject, static_key: JByteArray,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let static_key = bytes(&mut env, static_key).ok()?;
+        let id = device_id_from_static_key_bytes(&static_key)?;
+        Some(string(&mut env, &id))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeDeliveryReceipt(
     mut env: JNIEnv, _this: JObject, local_key: JByteArray, message_id: JString,
     timestamp_ms: jlong, received_message_id: JString,
@@ -586,5 +630,23 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFreeSessio
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(handle as *mut SecureSession));
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_device_id_helper_derives_noise_id_and_rejects_wrong_lengths() {
+        let key = [17u8; 32];
+        let id = device_id_from_static_key_bytes(&key).unwrap();
+        assert_eq!(id, crate::message::device_id_from_static_key(&key));
+        assert!(id.starts_with("noise-"));
+        assert_eq!(id.len(), 70);
+        assert!(id[6..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert!(device_id_from_static_key_bytes(&[]).is_none());
+        assert!(device_id_from_static_key_bytes(&[0u8; 31]).is_none());
+        assert!(device_id_from_static_key_bytes(&[0u8; 33]).is_none());
     }
 }

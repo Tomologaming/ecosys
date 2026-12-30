@@ -53,6 +53,8 @@ public sealed class BluetoothTransport : ITransport
 
     public bool CanExchangeApplicationData => sessionGate.CanExchangeApplicationData;
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
+    /// <summary>The current Noise-key-bound peer ID, or null until the secure session is authenticated.</summary>
+    public string? AuthenticatedPeerDeviceId => CanSendSecurePayload ? noiseCoordinator?.PeerDeviceId : null;
     /// <summary>Envelope limit for both RFCOMM and fragmented BLE application frames.</summary>
     public int MaximumSecurePayloadBytes => 60 * 1024;
     public bool IsBleConnection => gattTx is not null || (gattServerRx is not null && activeGattClient is not null);
