@@ -1091,9 +1091,32 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     func rejectPairing() {
-        resetNoiseState()
-        lastSecurityError = "SAS-Kopplung abgelehnt. Die Bluetooth-Verbindung bleibt ohne sichere Sitzung."
-        status = lastSecurityError ?? "SAS-Kopplung abgelehnt."
+        let message = "SAS-Kopplung abgelehnt. Die Verbindung wurde getrennt."
+        guard let pending = pendingNoiseSession else {
+            disconnect()
+            lastSecurityError = message
+            status = message
+            return
+        }
+        // Tell the other device explicitly so both sides abort immediately.
+        // Keep the transport briefly so the queued encrypted rejection flushes.
+        if let rejection = try? pending.sendRejection() {
+            try? sendNoiseControl(rejection)
+        }
+        handshakeTimeout?.cancel()
+        handshakeTimeout = nil
+        pendingNoiseSession = nil
+        pendingPairingCode = nil
+        localPairingConfirmed = false
+        remotePairingConfirmed = false
+        lastSecurityError = message
+        status = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self else { return }
+            self.disconnect()
+            self.lastSecurityError = message
+            self.status = message
+        }
     }
 
     private func startNoiseHandshake(role: IOSNoiseRole) {
@@ -1143,7 +1166,17 @@ final class BluetoothManager: NSObject, ObservableObject {
         guard !message.isEmpty else { return }
         do {
             if let pending = pendingNoiseSession {
-                try pending.receiveConfirmation(message)
+                do {
+                    try pending.receiveConfirmation(message)
+                } catch {
+                    // A rejection or invalid confirmation from the peer aborts
+                    // pairing on this device too; nothing is stored or opened.
+                    disconnect()
+                    let failure = "SAS-Bestätigung ungültig oder vom anderen Gerät abgelehnt. Die Verbindung wurde getrennt."
+                    lastSecurityError = failure
+                    status = failure
+                    return
+                }
                 remotePairingConfirmed = true
                 status = "Verschlüsselte Gegenbestätigung empfangen."
                 authorizeNoiseSessionIfReady()

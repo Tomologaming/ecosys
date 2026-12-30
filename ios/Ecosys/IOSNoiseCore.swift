@@ -539,6 +539,21 @@ final class IOSNoisePendingSession {
         }
     }
 
+    /// Sends the encrypted REJECT_PAIR control message so the remote device
+    /// aborts immediately when the local user rejects the SAS.
+    func sendRejection() throws -> Data {
+        guard let handle else { throw IOSNoiseError.missingHandle }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = ecosys_ios_pending_send_rejection(handle, &output)
+        do {
+            try checkCore(result)
+            return try takeBuffer(&output)
+        } catch {
+            close()
+            throw error
+        }
+    }
+
     func receiveConfirmation(_ message: Data) throws {
         guard let handle else { throw IOSNoiseError.missingHandle }
         let result = message.withUnsafeBytes { bytes in

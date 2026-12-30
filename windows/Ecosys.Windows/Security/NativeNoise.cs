@@ -119,6 +119,9 @@ public sealed class NativeNoise
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_send_confirmation", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingSendConfirmation(IntPtr handle, byte localConfirmed, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_send_rejection", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int PendingSendRejection(IntPtr handle, out NativeBuffer output);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_pending_receive_confirmation", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int PendingReceiveConfirmation(IntPtr handle, [In] byte[] message, nuint messageLength);
 
@@ -368,6 +371,21 @@ public sealed class NativeNoise
             try
             {
                 return ConsumeBuffer(status, output, "pair confirmation");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public byte[] SendRejection()
+        {
+            var current = RequireHandle();
+            var status = NativeMethods.PendingSendRejection(current, out var output);
+            try
+            {
+                return ConsumeBuffer(status, output, "pair rejection");
             }
             catch
             {

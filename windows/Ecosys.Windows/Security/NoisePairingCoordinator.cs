@@ -271,7 +271,20 @@ internal sealed class NoisePairingCoordinator : IDisposable
         var approved = await requestApproval(pending.PairingCode, timeout?.Token ?? cancellationToken)
             .ConfigureAwait(false);
         if (!approved)
+        {
+            // Send an explicit encrypted rejection so the other device aborts
+            // immediately instead of waiting for the pairing timeout.
+            try
+            {
+                var rejection = pending.SendRejection();
+                await SendAndZeroAsync(rejection, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // The local rejection still aborts the session below.
+            }
             throw new CryptographicException("SAS-Vergleich wurde lokal abgelehnt oder abgebrochen.");
+        }
 
         gate.OnPairingApproved();
         localConfirmed = true;

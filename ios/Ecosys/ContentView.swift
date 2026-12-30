@@ -38,7 +38,6 @@ struct ContentView: View {
                     deviceCard
                     if !transferCoordinator.isTransferFlowActive {
                         nearbySection
-                        pairingSection
                     }
                     testSection
                     knownPeersSection
@@ -65,6 +64,7 @@ struct ContentView: View {
             allowsMultipleSelection: true,
             onCompletion: handleFileSelection
         )
+        .overlay { pairingOverlay }
     }
 
     // MARK: - In-app file selection
@@ -408,56 +408,77 @@ struct ContentView: View {
         }
     }
 
-    private var pairingSection: some View {
-        Group {
-            if let code = bluetooth.pendingPairingCode {
+    /// Modal-looking SAS prompt shown above every screen so the code cannot be
+    /// missed while the user has to confirm or reject the pairing.
+    @ViewBuilder
+    private var pairingOverlay: some View {
+        if let code = bluetooth.pendingPairingCode, !transferCoordinator.isTransferFlowActive {
+            ZStack {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionLabel("SAS-VERIFIZIERUNG ERFORDERLICH")
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Vergleiche diesen Code auf beiden Geräten. Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen.")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(ink)
-                        Text(code)
-                            .font(.system(size: 30, weight: .bold, design: .monospaced))
-                            .tracking(2)
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(blue)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .accessibilityLabel("Sicherheitscode \(code)")
-                        Text("Eine bloße Geräteauswahl gilt nicht als Vertrauensentscheidung. Ohne übereinstimmenden Code wird keine Datei übertragen.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ink.opacity(0.65))
-                        HStack(spacing: 10) {
-                            Button {
-                                tapHaptic()
-                                bluetooth.rejectPairing()
-                            } label: {
-                                Text("Ablehnen")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .liquidGlass(cornerRadius: 16)
-                            }
-                            .buttonStyle(.plain)
+                        Text("Sicherheitscode vergleichen")
+                            .font(.system(size: 19, weight: .bold))
                             .foregroundStyle(ink)
-                            Button {
-                                tapHaptic()
-                                bluetooth.confirmPairing()
-                            } label: {
-                                Text("Code stimmt überein")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
-                    .padding(16)
-                    .liquidGlass(cornerRadius: 22)
+                    Text("Öffne Ecosys auf dem anderen Gerät. Beide Geräte müssen denselben Code anzeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(code)
+                        .font(.system(size: 38, weight: .bold, design: .monospaced))
+                        .tracking(3)
+                        .foregroundStyle(blue)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .accessibilityLabel("Sicherheitscode \(code)")
+                    Text("Bestätige nur, wenn du die Verbindung selbst auf dem anderen Gerät gestartet hast. Stimmt der Code nicht überein oder lehnst du ab, wird die Verbindung sofort beendet.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ink.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button {
+                            tapHaptic()
+                            bluetooth.rejectPairing()
+                        } label: {
+                            Text("Ablehnen")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            tapHaptic()
+                            bluetooth.confirmPairing()
+                        } label: {
+                            Text("Code stimmt überein")
+                                .font(.system(size: 14, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(20)
+                .frame(maxWidth: 420)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
+                }
+                .padding(24)
             }
+            .transition(.opacity)
+            .zIndex(10)
         }
     }
 
