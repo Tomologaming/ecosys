@@ -78,6 +78,8 @@ internal sealed class EcosysForm : Form
     private readonly InfoRow clipboardRow = new();
     private readonly InfoRow settingsFileRow = new();
     private readonly InfoRow settingsClipboardRow = new();
+    private readonly RoundedButton clipboardToggleButton = RoundedButton.Tint("Für Gerät freigeben", Glyph.Check);
+    private readonly RoundedButton clipboardSendNowButton = RoundedButton.Secondary("Jetzt senden", Glyph.Clipboard);
     private readonly RoundedButton fileDevicesButton = RoundedButton.Secondary("Geräte auswählen", Glyph.Devices);
     private readonly RoundedButton chooseFileButton = RoundedButton.Primary("Datei auswählen", Glyph.Folder);
     private readonly StatusPill sendFilePill = new();
@@ -105,6 +107,11 @@ internal sealed class EcosysForm : Form
     private readonly Label versionLabel = new();
 
     private KnownPeers peers = new();
+    private ClipboardPeerStore clipboardPeers = new();
+    private ClipboardCoordinator? clipboard;
+    private readonly System.Windows.Forms.Timer clipboardTimer = new() { Interval = 700 };
+    private bool clipboardSessionReady;
+    private bool clipboardSendInFlight;
     private FileTransferManager? fileTransfers;
     private bool fileChannelWasReady;
     private Action? layoutSendFileCard;
@@ -137,6 +144,9 @@ internal sealed class EcosysForm : Form
         KeyPreview = true;
 
         peers = KnownPeers.Open(PeerStorePath());
+        clipboardPeers = ClipboardPeerStore.Open(ClipboardStorePath());
+        clipboard = new ClipboardCoordinator(clipboardPeers);
+        clipboardTimer.Tick += async (_, _) => await PollClipboardAsync();
         fileTransfers = new FileTransferManager(
             () => noiseIdentity?.PublicKey,
             (payload, token) => transport.SendSecurePayloadAsync(payload, token),
@@ -162,6 +172,8 @@ internal sealed class EcosysForm : Form
         {
             disposed = true;
             lifetime.Cancel();
+            try { clipboardTimer.Stop(); clipboardTimer.Dispose(); } catch { }
+            try { clipboard?.ClearSensitive(); } catch { }
             try { fileTransfers?.Dispose(); } catch { }
             try { await transport.DisposeAsync(); } catch { }
             try { identity?.Dispose(); } catch { }
@@ -555,21 +567,14 @@ internal sealed class EcosysForm : Form
         page.AddItem(BuildSendFileCard(), 16);
         page.AddItem(BuildReceiveFileCard(), 16);
 
-        var channelCard = BuildInfoCard(
-            "Dein sicherer Kanal",
-            "Live aus der aktuellen Verbindung – ohne erfundene Fortschritte.",
-            fileConnectionRow,
-            fileNoiseRow,
-            fileFramesRow,
-            fileTransferRow,
-            clipboardRow);
+        var channelCard = BuildChannelCard();
         page.AddItem(channelCard, 16);
 
         var note = new CalloutCard();
         note.SetContent(
             Glyph.ShieldCheck,
             "Erst prüfen, dann speichern",
-            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Die Zwischenablage bleibt deaktiviert.");
+            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Die Zwischenablage wird nur nach ausdrücklicher Freigabe je gekoppeltem Gerät verschlüsselt geteilt und nicht gespeichert.");
         page.AddItem(note, 0);
         return page;
     }
@@ -934,9 +939,9 @@ internal sealed class EcosysForm : Form
         settingsClipboardRow.SetContent(
             "Zwischenablage",
             Glyph.Clipboard,
-            "Die Zwischenablage-Freigabe ist noch nicht implementiert.",
+            "Wird geprüft …",
             "Gesperrt",
-            StatusTone.Warning,
+            StatusTone.Neutral,
             false);
 
         page.AddItem(BuildInfoCard(
@@ -1073,6 +1078,45 @@ internal sealed class EcosysForm : Form
             AddLog($"Geräteidentität nicht verfügbar: {ex.Message}");
         }
 
+        return card;
+    }
+
+    private GlassPanel BuildChannelCard()
+    {
+        var card = BuildInfoCard(
+            "Dein sicherer Kanal",
+            "Live aus der aktuellen Verbindung – ohne erfundene Fortschritte.",
+            fileConnectionRow,
+            fileNoiseRow,
+            fileFramesRow,
+            fileTransferRow,
+            clipboardRow);
+
+        // Keep the existing rows in place and add one compact action row at the
+        // bottom of the same card. Both buttons use the app's RoundedButton style.
+        card.Height += 60;
+        clipboardToggleButton.Size = new Size(184, 36);
+        clipboardToggleButton.TabIndex = 0;
+        clipboardToggleButton.AccessibleDescription = "Erlaubt oder verbietet die verschlüsselte Zwischenablage nur für das aktuell verbundene, authentifizierte Gerät.";
+        clipboardSendNowButton.Size = new Size(150, 36);
+        clipboardSendNowButton.TabIndex = 1;
+        clipboardSendNowButton.AccessibleName = "Zwischenablage jetzt senden";
+        clipboardSendNowButton.AccessibleDescription = "Sendet den aktuellen lokalen Zwischenablagentext einmal verschlüsselt an das verbundene Gerät.";
+        card.Controls.Add(clipboardToggleButton);
+        card.Controls.Add(clipboardSendNowButton);
+
+        void LayoutClipboardActions()
+        {
+            var gap = 12;
+            var total = clipboardToggleButton.Width + gap + clipboardSendNowButton.Width;
+            var left = Math.Max(24, card.ClientSize.Width - 24 - total);
+            var top = card.ClientSize.Height - 50;
+            clipboardToggleButton.Location = new Point(left, top);
+            clipboardSendNowButton.Location = new Point(left + clipboardToggleButton.Width + gap, top);
+        }
+
+        card.Resize += (_, _) => LayoutClipboardActions();
+        LayoutClipboardActions();
         return card;
     }
 
@@ -1289,6 +1333,8 @@ internal sealed class EcosysForm : Form
         settingsButton.Click += (_, _) => OpenSettings("ms-settings:bluetooth");
         wlanButton.Click += (_, _) => OpenSettings("ms-settings:network-wifi");
         sendButton.Click += async (_, _) => await SendHelloAsync();
+        clipboardToggleButton.Click += async (_, _) => await ToggleClipboardSharingAsync();
+        clipboardSendNowButton.Click += async (_, _) => await SendClipboardNowAsync();
         disconnectButton.Click += async (_, _) => await DisconnectAsync();
     }
 
@@ -1462,6 +1508,24 @@ internal sealed class EcosysForm : Form
         if (fileChannelWasReady && !channelReady)
             fileTransfers?.OnSessionEnded();
         fileChannelWasReady = channelReady;
+
+        if (clipboardSessionReady != channelReady)
+        {
+            clipboardSessionReady = channelReady;
+            clipboard?.SetSession(channelReady);
+        }
+        if (channelReady && clipboard is not null)
+        {
+            var authenticatedPeer = transport.AuthenticatedPeerDeviceId;
+            if (authenticatedPeer is not null && clipboard.PeerDeviceId != authenticatedPeer)
+            {
+                clipboard.AttachPeer(authenticatedPeer);
+                UpdateClipboardUi();
+                if (clipboard.PeerAllowed)
+                    _ = AnnounceClipboardStateAsync();
+            }
+        }
+        SyncClipboardTimer();
 
         UpdateDashboardMetrics();
         UpdateSecurityUi();
@@ -1678,25 +1742,7 @@ internal sealed class EcosysForm : Form
             canTransfer ? "Bereit" : "Gesperrt",
             canTransfer ? StatusTone.Success : canExchange ? StatusTone.Warning : StatusTone.Neutral,
             false);
-        settingsClipboardRow.SetContent(
-            "Zwischenablage",
-            Glyph.Clipboard,
-            "Die Zwischenablage-Freigabe ist noch nicht implementiert.",
-            "Gesperrt",
-            StatusTone.Warning,
-            false);
-
-        clipboardRow.SetContent(
-            "Zwischenablage",
-            Glyph.Clipboard,
-            canExchange
-                ? "Sicherer Kanal bereit · Freigabe noch nicht aktiv."
-                : connected
-                    ? "Erst nach sicherer Verbindung und Freigabe verfügbar."
-                    : "Verbinde zuerst ein Gerät.",
-            "Nicht verfügbar",
-            StatusTone.Neutral,
-            true);
+        UpdateClipboardUi();
     }
 
     private void UpdateChannelPill()
@@ -1802,6 +1848,303 @@ internal sealed class EcosysForm : Form
             if (envelope is not null)
                 CryptographicOperations.ZeroMemory(envelope);
         }
+    }
+
+    // -------------------------------------------------------------- clipboard
+
+    private static string ClipboardStorePath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Ecosys",
+        "clipboard-peers.json");
+
+    private void SyncClipboardTimer()
+    {
+        var shouldPoll = clipboard is not null &&
+                         transport.CanSendSecurePayload &&
+                         clipboard.CanAutoSend;
+        if (shouldPoll)
+        {
+            if (!clipboardTimer.Enabled)
+                clipboardTimer.Start();
+        }
+        else if (clipboardTimer.Enabled)
+        {
+            clipboardTimer.Stop();
+        }
+    }
+
+    private void UpdateClipboardUi()
+    {
+        if (!IsUiAlive || clipboard is null)
+            return;
+
+        var ready = transport.CanSendSecurePayload && clipboard.SessionReady;
+        var peerKnown = ready && clipboard.PeerDeviceId is not null;
+        var allowed = peerKnown && clipboard.PeerAllowed;
+        var remoteReady = allowed && clipboard.RemoteEnabled && clipboard.RemoteMaxChars > 0;
+        var peerLabel = string.IsNullOrWhiteSpace(connectedName) ? "das verbundene Gerät" : connectedName;
+
+        clipboardToggleButton.Enabled = peerKnown;
+        clipboardToggleButton.Text = allowed ? "Freigabe entziehen" : "Für Gerät freigeben";
+        clipboardToggleButton.AccessibleName = allowed
+            ? "Zwischenablage-Freigabe für dieses Gerät entziehen"
+            : "Zwischenablage für dieses Gerät freigeben";
+        clipboardSendNowButton.Enabled = ready && allowed && remoteReady;
+
+        string detail;
+        string trailing;
+        StatusTone tone;
+        if (!ready)
+        {
+            detail = "Erst nach authentifizierter Verbindung mit einem gekoppelten Gerät verfügbar.";
+            trailing = "Gesperrt";
+            tone = StatusTone.Neutral;
+        }
+        else if (!peerKnown)
+        {
+            detail = "Warte auf die authentifizierte Geräteerkennung.";
+            trailing = "Wartet";
+            tone = StatusTone.Warning;
+        }
+        else if (!allowed)
+        {
+            detail = "Für dieses Gerät nicht freigegeben. Kopierter Text wird nicht übertragen.";
+            trailing = "Aus";
+            tone = StatusTone.Neutral;
+        }
+        else if (!remoteReady)
+        {
+            detail = "Für dieses Gerät freigegeben. Das andere Gerät hat die Freigabe noch nicht aktiviert.";
+            trailing = "Wartet";
+            tone = StatusTone.Warning;
+        }
+        else
+        {
+            detail = $"Nur für {peerLabel} freigegeben. Text wird verschlüsselt übertragen und nicht gespeichert.";
+            trailing = "Bereit";
+            tone = StatusTone.Success;
+        }
+
+        settingsClipboardRow.SetContent("Zwischenablage", Glyph.Clipboard, detail, trailing, tone, false);
+        clipboardRow.SetContent("Zwischenablage", Glyph.Clipboard, detail, trailing, tone, true);
+        SyncClipboardTimer();
+    }
+
+    private async Task ToggleClipboardSharingAsync()
+    {
+        if (clipboard is null)
+            return;
+        if (!clipboard.CanToggle)
+        {
+            SetStatus("Erst mit einem authentifizierten Gerät verbinden");
+            return;
+        }
+
+        if (!clipboard.Toggle(out var stateToSend) || stateToSend is null)
+        {
+            AddLog("Zwischenablage-Freigabe konnte nicht gespeichert werden");
+            SetStatus("Zwischenablage-Freigabe konnte nicht gespeichert werden");
+            return;
+        }
+
+        UpdateClipboardUi();
+        if (stateToSend.Enabled)
+        {
+            AddLog("Zwischenablage für das verbundene Gerät freigegeben");
+            SetStatus("Zwischenablage-Freigabe aktiv");
+        }
+        else
+        {
+            AddLog("Zwischenablage-Freigabe für das verbundene Gerät entzogen");
+            SetStatus("Zwischenablage-Freigabe entzogen");
+        }
+        await SendClipboardStateAsync(stateToSend.Enabled);
+    }
+
+    /// <summary>Announces sharing after an authenticated hello, but only for an allowlisted peer.</summary>
+    private async Task AnnounceClipboardStateAsync()
+    {
+        if (clipboard is null || !clipboard.SessionReady || !clipboard.PeerAllowed || clipboard.PeerDeviceId is null)
+            return;
+        await SendClipboardStateAsync(true);
+    }
+
+    private async Task SendClipboardStateAsync(bool enabled)
+    {
+        if (clipboard is null || !clipboard.SessionReady || noiseIdentity is null || !transport.CanSendSecurePayload)
+            return;
+
+        byte[]? envelope = null;
+        try
+        {
+            var messageId = Guid.NewGuid().ToString("N");
+            envelope = NativeNoise.EncodeClipboardState(
+                noiseIdentity.PublicKey,
+                messageId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                enabled,
+                ClipboardSync.MaxChars);
+            await transport.SendSecurePayloadAsync(envelope);
+        }
+        catch (Exception ex)
+        {
+            if (!IsUiAlive)
+                return;
+            AddLog($"Zwischenablage-Status konnte nicht gesendet werden ({ex.GetType().Name})");
+            SetStatus("Zwischenablage-Status konnte nicht gesendet werden");
+        }
+        finally
+        {
+            if (envelope is not null)
+                CryptographicOperations.ZeroMemory(envelope);
+        }
+    }
+
+    private static string? TryReadClipboardText()
+    {
+        try
+        {
+            return System.Windows.Forms.Clipboard.ContainsText()
+                ? System.Windows.Forms.Clipboard.GetText()
+                : null;
+        }
+        catch (Exception ex) when (ex is ExternalException or ThreadStateException or ArgumentException)
+        {
+            // Another process can hold the Windows clipboard open. Poll again later.
+            return null;
+        }
+    }
+
+    private async Task PollClipboardAsync()
+    {
+        if (disposed || clipboard is null || clipboardSendInFlight)
+            return;
+        if (!transport.CanSendSecurePayload || !clipboard.CanAutoSend)
+        {
+            SyncClipboardTimer();
+            return;
+        }
+
+        var text = TryReadClipboardText();
+        if (text is null)
+            return;
+        var decision = clipboard.PrepareAutoSend(text);
+        if (!decision.CanSend || decision.Update is null)
+            return;
+        await SendClipboardSetAsync(decision.Update);
+    }
+
+    private async Task SendClipboardSetAsync(ClipboardUpdate update)
+    {
+        if (clipboard is null || noiseIdentity is null || !transport.CanSendSecurePayload)
+            return;
+        if (clipboardSendInFlight)
+            return;
+
+        clipboardSendInFlight = true;
+        byte[]? envelope = null;
+        try
+        {
+            var messageId = Guid.NewGuid().ToString("N");
+            try
+            {
+                envelope = NativeNoise.EncodeClipboardSet(
+                    noiseIdentity.PublicKey,
+                    messageId,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    update.Text);
+            }
+            catch (Exception)
+            {
+                // Encoding rejects content that exceeds the bounded envelope. Keep
+                // the send cache so an unchanged oversized value is not retried.
+                if (IsUiAlive)
+                {
+                    AddLog("Zwischenablage zu groß für den sicheren Kanal");
+                    SetStatus("Zwischenablage zu groß für den sicheren Kanal");
+                }
+                return;
+            }
+
+            if (envelope.Length + 18 > transport.MaximumSecurePayloadBytes)
+                throw new InvalidDataException("Clipboard envelope exceeds the transport frame limit.");
+
+            await transport.SendSecurePayloadAsync(envelope);
+            if (!IsUiAlive)
+                return;
+            AddLog("Zwischenablage verschlüsselt gesendet");
+            SetStatus("Zwischenablage gesendet");
+        }
+        catch (InvalidDataException)
+        {
+            // The encoded envelope does not fit the frame limit. Keep the send
+            // cache so an unchanged value is not retried on every poll tick.
+            if (!IsUiAlive)
+                return;
+            AddLog("Zwischenablage zu groß für den sicheren Kanal");
+            SetStatus("Zwischenablage zu groß für den sicheren Kanal");
+        }
+        catch (Exception ex)
+        {
+            clipboard.OnSendFailed();
+            if (!IsUiAlive)
+                return;
+            AddLog($"Zwischenablage konnte nicht gesendet werden ({ex.GetType().Name})");
+            SetStatus("Zwischenablage konnte nicht gesendet werden");
+        }
+        finally
+        {
+            if (envelope is not null)
+                CryptographicOperations.ZeroMemory(envelope);
+            clipboardSendInFlight = false;
+        }
+    }
+
+    private async Task SendClipboardNowAsync()
+    {
+        if (clipboard is null)
+            return;
+        if (!transport.CanSendSecurePayload || !clipboard.SessionReady)
+        {
+            SetStatus("Erst mit einem authentifizierten Gerät verbinden");
+            return;
+        }
+        if (clipboard.PeerDeviceId is null || !clipboard.PeerAllowed)
+        {
+            SetStatus("Zwischenablage für dieses Gerät zuerst freigeben");
+            return;
+        }
+        if (!clipboard.RemoteEnabled || clipboard.RemoteMaxChars <= 0)
+        {
+            SetStatus("Das andere Gerät hat die Zwischenablage-Freigabe nicht aktiviert");
+            return;
+        }
+        if (clipboardSendInFlight)
+            return;
+
+        var text = TryReadClipboardText();
+        if (text is null)
+        {
+            SetStatus("Keine sendbare Zwischenablage");
+            return;
+        }
+
+        var decision = clipboard.PrepareManualSend(text);
+        if (!decision.CanSend || decision.Update is null)
+        {
+            SetStatus(decision.Block switch
+            {
+                ClipboardSendBlock.Empty => "Keine sendbare Zwischenablage",
+                ClipboardSendBlock.TooLarge => "Zwischenablage ist zu groß für das andere Gerät",
+                ClipboardSendBlock.RemoteDisabled => "Das andere Gerät hat die Zwischenablage-Freigabe nicht aktiviert",
+                ClipboardSendBlock.PeerNotAllowed => "Zwischenablage für dieses Gerät zuerst freigeben",
+                ClipboardSendBlock.NoSession => "Erst mit einem authentifizierten Gerät verbinden",
+                _ => "Kein neuer Zwischenablagentext zum Senden"
+            });
+            return;
+        }
+
+        await SendClipboardSetAsync(decision.Update);
     }
 
     // ---------------------------------------------------------- file transfer
@@ -2068,6 +2411,17 @@ internal sealed class EcosysForm : Form
             var root = document.RootElement;
             var kind = root.GetProperty("type").GetString();
             var payload = root.GetProperty("payload");
+            var validatedSender = root.GetProperty("sender").GetString();
+            if (clipboard is not null && clipboard.SessionReady &&
+                validatedSender is not null && clipboard.PeerDeviceId != validatedSender)
+            {
+                // Every frame here passed Rust sender-to-Noise-key binding, so this
+                // device ID is an authenticated peer identity, not a display name.
+                clipboard.AttachPeer(validatedSender);
+                UpdateClipboardUi();
+                if (clipboard.PeerAllowed)
+                    _ = AnnounceClipboardStateAsync();
+            }
             switch (kind)
             {
                 case "hello":
@@ -2079,7 +2433,47 @@ internal sealed class EcosysForm : Form
                     connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
                     AddLog($"Sicheres Hello von {name} ({platform})");
                     SetStatus($"{name} ist sicher verbunden");
-                    UpdateAllState();
+                    // The sender field is bound to the authenticated Noise key by Rust.
+                    clipboard?.AttachPeer(root.GetProperty("sender").GetString());
+                    UpdateClipboardUi();
+                    _ = AnnounceClipboardStateAsync();
+                    break;
+                }
+                case "clipboard.state":
+                {
+                    // The envelope passed Rust authentication, peer binding and replay checks.
+                    if (EcosysMessage.TryParseClipboardState(raw, out var remoteEnabled, out var remoteMaxChars))
+                    {
+                        if (clipboard?.HandleRemoteState(remoteEnabled, remoteMaxChars) == true)
+                            UpdateClipboardUi();
+                    }
+                    break;
+                }
+                case "clipboard.set":
+                {
+                    var format = payload.TryGetProperty("format", out var formatElement) &&
+                                 formatElement.ValueKind == JsonValueKind.String
+                        ? formatElement.GetString()
+                        : null;
+                    // Unknown formats are ignored before any content is read.
+                    if (!string.Equals(format, ClipboardSync.Format, StringComparison.Ordinal))
+                        break;
+                    if (!EcosysMessage.TryParseClipboard(raw, out var clipboardText, out var clipboardHash, out var clipboardBytes))
+                        break;
+                    if (clipboard?.HandleIncomingSet(format, clipboardText, clipboardHash, clipboardBytes, out var incomingUpdate) != true ||
+                        incomingUpdate is null)
+                        break;
+                    try
+                    {
+                        System.Windows.Forms.Clipboard.SetText(incomingUpdate.Text);
+                        AddLog("Zwischenablage vom verbundenen Gerät übernommen");
+                        SetStatus("Zwischenablage aktualisiert");
+                    }
+                    catch (Exception ex) when (ex is ExternalException or ThreadStateException or ArgumentException)
+                    {
+                        // A busy clipboard is not an error worth interrupting the user for.
+                        AddLog("Zwischenablage konnte nicht aktualisiert werden");
+                    }
                     break;
                 }
                 case "text":

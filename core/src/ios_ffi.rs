@@ -16,8 +16,10 @@ use crate::{
     file_transfer::{ChunkDisposition, FileOffer, FileTransferReceiver},
     generate_static_keypair,
     message::{
-        encode_delivery_receipt, encode_file_accept, encode_file_chunk, encode_file_complete,
-        encode_file_message, encode_file_offer, encode_file_reject, encode_text_message,
+        device_id_from_static_key, encode_clipboard_set, encode_clipboard_state,
+        encode_delivery_receipt,
+        encode_file_accept, encode_file_chunk, encode_file_complete, encode_file_message,
+        encode_file_offer, encode_file_reject, encode_text_message,
     },
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
@@ -415,6 +417,72 @@ pub unsafe extern "C" fn ecosys_ios_encode_text_message(
         let body = std::str::from_utf8(input(text, text_len)?).map_err(|_| INVALID_ARGUMENT)?;
         let encoded = core_status(encode_text_message(id, key, timestamp_ms, body))?;
         *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode a bounded `clipboard.set` envelope using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_clipboard_set(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    text: *const u8,
+    text_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let body = std::str::from_utf8(input(text, text_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_clipboard_set(id, key, timestamp_ms, body))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode a bounded `clipboard.state` envelope using the local Noise public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_clipboard_state(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    enabled: u8,
+    max_chars: u32,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let enabled = match enabled {
+            0 => false,
+            1 => true,
+            _ => return Err(INVALID_ARGUMENT),
+        };
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_clipboard_state(id, key, timestamp_ms, enabled, max_chars))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Derives the protocol `noise-...` device ID from a 32-byte Noise static public key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_device_id_from_static_key(
+    static_key: *const u8,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = device_id_from_static_key(key);
+        *output = into_buffer(id.into_bytes());
         Ok(())
     })
 }
@@ -993,6 +1061,78 @@ mod tests {
         assert_eq!(status, CORE_FAILURE);
         assert_eq!(output.len, 0);
         unsafe { ecosys_ios_ble_reassembler_free(reassembler); }
+    }
+
+    #[test]
+    fn ffi_clipboard_encoders_validate_and_round_trip() {
+        let key = [6u8; 32];
+        let id = b"clip-1";
+        let text = "Grüße 👋";
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_clipboard_set(
+                key.as_ptr(), id.as_ptr(), id.len(), 7,
+                text.as_ptr(), text.len(), &mut output,
+            )
+        };
+        assert_eq!(status, OK);
+        let encoded = unsafe { buffer_bytes(output) };
+        let parsed = crate::ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, crate::MessageKind::ClipboardSet);
+        assert_eq!(parsed.payload["text"], text);
+        assert_eq!(parsed.payload["format"], "text/plain");
+        assert_eq!(parsed.payload["bytes"], text.len());
+
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_clipboard_state(
+                key.as_ptr(), id.as_ptr(), id.len(), 8, 1, 65_536, &mut output,
+            )
+        };
+        assert_eq!(status, OK);
+        let encoded = unsafe { buffer_bytes(output) };
+        let parsed = crate::ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, crate::MessageKind::ClipboardState);
+        assert_eq!(parsed.payload["enabled"], true);
+        assert_eq!(parsed.payload["maxChars"], 65_536);
+
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_clipboard_state(
+                key.as_ptr(), id.as_ptr(), id.len(), 9, 2, 10, &mut output,
+            )
+        };
+        assert_eq!(status, INVALID_ARGUMENT);
+        assert!(output.data.is_null());
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_clipboard_set(
+                key.as_ptr(), id.as_ptr(), id.len(), 10,
+                [0xffu8].as_ptr(), 1, &mut output,
+            )
+        };
+        assert_eq!(status, INVALID_ARGUMENT);
+        assert!(output.data.is_null());
+    }
+
+    #[test]
+    fn ffi_device_id_from_static_key_derives_noise_id_and_rejects_null() {
+        let key = [9u8; 32];
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe { ecosys_ios_device_id_from_static_key(key.as_ptr(), &mut output) };
+        assert_eq!(status, OK);
+        let id = String::from_utf8(unsafe { buffer_bytes(output) }).unwrap();
+        assert_eq!(id, crate::message::device_id_from_static_key(&key));
+        assert!(id.starts_with("noise-"));
+        assert_eq!(id.len(), 70);
+        assert!(id[6..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe { ecosys_ios_device_id_from_static_key(ptr::null(), &mut output) };
+        assert_eq!(status, INVALID_ARGUMENT);
+        assert!(output.data.is_null());
+        let status = unsafe { ecosys_ios_device_id_from_static_key(key.as_ptr(), ptr::null_mut()) };
+        assert_eq!(status, INVALID_ARGUMENT);
     }
 
     #[test]

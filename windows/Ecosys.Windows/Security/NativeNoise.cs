@@ -149,6 +149,15 @@ public sealed class NativeNoise
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_delivery_receipt", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeDeliveryReceipt([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] receivedId, nuint receivedIdLength, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_clipboard_set", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeClipboardSet([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] text, nuint textLength, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_clipboard_state", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeClipboardState([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, byte enabled, uint maxChars, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_device_id_from_static_key", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int DeviceIdFromStaticKey([In] byte[] staticKey, out NativeBuffer output);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_offer", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeFileOffer(
             [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
@@ -528,6 +537,74 @@ public sealed class NativeNoise
         {
             CryptographicOperations.ZeroMemory(id);
             CryptographicOperations.ZeroMemory(received);
+        }
+    }
+
+    /// <summary>Encodes one bounded clipboard.set envelope with a Rust-computed hash and byte count.</summary>
+    public static byte[] EncodeClipboardSet(byte[] localPublicKey, string messageId, long timestampMs, string text)
+    {
+        ArgumentNullException.ThrowIfNull(localPublicKey);
+        if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var body = Encoding.UTF8.GetBytes(text);
+        try
+        {
+            var status = NativeMethods.EncodeClipboardSet(localPublicKey, id, (nuint)id.Length, timestampMs, body, (nuint)body.Length, out var output);
+            return ConsumeBuffer(status, output, "clipboard set encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(body);
+        }
+    }
+
+    /// <summary>Encodes one clipboard.state consent/capability announcement.</summary>
+    public static byte[] EncodeClipboardState(byte[] localPublicKey, string messageId, long timestampMs, bool enabled, int maxChars)
+    {
+        ArgumentNullException.ThrowIfNull(localPublicKey);
+        if (localPublicKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(localPublicKey));
+        if (maxChars < 0 || maxChars > 65_536) throw new ArgumentOutOfRangeException(nameof(maxChars));
+        var id = Encoding.UTF8.GetBytes(messageId);
+        try
+        {
+            var status = NativeMethods.EncodeClipboardState(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                enabled ? (byte)1 : (byte)0, (uint)maxChars, out var output);
+            return ConsumeBuffer(status, output, "clipboard state encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+        }
+    }
+
+    /// <summary>
+    /// Derives the protocol `noise-...` device ID from a 32-byte Noise static
+    /// public key. The ID comes from the shared Rust core so the platform never
+    /// reimplements the key-to-ID mapping.
+    /// </summary>
+    public static string DeriveDeviceId(byte[] staticKey)
+    {
+        ArgumentNullException.ThrowIfNull(staticKey);
+        if (staticKey.Length != 32) throw new ArgumentException("Noise public keys must be 32 bytes.", nameof(staticKey));
+        var status = NativeMethods.DeviceIdFromStaticKey(staticKey, out var output);
+        var encoded = ConsumeBuffer(status, output, "device id derivation");
+        try
+        {
+            var sender = Encoding.UTF8.GetString(encoded);
+            if (sender.Length != 70 || !sender.StartsWith("noise-", StringComparison.Ordinal))
+                throw new InvalidOperationException("Rust returned an invalid device ID.");
+            foreach (var character in sender.AsSpan(6))
+            {
+                if (!(character is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                    throw new InvalidOperationException("Rust returned an invalid device ID.");
+            }
+            return sender;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(encoded);
         }
     }
 

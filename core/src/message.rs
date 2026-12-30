@@ -6,6 +6,7 @@
 
 use blake2::{digest::consts::U32, Blake2b, Digest};
 use serde::Deserialize;
+use sha2::Sha256;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 
@@ -21,6 +22,9 @@ pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_DEVICE_NAME_BYTES: usize = 64;
 pub const MAX_CAPABILITIES: usize = 32;
 pub const MAX_RECENT_MESSAGE_IDS: usize = 4096;
+pub const MAX_CLIPBOARD_CHARS: usize = 65_536;
+pub const MAX_CLIPBOARD_FORMAT_BYTES: usize = 32;
+pub const CLIPBOARD_FORMAT_TEXT_PLAIN: &str = "text/plain";
 
 type Blake2b256 = Blake2b<U32>;
 
@@ -46,6 +50,8 @@ pub enum MessageKind {
     Pong,
     Text,
     Receipt,
+    ClipboardState,
+    ClipboardSet,
     FileOffer,
     FileAccept,
     FileReject,
@@ -66,6 +72,8 @@ impl MessageKind {
             "pong" => Ok(Self::Pong),
             "text" => Ok(Self::Text),
             "receipt" => Ok(Self::Receipt),
+            "clipboard.state" => Ok(Self::ClipboardState),
+            "clipboard.set" => Ok(Self::ClipboardSet),
             // `file.start` is the legacy name for `file.offer`; new senders
             // always emit `file.offer`, while older peers stay readable.
             "file.start" | "file.offer" => Ok(Self::FileOffer),
@@ -198,6 +206,83 @@ fn required_text(payload: &Value) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Bounded `clipboard.state` summary: whether the peer shares its clipboard
+/// and the largest single `clipboard.set` text it accepts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClipboardState {
+    pub enabled: bool,
+    pub max_chars: u32,
+}
+
+impl ClipboardState {
+    pub fn new(enabled: bool, max_chars: u32) -> Result<Self, CoreError> {
+        if max_chars as usize > MAX_CLIPBOARD_CHARS {
+            return Err(CoreError::InvalidMessage);
+        }
+        Ok(Self { enabled, max_chars })
+    }
+
+    pub fn from_payload(payload: &Value) -> Result<Self, CoreError> {
+        let enabled = payload.get("enabled").and_then(Value::as_bool).ok_or(CoreError::InvalidMessage)?;
+        let max_chars = payload.get("maxChars").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+        if max_chars > MAX_CLIPBOARD_CHARS as u64 {
+            return Err(CoreError::InvalidMessage);
+        }
+        Ok(Self { enabled, max_chars: max_chars as u32 })
+    }
+}
+
+/// Bounded `clipboard.set` content. The hash is computed by the core so
+/// platforms cannot drift from the wire rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipboardSet {
+    pub text: String,
+    pub format: String,
+    pub hash: String,
+    pub bytes: u32,
+}
+
+/// `sha256:` followed by the first 16 lowercase hex characters of SHA-256 over
+/// the UTF-8 text.
+pub fn clipboard_hash(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut hash = String::with_capacity(7 + 16);
+    hash.push_str("sha256:");
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(hash, "{byte:02x}");
+    }
+    hash
+}
+
+fn valid_clipboard_hash(hash: &str) -> bool {
+    let Some(hex) = hash.strip_prefix("sha256:") else { return false; };
+    hex.len() == 16 && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn validate_clipboard_state(payload: &Value) -> Result<(), CoreError> {
+    ClipboardState::from_payload(payload).map(|_| ())
+}
+
+fn validate_clipboard_set(payload: &Value) -> Result<(), CoreError> {
+    let text = payload.get("text").and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
+    if text.is_empty() || text.chars().count() > MAX_CLIPBOARD_CHARS {
+        return Err(CoreError::InvalidMessage);
+    }
+    // Unknown formats stay structurally valid so dispatchers can ignore them
+    // for forward compatibility; malformed formats still fail closed.
+    required_string(payload, "format", MAX_CLIPBOARD_FORMAT_BYTES)?;
+    let hash = payload.get("hash").and_then(Value::as_str).ok_or(CoreError::InvalidMessage)?;
+    if !valid_clipboard_hash(hash) || hash != clipboard_hash(text) {
+        return Err(CoreError::InvalidMessage);
+    }
+    let bytes = payload.get("bytes").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+    if bytes != text.len() as u64 {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(())
+}
+
 fn validate_capabilities(payload: &Value) -> Result<(), CoreError> {
     let values = payload.get("capabilities").and_then(Value::as_array)
         .ok_or(CoreError::InvalidMessage)?;
@@ -266,6 +351,8 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
                 return Err(CoreError::InvalidMessage);
             }
         }
+        MessageKind::ClipboardState => validate_clipboard_state(payload)?,
+        MessageKind::ClipboardSet => validate_clipboard_set(payload)?,
         MessageKind::FileOffer => {
             valid_transfer_id_field(payload)?;
             let name = required_string(payload, "fileName", MAX_FILE_NAME_BYTES)?;
@@ -367,6 +454,55 @@ pub fn encode_delivery_receipt(
         serde_json::json!({
             "receivedMessageId": received_message_id,
             "status": "delivered"
+        }),
+    )
+}
+
+/// Serialize a bounded `clipboard.set` envelope for an authenticated sender.
+/// The sender ID is derived from the local Noise static public key and the
+/// hash and byte count are computed here from the UTF-8 text.
+pub fn encode_clipboard_set(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    text: &str,
+) -> Result<Vec<u8>, CoreError> {
+    if text.is_empty() || text.chars().count() > MAX_CLIPBOARD_CHARS {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "clipboard.set",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "text": text,
+            "format": CLIPBOARD_FORMAT_TEXT_PLAIN,
+            "hash": clipboard_hash(text),
+            "bytes": text.len(),
+        }),
+    )
+}
+
+/// Serialize a bounded `clipboard.state` envelope for an authenticated sender.
+pub fn encode_clipboard_state(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    enabled: bool,
+    max_chars: u32,
+) -> Result<Vec<u8>, CoreError> {
+    let state = ClipboardState::new(enabled, max_chars)?;
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "clipboard.state",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "enabled": state.enabled,
+            "maxChars": state.max_chars,
         }),
     )
 }
@@ -669,6 +805,119 @@ mod tests {
         assert!(encode_text_message("out-1", &local_key, -1, "hi").is_err());
         assert!(encode_text_message("out-1", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
         assert!(encode_delivery_receipt("out-2", &local_key, 1, "bad id").is_err());
+    }
+
+    #[test]
+    fn clipboard_hash_matches_the_documented_prefix() {
+        assert_eq!(clipboard_hash("hallo"), "sha256:d3751d33f9cd5049");
+        assert_eq!(clipboard_hash("grün"), "sha256:fe263064ba02eaea");
+    }
+
+    #[test]
+    fn clipboard_encoders_round_trip_through_the_inbound_validator() {
+        let key = [11u8; 32];
+        let text = "Grüße aus 漢字 👋\nline two";
+        let encoded = encode_clipboard_set("clip-1", &key, 1770000000000, text).unwrap();
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::ClipboardSet);
+        assert_eq!(parsed.sender, device_id_from_static_key(&key));
+        assert_eq!(parsed.payload["text"], text);
+        assert_eq!(parsed.payload["format"], "text/plain");
+        assert_eq!(parsed.payload["hash"], clipboard_hash(text));
+        assert_eq!(parsed.payload["bytes"], text.len());
+        assert!(text.chars().count() < text.len());
+
+        let state = encode_clipboard_state("clip-2", &key, 1770000000001, true, MAX_CLIPBOARD_CHARS as u32).unwrap();
+        let parsed_state = ValidatedMessage::parse(&state).unwrap();
+        assert_eq!(parsed_state.kind, MessageKind::ClipboardState);
+        assert_eq!(parsed_state.sender, device_id_from_static_key(&key));
+        assert_eq!(parsed_state.payload["enabled"], true);
+        assert_eq!(parsed_state.payload["maxChars"], MAX_CLIPBOARD_CHARS);
+        assert_eq!(ClipboardState::from_payload(&parsed_state.payload).unwrap(), ClipboardState { enabled: true, max_chars: MAX_CLIPBOARD_CHARS as u32 });
+    }
+
+    #[test]
+    fn validates_clipboard_set_hash_bytes_and_size() {
+        let hash = clipboard_hash("hallo");
+        let valid = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text/plain","hash":"{hash}","bytes":5}}}}"#
+        );
+        assert_eq!(ValidatedMessage::parse(valid.as_bytes()).unwrap().kind, MessageKind::ClipboardSet);
+
+        let bad_hash = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text/plain","hash":"sha256:0000000000000000","bytes":5}}}}"#
+        );
+        assert!(ValidatedMessage::parse(bad_hash.as_bytes()).is_err());
+        let upper = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text/plain","hash":"{}","bytes":5}}}}"#,
+            hash.to_uppercase().replace("SHA256:", "sha256:")
+        );
+        assert!(ValidatedMessage::parse(upper.as_bytes()).is_err());
+        let bad_bytes = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text/plain","hash":"{hash}","bytes":6}}}}"#
+        );
+        assert!(ValidatedMessage::parse(bad_bytes.as_bytes()).is_err());
+        let negative_bytes = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text/plain","hash":"{hash}","bytes":-1}}}}"#
+        );
+        assert!(ValidatedMessage::parse(negative_bytes.as_bytes()).is_err());
+        let empty_text = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"","format":"text/plain","hash":"{}","bytes":0}}}}"#,
+            clipboard_hash("")
+        );
+        assert!(ValidatedMessage::parse(empty_text.as_bytes()).is_err());
+        let mut missing_format = serde_json::json!({
+            "protocol": PROTOCOL_V1, "type": "clipboard.set", "messageId": "c-1",
+            "sender": "device_1", "timestamp": 1,
+            "payload": {"text": "hallo", "hash": hash, "bytes": 5}
+        });
+        assert!(ValidatedMessage::parse(&serde_json::to_vec(&missing_format).unwrap()).is_err());
+        missing_format["payload"]["format"] = serde_json::json!("text/plain");
+        assert!(ValidatedMessage::parse(&serde_json::to_vec(&missing_format).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn unknown_clipboard_formats_remain_valid_for_forward_compatible_ignoring() {
+        let hash = clipboard_hash("hallo");
+        let unknown = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"application/x-custom","hash":"{hash}","bytes":5}}}}"#
+        );
+        assert_eq!(ValidatedMessage::parse(unknown.as_bytes()).unwrap().kind, MessageKind::ClipboardSet);
+        let bad_format = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"text\u0007plain","hash":"{hash}","bytes":5}}}}"#
+        );
+        assert!(ValidatedMessage::parse(bad_format.as_bytes()).is_err());
+        let long_format = format!(
+            r#"{{"protocol":"ecosys/1","type":"clipboard.set","messageId":"c-1","sender":"device_1","timestamp":1,"payload":{{"text":"hallo","format":"{}","hash":"{hash}","bytes":5}}}}"#,
+            "a".repeat(MAX_CLIPBOARD_FORMAT_BYTES + 1)
+        );
+        assert!(ValidatedMessage::parse(long_format.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn validates_clipboard_state_bounds_and_types() {
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":true,"maxChars":65536}"#)).is_ok());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":false,"maxChars":0}"#)).is_ok());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":true,"maxChars":65537}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":true,"maxChars":-1}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":1,"maxChars":10}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"maxChars":10}"#)).is_err());
+        assert!(ValidatedMessage::parse(&envelope("clipboard.state", r#"{"enabled":true}"#)).is_err());
+        assert!(ClipboardState::new(true, MAX_CLIPBOARD_CHARS as u32 + 1).is_err());
+    }
+
+    #[test]
+    fn clipboard_encoders_enforce_char_and_envelope_limits() {
+        let key = [12u8; 32];
+        assert!(encode_clipboard_set("c", &key, 1, "").is_err());
+        assert!(encode_clipboard_set("c", &key, 1, &"x".repeat(MAX_CLIPBOARD_CHARS)).is_err());
+        assert!(encode_clipboard_set("c", &key, 1, &"x".repeat(MAX_CLIPBOARD_CHARS + 1)).is_err());
+        assert!(encode_clipboard_set("c", &key, 1, &"界".repeat(21_000)).is_err());
+        assert!(encode_clipboard_set("bad id", &key, 1, "hallo").is_err());
+        assert!(encode_clipboard_set("c", &key, -1, "hallo").is_err());
+        assert!(encode_clipboard_state("c", &key, 1, true, MAX_CLIPBOARD_CHARS as u32 + 1).is_err());
+        assert!(encode_clipboard_state("bad id", &key, 1, true, 10).is_err());
+        assert!(encode_clipboard_state("c", &key, -1, true, 10).is_err());
     }
 
     #[test]

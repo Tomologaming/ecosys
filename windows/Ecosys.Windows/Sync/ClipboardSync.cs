@@ -29,12 +29,24 @@ public sealed class ClipboardSync
         return "sha256:" + Convert.ToHexString(digest)[..16].ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Counts Unicode scalar values, matching the Rust validator. This differs
+    /// from the UTF-16 string length for characters outside the BMP.
+    /// </summary>
+    public static int CountChars(string text)
+    {
+        var count = 0;
+        foreach (var _ in text.EnumerateRunes())
+            count++;
+        return count;
+    }
+
     /// <summary>Builds an update, or null when the text is empty or too large to send.</summary>
     public static ClipboardUpdate? Create(string? text)
     {
         if (string.IsNullOrEmpty(text))
             return null;
-        if (text.Length > MaxChars)
+        if (CountChars(text) > MaxChars)
             return null;
         return new ClipboardUpdate(text, HashOf(text), Encoding.UTF8.GetByteCount(text));
     }
@@ -68,8 +80,25 @@ public sealed class ClipboardSync
         return true;
     }
 
-    /// <summary>Lets the explicit "send now" action push an unchanged value a second time.</summary>
+    /// <summary>Lets a failed send or the explicit "send now" action push a value again.</summary>
     public void AllowResend() => lastSentHash = null;
+
+    /// <summary>
+    /// Explicit user action only: sends the current value once even when it is
+    /// an unchanged local value or was just applied from the peer. The applied
+    /// marker stays in place, so a failed manual send never turns an echoed
+    /// remote value into an automatic send; normal polling stays echo-suppressed.
+    /// </summary>
+    public ClipboardUpdate? OutgoingForced(string? text)
+    {
+        if (!Enabled)
+            return null;
+        var update = Create(text);
+        if (update is null)
+            return null;
+        lastSentHash = update.Hash;
+        return update;
+    }
 
     /// <summary>
     /// The update to send for the current local clipboard, or null when sharing is off,

@@ -6,7 +6,13 @@ import java.security.MessageDigest
  * A clipboard value that passed validation, together with the fields the
  * `clipboard.set` envelope carries.
  */
-data class ClipboardUpdate(val text: String, val hash: String, val bytes: Int)
+data class ClipboardUpdate(
+    val text: String,
+    val hash: String,
+    val bytes: Int,
+    /** Unicode code points, matching the Rust validator's character limit. */
+    val chars: Int = text.codePointCount(0, text.length)
+)
 
 /**
  * Clipboard synchronisation rules.
@@ -30,8 +36,9 @@ class ClipboardSync {
         /** Builds an update, or null when the text is empty or too large to send. */
         fun create(text: String?): ClipboardUpdate? {
             if (text.isNullOrEmpty()) return null
-            if (text.length > MAX_CHARS) return null
-            return ClipboardUpdate(text, hashOf(text), text.toByteArray(Charsets.UTF_8).size)
+            val chars = text.codePointCount(0, text.length)
+            if (chars > MAX_CHARS) return null
+            return ClipboardUpdate(text, hashOf(text), text.toByteArray(Charsets.UTF_8).size, chars)
         }
 
         /**
@@ -53,12 +60,14 @@ class ClipboardSync {
 
     private var lastSentHash: String? = null
     private var lastAppliedHash: String? = null
+    private var resendAllowed = false
 
     /** Returns true when the state actually changed. */
     fun setEnabled(value: Boolean): Boolean {
         if (enabled == value) return false
         enabled = value
         lastSentHash = null
+        resendAllowed = false
         return true
     }
 
@@ -68,6 +77,7 @@ class ClipboardSync {
      */
     fun allowResend() {
         lastSentHash = null
+        resendAllowed = true
     }
 
     /**
@@ -79,8 +89,9 @@ class ClipboardSync {
         if (!enabled) return null
         val update = create(text) ?: return null
         if (update.hash == lastSentHash) return null
-        if (update.hash == lastAppliedHash) return null
+        if (update.hash == lastAppliedHash && !resendAllowed) return null
         lastSentHash = update.hash
+        resendAllowed = false
         return update
     }
 

@@ -24,6 +24,46 @@ class ClipboardSyncTest {
     }
 
     @Test
+    fun `character limit counts unicode code points not utf16 units`() {
+        val emoji = "😀".repeat(ClipboardSync.MAX_CHARS)
+        val update = ClipboardSync.create(emoji)!!
+        assertEquals(ClipboardSync.MAX_CHARS, update.chars)
+        assertEquals(ClipboardSync.MAX_CHARS * 4, update.bytes)
+        assertNull(ClipboardSync.create(emoji + "a"))
+    }
+
+    @Test
+    fun `explicit resend can push an unchanged or remote applied value once`() {
+        val sync = ClipboardSync()
+        sync.setEnabled(true)
+        val remote = ClipboardSync.create("remote")!!
+        assertNotNull(sync.incoming(remote.text, remote.hash, remote.bytes))
+        assertNull(sync.outgoing("remote"))
+        sync.allowResend()
+        assertNotNull(sync.outgoing("remote"))
+        assertNull(sync.outgoing("remote"))
+
+        assertNotNull(sync.outgoing("lokal"))
+        sync.allowResend()
+        assertNotNull(sync.outgoing("lokal"))
+    }
+
+    @Test
+    fun `resend permission does not survive disabling and enabling sharing`() {
+        val sync = ClipboardSync()
+        sync.setEnabled(true)
+        val remote = ClipboardSync.create("remote")!!
+        assertNotNull(sync.incoming(remote.text, remote.hash, remote.bytes))
+
+        // A failed or cancelled explicit resend must not turn into an automatic echo later.
+        sync.allowResend()
+        assertTrue(sync.setEnabled(false))
+        assertTrue(sync.setEnabled(true))
+        assertNull(sync.outgoing("remote"))
+        assertNotNull(sync.outgoing("lokal"))
+    }
+
+    @Test
     fun `byte length counts utf8 not characters`() {
         val update = ClipboardSync.create("grün")!!
         assertEquals(5, update.bytes)

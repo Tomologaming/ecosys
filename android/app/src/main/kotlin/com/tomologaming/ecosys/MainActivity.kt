@@ -8,6 +8,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +21,8 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -46,6 +50,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
@@ -81,6 +86,17 @@ class MainActivity : ComponentActivity() {
     private var fileOfferDialog: AlertDialog? = null
     private var latestIncomingFile = FileTransferManager.IncomingState()
     private var latestOutgoingFile = FileTransferManager.OutgoingState()
+    private var clipboardCoordinator: ClipboardCoordinator? = null
+    private var clipboardManager: ClipboardManager? = null
+    private var clipboardListener: ClipboardManager.OnPrimaryClipChangedListener? = null
+    private var clipboardPoll: Runnable? = null
+    private val clipboardHandler = Handler(Looper.getMainLooper())
+    private var clipboardListenerRegistered = false
+    private var activityResumed = false
+    private val clipboardSessionGeneration = AtomicLong(0)
+    private var pendingRemoteClipboard: String? = null
+    private var pendingRemoteClipboardPeer: String? = null
+    private var pendingRemoteClipboardGeneration = -1L
 
     private lateinit var prefs: SharedPreferences
     private var transport: BluetoothTransport? = null
@@ -204,6 +220,20 @@ class MainActivity : ComponentActivity() {
                     setStatus(message)
                 }
             }
+        )
+        clipboardManager = getSystemService(ClipboardManager::class.java)
+        val allowedClipboardPeers = prefs.getStringSet(CLIPBOARD_PEERS_KEY, emptySet())?.toSet() ?: emptySet()
+        clipboardCoordinator = ClipboardCoordinator(
+            allowedPeers = allowedClipboardPeers,
+            canSend = { transport?.canSendSecurePayload == true },
+            sendState = ::sendClipboardState,
+            sendSet = ::sendClipboardSet,
+            applyRemote = ::queueRemoteClipboard,
+            persistAllowed = { peers ->
+                // Only Noise-bound device IDs are stored; clipboard text and hashes never reach prefs.
+                prefs.edit().putStringSet(CLIPBOARD_PEERS_KEY, peers.toSet()).apply()
+            },
+            onChanged = { runOnUiThread { updateClipboardUi() } }
         )
         renderFileState()
         updateOverview()
@@ -1028,8 +1058,14 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 onConnected = { connected ->
+                    // Invalidate queued clipboard values and end the old peer session before
+                    // the UI thread catches up. The new Noise handshake callback can then
+                    // authenticate its peer without racing a delayed UI reset.
+                    clipboardSessionGeneration.incrementAndGet()
+                    clipboardCoordinator?.onSessionEnded()
                     runOnUiThread {
                         fileTransferManager?.onSessionEnded()
+                        clearPendingRemoteClipboard()
                         updateConnectionButtons(connected)
                         val now = transport?.peerName
                         connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
@@ -1045,7 +1081,8 @@ class MainActivity : ComponentActivity() {
                 noiseIdentity = noiseIdentity,
                 identityStore = noiseIdentityStore,
                 requestPairingApproval = ::requestNoisePairingApproval,
-                onMessageReceived = ::handleSecureMessage
+                onMessageReceived = ::handleSecureMessage,
+                onPeerAuthenticated = { peerId -> clipboardCoordinator?.onPeerAuthenticated(peerId) }
             ).also { it.startServer() }
         } else {
             setStatus("Bereit für Geräte in der Nähe")
@@ -1148,6 +1185,30 @@ class MainActivity : ComponentActivity() {
         }
         val kind = envelope.optString("type")
         val payload = envelope.optJSONObject("payload") ?: return
+        // Rust has already bound this validated sender to the authenticated Noise static key.
+        val sender = envelope.optString("sender")
+        val authenticatedPeer = transport?.authenticatedPeerDeviceId
+        if (sender.isNotEmpty() && (authenticatedPeer == null || authenticatedPeer == sender)) {
+            clipboardCoordinator?.onPeerAuthenticated(sender)
+        }
+        when (kind) {
+            "clipboard.state" -> {
+                clipboardCoordinator?.onRemoteState(
+                    payload.optBoolean("enabled", false),
+                    payload.optInt("maxChars", 0)
+                )
+                return
+            }
+            "clipboard.set" -> {
+                clipboardCoordinator?.onRemoteSet(
+                    payload.optString("format"),
+                    payload.optString("text"),
+                    payload.optString("hash"),
+                    payload.optInt("bytes", -1)
+                )
+                return
+            }
+        }
         // File transfer handlers run on the RFCOMM reader thread; the manager posts UI updates.
         when (kind) {
             "file.start" -> {
@@ -1317,6 +1378,9 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnect() {
         transport?.disconnect()
+        clipboardSessionGeneration.incrementAndGet()
+        clearPendingRemoteClipboard()
+        clipboardCoordinator?.onSessionEnded()
         updateConnectionButtons(false)
         renderKnownPeers()
         updateClipboardUi()
@@ -1324,39 +1388,202 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------- clipboard
 
-    /**
-     * User-content sharing remains unavailable until both endpoints use the
-     * authenticated Rust Noise XX session. These handlers are intentionally
-     * inert so older UI routes cannot re-enable the plaintext path.
-     */
-    private fun shareLocalClipboard(force: Boolean = false) {
-        if (force) {
-            setStatus(SecureSessionGate.BLOCKED_REASON)
-            addLog("Zwischenablage bleibt gesperrt: kein authentifizierter Noise-XX-Kanal")
+    /** Encodes and sends clipboard.state only through the authenticated Rust frame path. */
+    private fun sendClipboardState(enabled: Boolean, maxChars: Int): Boolean {
+        val core = nativeNoise ?: return false
+        val identity = noiseIdentity ?: return false
+        if (transport?.canSendSecurePayload != true) return false
+        var envelope: ByteArray? = null
+        return try {
+            val messageId = UUID.randomUUID().toString().replace("-", "")
+            envelope = core.encodeClipboardState(
+                identity.publicKey, messageId, System.currentTimeMillis(), enabled, maxChars
+            ) ?: return false
+            transport?.sendSecurePayload(envelope) == true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            envelope?.fill(0)
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private fun toggleClipboardSharing() {
-        setStatus(SecureSessionGate.BLOCKED_REASON)
-        addLog("Zwischenablage kann erst nach sicherer Kopplung aktiviert werden")
+    /** Encodes and sends clipboard.set only through the authenticated Rust frame path. */
+    private fun sendClipboardSet(update: ClipboardUpdate): Boolean {
+        val core = nativeNoise ?: return false
+        val identity = noiseIdentity ?: return false
+        if (transport?.canSendSecurePayload != true) return false
+        var envelope: ByteArray? = null
+        return try {
+            val messageId = UUID.randomUUID().toString().replace("-", "")
+            envelope = core.encodeClipboardSet(
+                identity.publicKey, messageId, System.currentTimeMillis(), update.text
+            ) ?: return false
+            transport?.sendSecurePayload(envelope) == true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            envelope?.fill(0)
+        }
     }
 
-    @Suppress("UNUSED_PARAMETER")
+    private fun clearPendingRemoteClipboard() {
+        pendingRemoteClipboard = null
+        pendingRemoteClipboardPeer = null
+        pendingRemoteClipboardGeneration = -1L
+    }
+
+    /** Keeps a received value in memory only until the activity can write it safely. */
+    private fun queueRemoteClipboard(text: String) {
+        // Bind the value to the session and peer that passed validation before posting it.
+        val generation = clipboardSessionGeneration.get()
+        val peer = clipboardCoordinator?.snapshot()?.peerId ?: return
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (generation != clipboardSessionGeneration.get()) return@runOnUiThread
+            val snap = clipboardCoordinator?.snapshot() ?: return@runOnUiThread
+            if (snap.peerId != peer || !snap.sharingEnabled) return@runOnUiThread
+            if (activityResumed) {
+                clearPendingRemoteClipboard()
+                applyRemoteClipboard(text)
+            } else {
+                pendingRemoteClipboard = text
+                pendingRemoteClipboardPeer = peer
+                pendingRemoteClipboardGeneration = generation
+            }
+        }
+    }
+
+    private fun applyRemoteClipboard(text: String) {
+        val manager = clipboardManager ?: return
+        // The label is a constant; the clipboard text is never logged or persisted by Ecosys.
+        manager.setPrimaryClip(ClipData.newPlainText("Ecosys", text))
+    }
+
+    /** Reads only plain text and only while the activity is resumed (Android 10+ restriction). */
+    private fun readLocalClipboardText(): String? {
+        if (!activityResumed) return null
+        val clip = clipboardManager?.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        val item = clip.getItemAt(0) ?: return null
+        return item.text?.toString()
+    }
+
+    private fun scheduleClipboardPoll() {
+        if (!activityResumed) return
+        clipboardPoll?.let { clipboardHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            clipboardPoll = null
+            if (activityResumed) shareLocalClipboard(force = false)
+        }
+        clipboardPoll = runnable
+        clipboardHandler.postDelayed(runnable, CLIPBOARD_POLL_DELAY_MS)
+    }
+
+    private fun registerClipboardListener() {
+        if (clipboardListenerRegistered) return
+        val manager = clipboardManager ?: return
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { scheduleClipboardPoll() }
+        runCatching { manager.addPrimaryClipChangedListener(listener) }.onSuccess {
+            clipboardListener = listener
+            clipboardListenerRegistered = true
+        }
+    }
+
+    private fun unregisterClipboardListener() {
+        clipboardPoll?.let { clipboardHandler.removeCallbacks(it) }
+        clipboardPoll = null
+        val manager = clipboardManager
+        val listener = clipboardListener
+        if (manager != null && listener != null) {
+            runCatching { manager.removePrimaryClipChangedListener(listener) }
+        }
+        clipboardListener = null
+        clipboardListenerRegistered = false
+    }
+
+    private fun shareLocalClipboard(force: Boolean = false) {
+        val coordinator = clipboardCoordinator ?: return
+        if (transport?.canSendSecurePayload != true) {
+            if (force) {
+                setStatus(SecureSessionGate.BLOCKED_REASON)
+                updateClipboardUi()
+            }
+            return
+        }
+        val text = readLocalClipboardText()
+        if (!force) {
+            if (coordinator.pollLocalClipboard(text) == ClipboardSendResult.SENT) {
+                addLog("Zwischenablage verschlüsselt gesendet")
+                setStatus("Zwischenablage verschlüsselt gesendet")
+            }
+            return
+        }
+        val result = coordinator.sendNow(text)
+        when (result) {
+            ClipboardSendResult.SENT -> {
+                addLog("Zwischenablage verschlüsselt gesendet")
+                setStatus("Zwischenablage verschlüsselt gesendet")
+            }
+            ClipboardSendResult.NOT_READY -> setStatus(SecureSessionGate.BLOCKED_REASON)
+            ClipboardSendResult.NOT_ALLOWED -> setStatus("Aktiviere zuerst das Teilen für dieses Gerät.")
+            ClipboardSendResult.WAITING_FOR_PEER -> setStatus("Teilen ist beim anderen Gerät noch nicht aktiv.")
+            ClipboardSendResult.TOO_LARGE -> setStatus("Der Text ist für das andere Gerät zu groß.")
+            ClipboardSendResult.INVALID -> setStatus("Keine geeignete Text-Zwischenablage vorhanden.")
+            ClipboardSendResult.SEND_FAILED -> setStatus("Zwischenablage konnte nicht sicher gesendet werden.")
+            ClipboardSendResult.IGNORED -> Unit
+        }
+        updateClipboardUi()
+    }
+
+    private fun toggleClipboardSharing() {
+        val coordinator = clipboardCoordinator ?: return
+        val enabled = coordinator.toggleSharing()
+        if (enabled == null) {
+            setStatus(
+                if (transport?.canSendSecurePayload == true) "Warte auf die authentifizierte Geräte-ID."
+                else SecureSessionGate.BLOCKED_REASON
+            )
+        } else if (enabled) {
+            addLog("Zwischenablage für dieses Gerät freigegeben")
+            setStatus("Zwischenablage für dieses Gerät freigegeben")
+        } else {
+            clearPendingRemoteClipboard()
+            addLog("Zwischenablage-Freigabe für dieses Gerät entzogen")
+            setStatus("Zwischenablage-Freigabe entzogen")
+        }
+        updateClipboardUi()
+    }
+
     private fun updateClipboardUi() {
         if (!::clipboardDetail.isInitialized || !::clipboardToggle.isInitialized || !::clipboardSendButton.isInitialized) return
         val connected = transport?.isConnected == true
+        val snap = clipboardCoordinator?.snapshot()
+        val ready = snap?.sessionReady == true
+        val peerKnown = snap?.peerId != null
 
-        clipboardToggle.text = "Sicheres Teilen (in Vorbereitung)"
-        clipboardToggle.isEnabled = false
-        clipboardToggle.alpha = 0.45f
-        clipboardSendButton.isEnabled = false
-        clipboardSendButton.alpha = 0.45f
+        val canToggle = snap?.canEnable == true
+        clipboardToggle.isEnabled = canToggle
+        clipboardToggle.alpha = if (canToggle) 1f else 0.45f
+        clipboardToggle.text = when {
+            !ready || !peerKnown -> "Teilen nicht verfügbar"
+            snap?.sharingEnabled == true -> "Teilen deaktivieren"
+            else -> "Teilen aktivieren"
+        }
 
-        clipboardDetail.text = if (!connected) {
-            "Verbinde zuerst ein Gerät."
-        } else {
-            StatusMessage.friendly(SecureSessionGate.BLOCKED_REASON)
+        val canSendNow = snap?.canSendNow == true
+        clipboardSendButton.isEnabled = canSendNow
+        clipboardSendButton.alpha = if (canSendNow) 1f else 0.45f
+
+        val peer = transport?.peerName ?: "das andere Gerät"
+        clipboardDetail.text = when {
+            !connected -> "Verbinde zuerst ein Gerät."
+            !ready -> StatusMessage.friendly(SecureSessionGate.BLOCKED_REASON)
+            !peerKnown -> "Sicherer Kanal aktiv · warte auf die authentifizierte Geräte-ID …"
+            snap?.sharingEnabled != true ->
+                "Teilen ist für dieses Gerät aus. Aktiviere es, um Text nur mit deinem gekoppelten Gerät zu teilen."
+            snap?.remoteEnabled == true ->
+                "Teilen aktiv · Text wird verschlüsselt mit $peer ausgetauscht. Automatisch nur bei geöffneter App."
+            else -> "Teilen aktiv · warte darauf, dass $peer ebenfalls teilt."
         }
     }
 
@@ -1605,7 +1832,36 @@ class MainActivity : ComponentActivity() {
         receiverRegistered = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        registerClipboardListener()
+        pendingRemoteClipboard?.let { text ->
+            val generation = pendingRemoteClipboardGeneration
+            val peer = pendingRemoteClipboardPeer
+            clearPendingRemoteClipboard()
+            val snap = clipboardCoordinator?.snapshot()
+            if (generation == clipboardSessionGeneration.get() &&
+                snap != null && snap.sharingEnabled && snap.peerId == peer
+            ) applyRemoteClipboard(text)
+        }
+        scheduleClipboardPoll()
+        updateClipboardUi()
+    }
+
+    override fun onPause() {
+        activityResumed = false
+        unregisterClipboardListener()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        activityResumed = false
+        unregisterClipboardListener()
+        clipboardSessionGeneration.incrementAndGet()
+        clipboardCoordinator?.onSessionEnded()
+        clipboardCoordinator = null
+        clearPendingRemoteClipboard()
         if (receiverRegistered) {
             runCatching { unregisterReceiver(discoveryReceiver) }
             receiverRegistered = false
@@ -1637,6 +1893,8 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val PREFS = "ecosys"
         const val PEERS_KEY = "knownPeers"
+        const val CLIPBOARD_PEERS_KEY = "clipboardPeers"
+        const val CLIPBOARD_POLL_DELAY_MS = 450L
     }
 }
 

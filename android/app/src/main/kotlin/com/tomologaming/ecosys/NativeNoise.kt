@@ -38,6 +38,8 @@ class NativeNoise {
     private external fun nativeSessionValidateMessage(handle: Long, message: ByteArray): Boolean
     private external fun nativeEncodeTextMessage(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray?
     private external fun nativeEncodeDeliveryReceipt(localKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray?
+    private external fun nativeEncodeClipboardSet(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray?
+    private external fun nativeEncodeClipboardState(localKey: ByteArray, messageId: String, timestampMs: Long, enabled: Boolean, maxChars: Int): ByteArray?
     private external fun nativeEncodeFileOffer(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, fileName: String, size: Long, chunks: Int, sha256: String): ByteArray?
     private external fun nativeEncodeFileAccept(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
     private external fun nativeEncodeFileReject(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
@@ -49,6 +51,7 @@ class NativeNoise {
     private external fun nativeFileReceiverFinish(handle: Long): Boolean
     private external fun nativeFileReceiverFree(handle: Long)
     private external fun nativeSessionTrackOutgoingText(handle: Long, messageId: String): Boolean
+    private external fun nativeDeviceIdFromStaticKey(localKey: ByteArray): String?
     private external fun nativeFreeHandshake(handle: Long)
     private external fun nativeFreePending(handle: Long)
     private external fun nativeFreeSession(handle: Long)
@@ -60,6 +63,25 @@ class NativeNoise {
     fun encodeDeliveryReceipt(localPublicKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray =
         nativeEncodeDeliveryReceipt(localPublicKey, messageId, timestampMs, receivedId)
             ?: error("Rust delivery receipt encoding failed.")
+
+    /** Encodes a clipboard.set envelope in Rust; null means empty, oversized or otherwise invalid. */
+    fun encodeClipboardSet(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray? =
+        nativeEncodeClipboardSet(localKey, messageId, timestampMs, text)
+
+    /** Derives the Noise-bound `noise-...` device ID from a 32-byte static public key. */
+    fun deviceIdFromStaticKey(staticKey: ByteArray): String? {
+        if (staticKey.size != 32) return null
+        return nativeDeviceIdFromStaticKey(staticKey)?.takeIf { it.startsWith("noise-") }
+    }
+
+    /** Encodes a clipboard.state envelope in Rust; never sends it itself. */
+    fun encodeClipboardState(
+        localKey: ByteArray,
+        messageId: String,
+        timestampMs: Long,
+        enabled: Boolean,
+        maxChars: Int = ClipboardSync.MAX_CHARS
+    ): ByteArray? = nativeEncodeClipboardState(localKey, messageId, timestampMs, enabled, maxChars)
 
     fun encodeFileOffer(
         localPublicKey: ByteArray, messageId: String, timestampMs: Long,

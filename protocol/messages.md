@@ -73,9 +73,11 @@ approval before sending that control message.
 
 ## Clipboard
 
-Clipboard synchronisation remains an opt-in future feature. A peer MUST NOT send clipboard messages
-before the Rust Noise session is authenticated, the app-data gate is opened on both ends and the
-user has explicitly enabled sharing.
+Text clipboard sharing is an opt-in v1 feature implemented in the shared Rust core and in the
+Windows, Android and iOS source. It carries `text/plain` only; images and other formats are not
+supported. A peer MUST NOT send clipboard messages before the Rust Noise session is authenticated,
+the app-data gate is open on both ends, the user has explicitly allowed the current peer and the
+peer has announced `enabled: true` in `clipboard.state`. There is no plaintext fallback.
 
 ### clipboard.state
 
@@ -83,32 +85,52 @@ user has explicitly enabled sharing.
 { "enabled": true, "maxChars": 65536 }
 ```
 
-- `enabled`: whether the sender currently shares its clipboard
-- `maxChars`: the largest text the sender accepts in a single `clipboard.set`
+- `enabled`: whether the sender currently shares its clipboard with this peer
+- `maxChars`: the largest text the sender accepts in a single `clipboard.set` (`0..=65536`)
 
-A peer sends this message after authenticated HELLO and whenever the user enables or disables
-sharing. Clipboard transport is not yet implemented.
+A peer sends this message after authentication and application-frame readiness (or after the
+first validated envelope when the peer ID becomes known), and whenever the user enables or
+disables sharing. A sender MUST NOT send `clipboard.set` until the peer has announced
+`enabled: true` with `maxChars > 0`. Platforms track the remote state in memory only and reset
+it when the session ends.
 
 ### clipboard.set
 
 ```json
-{ "text": "hallo", "format": "text/plain", "hash": "sha256:2cf24dba5fb0a30e", "bytes": 5 }
+{ "text": "hallo", "format": "text/plain", "hash": "sha256:d3751d33f9cd5049", "bytes": 5 }
 ```
 
-- `text`: plain-text clipboard content
-- `format`: currently always `text/plain`; unknown formats MUST be ignored
-- `hash`: `sha256:` followed by the first 16 hex characters of SHA-256 over the UTF-8 text
-- `bytes`: UTF-8 byte length of `text`, used for a cheap length check
+- `text`: non-empty plain-text clipboard content
+- `format`: structured as a non-empty printable string of at most 32 bytes; the supported value is
+  `text/plain`. Unknown formats remain structurally valid in Rust so forward-compatible peers do
+  not lose the session, but platform dispatchers MUST ignore them.
+- `hash`: `sha256:` followed by the first 16 lowercase hex characters of SHA-256 over the UTF-8
+  text
+- `bytes`: exact UTF-8 byte length of `text`
 
 Rules:
 
 - Implementations MUST reject a message whose `hash` does not match `text`, whose `bytes` does
-  not match the UTF-8 length, or whose text exceeds 65 536 characters.
-- Implementations MUST ignore empty text.
-- A receiver MUST ignore a `clipboard.set` whose content it already placed on its own clipboard,
-  and MUST NOT echo it back. This is what stops two devices from ping-ponging one value.
+  not match the UTF-8 length, whose text is empty, whose text exceeds 65 536 Unicode code points
+  or whose envelope exceeds the 60 KiB limit. Text with many multi-byte characters can reach the
+  character limit but still exceed the envelope limit; senders must then fail without sending.
+- `clipboard.state` requires a boolean `enabled` and an integer `maxChars` in `0..=65536`.
+- A receiver MUST apply a `clipboard.set` only when sharing is enabled locally for the
+  authenticated peer. It MUST ignore content it already placed on its own clipboard and MUST NOT
+  echo it back. The user-initiated "send now" action may resend one unchanged value explicitly,
+  but automatic polling must still suppress the echo.
 - Clipboard content is user data and MUST be carried only in authenticated encrypted Noise frames.
-  Authenticated encrypted-frame transport is available, but the clipboard message validator, explicit per-peer consent controls and UI routing are not implemented; the feature remains disabled.
+  The Rust validator binds the sender to the authenticated remote Noise static key and rejects
+  replayed message IDs like every other envelope. Implementations MUST NOT store or log clipboard
+  text or its hash. Persisted consent contains only the authenticated peer device ID (`noise-…`),
+  never clipboard content.
+- Per-peer consent is explicit and stored locally: Windows keeps a JSON allowlist file under
+  LocalApplicationData/Ecosys, Android a SharedPreferences string set and iOS a UserDefaults
+  array. A changed peer key produces a new Noise-bound ID and therefore requires new consent.
+- Clipboard detection is foreground/active only. Android 10+ blocks clipboard reads without
+  focus, iOS can show a system paste prompt and has no background clipboard notification, and
+  Windows polls on the UI thread while the app is running. Background clipboard sync is not
+  guaranteed on any platform.
 
 ## File transfer
 

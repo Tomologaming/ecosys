@@ -196,6 +196,29 @@ pub unsafe extern "C" fn ecosys_windows_encode_text_message(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_clipboard_set(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, text: *const u8, text_len: usize, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_encode_clipboard_set(local_static_key, message_id, message_id_len, timestamp_ms, text, text_len, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_clipboard_state(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, enabled: u8, max_chars: u32, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_encode_clipboard_state(local_static_key, message_id, message_id_len, timestamp_ms, enabled, max_chars, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_device_id_from_static_key(
+    static_key: *const u8, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_device_id_from_static_key(static_key, output) }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_encode_delivery_receipt(
     local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
     timestamp_ms: i64, received_message_id: *const u8, received_message_id_len: usize,
@@ -480,6 +503,60 @@ mod tests {
         let parsed = ValidatedMessage::parse(&encoded).unwrap();
         assert_eq!(parsed.kind, MessageKind::FileChunk);
         assert_eq!(parsed.payload["data"], "AQID");
+    }
+
+    #[test]
+    fn windows_clipboard_exports_forward_to_the_shared_encoders() {
+        let key = [7u8; 32];
+        let id = b"clip-win";
+        let text = "Hallo von Windows";
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe {
+            ecosys_windows_encode_clipboard_set(
+                key.as_ptr(), id.as_ptr(), id.len(), 11,
+                text.as_ptr(), text.len(), &mut output,
+            )
+        };
+        assert_eq!(status, 0);
+        let encoded = unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_windows_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::ClipboardSet);
+        assert_eq!(parsed.payload["text"], text);
+
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe {
+            ecosys_windows_encode_clipboard_state(
+                key.as_ptr(), id.as_ptr(), id.len(), 12, 0, 65_536, &mut output,
+            )
+        };
+        assert_eq!(status, 0);
+        let encoded = unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() };
+        unsafe { ecosys_windows_buffer_free(output); }
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::ClipboardState);
+        assert_eq!(parsed.payload["enabled"], false);
+        assert_eq!(parsed.payload["maxChars"], 65_536);
+    }
+
+    #[test]
+    fn windows_device_id_export_forwards_and_rejects_null() {
+        let key = [13u8; 32];
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe { ecosys_windows_device_id_from_static_key(key.as_ptr(), &mut output) };
+        assert_eq!(status, 0);
+        let id = String::from_utf8(unsafe { std::slice::from_raw_parts(output.data, output.len).to_vec() }).unwrap();
+        unsafe { ecosys_windows_buffer_free(output); }
+        assert_eq!(id, crate::message::device_id_from_static_key(&key));
+        assert!(id.starts_with("noise-"));
+        assert_eq!(id.len(), 70);
+
+        let mut output = EcosysWindowsBuffer::default();
+        let status = unsafe { ecosys_windows_device_id_from_static_key(std::ptr::null(), &mut output) };
+        assert_eq!(status, 1);
+        assert!(output.data.is_null());
+        let status = unsafe { ecosys_windows_device_id_from_static_key(key.as_ptr(), std::ptr::null_mut()) };
+        assert_eq!(status, 1);
     }
 
     #[test]
