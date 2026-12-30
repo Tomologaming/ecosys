@@ -1,13 +1,42 @@
-# Ecosys Bridge – statische Website
+# ecosys – statische Website
 
-Dieser Ordner enthält `index.html` als Einstiegspunkt der Website. Die Seite ist eine Browser-Vorschau und ändert keine Dateien in der Ecosys-App. Die verfügbaren Übertragungswege und Plattformgrenzen werden in der Oberfläche erklärt.
+Dieser Ordner enthält die Website, die über GitHub Pages veröffentlicht wird
+(`.github/workflows/static.yml`, Veröffentlichungsquelle: `./website`).
 
-## In ein Repository übernehmen
+## Aufbau
 
-1. ZIP entpacken und den enthaltenen Ordner `website` in das Repository kopieren.
-2. Für GitHub Pages den Ordner `website` als Veröffentlichungsquelle in einer GitHub-Actions-Workflow-Konfiguration verwenden (Upload-Artefakt-Pfad: `website`). Alternativ den Inhalt in den von Pages konfigurierten Veröffentlichungsordner kopieren.
-3. Vor dem Veröffentlichen die Verbindung mit den Zielgeräten testen; diese Website wurde hier nicht auf echter Hardware verifiziert.
+- `index.html` – deutschsprachige Landingpage: Was ist ecosys, wie funktioniert es,
+  Funktionen (mit ehrlichem Status), Sicherheit, Downloads, Verweise auf Doku und GitHub.
+- `web/index.html` – die Web-App unter `/web`: lokale Dateiauswahl und Web-Bluetooth-
+  Verbindung. Der verschlüsselte Dateitransfer im Browser ist gesperrt, bis eine
+  authentifizierte Noise-XX-Sitzung im Browser integriert ist.
+- `favicon.png`, `apple-touch-icon.png` – Icons für beide Seiten.
 
-## Current security state
+Beide Seiten sind eigenständige HTML-Dateien ohne externe Abhängigkeiten und ohne
+externe Schriften oder Skripte. Alle Links sind relativ, damit die Seite unter dem
+Projektpfad `/ecosys/` funktioniert.
 
-Web Bluetooth discovery and GATT connection are still available, and files can be selected and previewed locally. Sending and receiving application data are disabled: the legacy HELLO/file-transfer writer is blocked and incoming BLE bytes are discarded before ECS1 or JSON parsing. The bridge must not be used to transfer files until an authenticated Noise XX session is integrated.
+## Funktionen und Status
+
+Die Website beschreibt nur, was im Code vorhanden ist:
+
+- Textnachrichten mit Zustellbestätigung, Noise-XX-Pairing mit SAS-Code und
+  Dateiübertragung in den nativen Apps (mit den jeweiligen Plattformgrenzen).
+- Zwischenablage: in Arbeit, in den Apps noch deaktiviert.
+- NFC: geplant, noch nicht implementiert.
+- `/web`: Dateiauswahl und BLE-Verbindung funktionieren; der sichere Transfer im
+  Browser ist in Arbeit und bleibt fail-closed.
+
+## Sicherheitszustand von `/web`
+
+Web Bluetooth (Erkennung und GATT-Verbindung) und die lokale Dateiauswahl sind
+verfügbar. Senden und Empfangen von App-Daten sind deaktiviert: Der alte
+HELLO-/Dateitransfer ist gesperrt und eingehende BLE-Bytes werden vor jeder
+Verarbeitung verworfen. Die Bridge darf bis zur Integration einer authentifizierten
+Noise-XX-Sitzung nicht für Dateiübertragungen verwendet werden.
+
+## Dokumentation
+
+Die Mintlify-Dokumentation wird aus `docs.json`, `de/` und `en/` im Repository
+veröffentlicht. Die öffentliche Mintlify-Domain ist im Repository nicht hinterlegt;
+die Website verlinkt deshalb auf die Doku-Quellen auf GitHub.

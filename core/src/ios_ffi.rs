@@ -273,6 +273,22 @@ pub unsafe extern "C" fn ecosys_ios_pending_send_confirmation(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_pending_send_rejection(
+    handle: *mut EcosysIOSPending,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let bytes = core_status((*handle).inner.send_pair_rejection())?;
+        *output = into_buffer(bytes);
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_pending_receive_confirmation(
     handle: *mut EcosysIOSPending,
     message: *const u8,

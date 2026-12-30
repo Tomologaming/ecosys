@@ -109,6 +109,14 @@ pub unsafe extern "C" fn ecosys_windows_pending_send_confirmation(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_pending_send_rejection(
+    handle: *mut EcosysWindowsPending,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_pending_send_rejection(handle, output) }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_pending_receive_confirmation(
     handle: *mut EcosysWindowsPending,
     message: *const u8,

@@ -21,6 +21,18 @@ final class TransferSecurityBoundaryTests: XCTestCase {
         XCTAssertThrowsError(try pairB.initiator.authorize(using: store))
     }
 
+    func testEncryptedRejectionAbortsPeerAndCannotAuthorize() throws {
+        let pair = try makePendingPair()
+        let rejection = try pair.responder.sendRejection()
+        XCTAssertThrowsError(try pair.initiator.receiveConfirmation(rejection))
+        XCTAssertThrowsError(try pair.responder.sendConfirmation(localUserConfirmed: true))
+
+        let initiatorStore = IOSNoiseIdentityStore(backend: TransferBoundaryKeychain())
+        let responderStore = IOSNoiseIdentityStore(backend: TransferBoundaryKeychain())
+        XCTAssertThrowsError(try pair.initiator.authorize(using: initiatorStore))
+        XCTAssertThrowsError(try pair.responder.authorize(using: responderStore))
+    }
+
     func testOnlyExplicitMutualConfirmationAuthorizesAndPinsNoiseKeys() throws {
         let pair = try makePendingPair()
         let initiatorConfirmation = try pair.initiator.sendConfirmation(localUserConfirmed: true)
