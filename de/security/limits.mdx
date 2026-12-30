@@ -11,6 +11,7 @@ description: "Welche Ecosys-Schutzmechanismen implementiert sind und welche Test
 - Begrenzte Schema- und Größenprüfung für ecosys/1.
 - Replay-Fenster mit bis zu 4.096 Nachrichten-IDs pro Sitzung.
 - Fail-closed: Authentifizierungsfehler schließen die Sitzung.
+- WLAN/LAN-Verbindungen (Windows, iOS) nutzen denselben Noise-XX-Handshake und dieselbe SAS-/Pin-Prüfung wie Bluetooth; die unauthentifizierte Suche liefert nur Anzeigename, Plattform und Port.
 
 ## Noch nicht freigegeben
 | Funktion | Stand |
@@ -19,11 +20,12 @@ description: "Welche Ecosys-Schutzmechanismen implementiert sind und welche Test
 | Zustellbestätigungen | Automatisch und verschlüsselt |
 | Clipboard | Deaktiviert |
 | Dateiübertragung | Android (RFCOMM) und Windows (RFCOMM/BLE): Zustimmung, private Quarantäne, SHA-256- und Bytezahlprüfung, Löschen bei Fehler/Trennung; im Windows/Android-Ablauf kein Chunk-ACK, Abbruch, Resume oder Zustellbestätigung nach `file.complete` |
-| Dateiübertragung iOS | iPhone und Windows über das Share Sheet mit `file.offer`/`ack`/`finish`/`complete`-Ablauf, Quarantäne, SHA-256, begrenzten Wiederholungen und Abbruch/Fehler (Quellcode/Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend); Android↔iOS ist mangels gemeinsamen Transports nicht möglich |
+| Dateiübertragung iOS | iPhone und Windows über das Share Sheet mit `file.offer`/`ack`/`finish`/`complete`-Ablauf, Quarantäne, SHA-256, begrenzten Wiederholungen und Abbruch/Fehler (Quellcode/Unit-Tests; Xcode/CI grün, Gerätevalidierung ausstehend); Android↔iOS ist mangels gemeinsamen Transports nicht möglich |
+| WLAN/LAN-Schnellweg (Windows, iOS) | LocalSend-inspiriert, ohne LocalSend-Code: HTTP-artige Suche auf TCP-Port 53318 (nur Anzeigename, Plattform, Port; keine Autorisation), jede echte Verbindung Noise XX/SAS mit 2-Byte-Längenrahmen, gleiche Datei-Prüfung; WLAN-Einträge zuerst, Windows-Knopf `WLAN-Einstellungen`, iOS-Scan-Wiederholung und gedrosselte Fortschrittsaktualisierung; CI grün, physische Gerätevalidierung und Geschwindigkeitsmessung ausstehend |
 | BLE-Fragmentierung | Gemeinsame Rust-Fragmentierung (Arten `0x01`–`0x04`, max. 65.535 Bytes) für jede Noise-Nachricht (Handshake und verschlüsselte Frames) auf Windows und iOS; kein roher Handshake-Fallback, daher interoperieren iOS- und Windows-BLE-Sitzungen |
 | Web Bluetooth Secure Session | Nicht integriert |
 
 ## Offene Prüfungen
-Physische Interoperabilität zwischen Plattformen, echte BLE-MTU-Tests, längere Fuzzing-Kampagnen und unabhängiges kryptografisches Review stehen noch aus.
+Physische Interoperabilität zwischen Plattformen, die physische Validierung und Geschwindigkeitsmessung des WLAN/LAN-Schnellwegs, echte BLE-MTU-Tests, längere Fuzzing-Kampagnen und unabhängiges kryptografisches Review stehen noch aus.
 
 Ein grüner CI-Build zeigt erfolgreiche automatisierte Build- und Testschritte. Er beweist nicht, dass alle Angriffe ausgeschlossen sind. Es gibt keinen Klartext-Fallback.

@@ -1,6 +1,6 @@
 ---
 title: "Architektur und Plattformen"
-description: "Gemeinsamer Rust-Core und native Adapter für Bluetooth, UI und geschützte Schlüsselablage."
+description: "Gemeinsamer Rust-Core und native Adapter für Bluetooth, WLAN/LAN, UI und geschützte Schlüsselablage."
 ---
 Ecosys legt sicherheitskritische Protokolllogik in einen gemeinsamen Rust-Core. Native Anwendungen integrieren die Bluetooth-APIs, Oberfläche und geschützte Schlüsselablage des jeweiligen Betriebssystems.
 
@@ -15,10 +15,10 @@ Ecosys legt sicherheitskritische Protokolllogik in einen gemeinsamen Rust-Core. 
 | Plattform | Bindung | Transport | Speicher |
 |---|---|---|---|
 | Android | JNI/Kotlin | RFCOMM | Android Keystore |
-| iOS | C ABI/Swift | CoreBluetooth BLE | Device-only Keychain |
-| Windows | C ABI/.NET | RFCOMM und BLE GATT | DPAPI CurrentUser |
+| iOS | C ABI/Swift | CoreBluetooth BLE und WLAN/LAN (TCP 53318) | Device-only Keychain |
+| Windows | C ABI/.NET | RFCOMM, BLE GATT und WLAN/LAN (TCP 53318) | DPAPI CurrentUser |
 | Web | Browser Bridge | lokale Erkennung/Staging | kein Noise-Core-Binding |
 
-Der gemeinsame Core verhindert, dass drei getrennte Kryptografie-Implementierungen auseinanderlaufen. Der WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code) ist für Windows und iOS im Quellcode umgesetzt; macOS, Linux, USB und WLAN auf Android sind noch nicht implementiert.
+Der gemeinsame Core verhindert, dass drei getrennte Kryptografie-Implementierungen auseinanderlaufen. Der WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code) ist für Windows und iOS implementiert: Ein HTTP-artiger Probe auf TCP-Port 53318 findet Geräte im lokalen IPv4-`/24`-Subnetz; jede echte Verbindung nutzt Noise XX mit 2-Byte-Big-Endian-Rahmen, SAS/Pins, Quarantäne und SHA-256. WLAN-Einträge stehen vor Bluetooth-Einträgen und haben auf Windows ein WLAN-Symbol; der Knopf `WLAN-Einstellungen` öffnet die Windows-WLAN-Einstellungen. Die iOS-Suche wiederholt eine leere erste LAN-Suche einmal und drosselt Fortschritts- und Zustandsaktualisierungen. Der Windows-Absturz in `DeviceRow.PositionButton` beim ersten Scan-Ergebnis ist behoben. CI-Build und Unit-Tests sind auf Windows und iOS grün; physische Gerätevalidierung und Geschwindigkeitsmessung stehen aus. macOS, Linux, USB und WLAN auf Android sind noch nicht implementiert.
 
 [Quellcode: Rust-Core](https://github.com/Tomologaming/ecosys/tree/main/core)

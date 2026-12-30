@@ -1,6 +1,6 @@
 ---
 title: "Architecture and platforms"
-description: "The shared Rust core and native adapters for Bluetooth, UI and protected key storage."
+description: "The shared Rust core and native adapters for Bluetooth, WLAN/LAN, UI and protected key storage."
 ---
 Ecosys places security-critical protocol logic in a shared Rust core. Native applications integrate each operating system's Bluetooth APIs, UI and protected key storage.
 
@@ -15,10 +15,10 @@ Ecosys places security-critical protocol logic in a shared Rust core. Native app
 | Platform | Binding | Transport | Storage |
 |---|---|---|---|
 | Android | JNI/Kotlin | RFCOMM | Android Keystore |
-| iOS | C ABI/Swift | CoreBluetooth BLE | Device-only Keychain |
-| Windows | C ABI/.NET | RFCOMM and BLE GATT | DPAPI CurrentUser |
+| iOS | C ABI/Swift | CoreBluetooth BLE and WLAN/LAN (TCP 53318) | Device-only Keychain |
+| Windows | C ABI/.NET | RFCOMM, BLE GATT and WLAN/LAN (TCP 53318) | DPAPI CurrentUser |
 | Web | Browser bridge | Local discovery/staging | No Noise core binding |
 
-The shared core prevents three independent cryptographic implementations from drifting apart. A LocalSend-inspired WLAN/LAN fast path (no LocalSend code) is implemented in source for Windows and iOS; macOS, Linux, USB and WLAN on Android are not implemented yet.
+The shared core prevents three independent cryptographic implementations from drifting apart. A LocalSend-inspired WLAN/LAN fast path (no LocalSend code) is implemented for Windows and iOS: an HTTP-style probe on TCP port 53318 finds devices in the local IPv4 `/24` subnet; every real connection uses Noise XX with two-byte big-endian framing, SAS/pins, quarantine and SHA-256. WLAN entries are listed before Bluetooth entries and show a WLAN icon on Windows; the `WLAN-Einstellungen` button opens the Windows Wi-Fi settings. iOS retries an empty first LAN scan once and throttles progress and state updates. The Windows `DeviceRow.PositionButton` crash on the first scan result is fixed. CI build and unit tests pass on Windows and iOS; physical-device validation and speed measurement are still pending. macOS, Linux, USB and WLAN on Android are not implemented yet.
 
 [Source code: Rust core](https://github.com/Tomologaming/ecosys/tree/main/core)

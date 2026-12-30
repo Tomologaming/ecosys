@@ -1,16 +1,17 @@
 ---
 title: "Was ist Ecosys?"
-description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth und schützt unterstützte Textnachrichten mit einer Noise-Sitzung."
+description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth oder lokales WLAN und schützt unterstützte Nachrichten und Dateien mit einer Noise-Sitzung."
 keywords:
   - "Ecosys"
   - "Peer-to-Peer"
   - "Bluetooth"
+  - "WLAN"
   - "Offline"
   - "Gerätekommunikation"
 sidebarTitle: "Überblick"
 ---
 
-Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth finden, eine kryptografisch abgesicherte Verbindung aufbauen und Textnachrichten austauschen.
+Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth – Windows und iOS zusätzlich über lokales WLAN – finden, eine kryptografisch abgesicherte Verbindung aufbauen und Nachrichten sowie Dateien austauschen.
 
 ## Die Grundidee
 
@@ -27,8 +28,8 @@ Viele Messenger benötigen Konten, Cloud-Infrastruktur und zentrale Relay-Server
 | Plattform | Transport | Schlüsselablage |
 | --- | --- | --- |
 | Android | Bluetooth Classic RFCOMM | Android Keystore |
-| Windows | RFCOMM und BLE GATT | DPAPI CurrentUser |
-| iOS / iPadOS | CoreBluetooth BLE | Device-only Apple Keychain |
+| Windows | RFCOMM, BLE GATT und WLAN/LAN (TCP 53318) | DPAPI CurrentUser |
+| iOS / iPadOS | CoreBluetooth BLE und WLAN/LAN (TCP 53318) | Device-only Apple Keychain |
 | Web | Lokale Erkennung/Staging | Keine integrierte Noise-Sitzung |
 | macOS / Linux | Noch nicht implementiert | Noch nicht implementiert |
 
@@ -36,11 +37,13 @@ Viele Messenger benötigen Konten, Cloud-Infrastruktur und zentrale Relay-Server
 
 Pairing, verschlüsselte Frames, validierte Textnachrichten und automatische Zustellbestätigungen sind implementiert. Senderidentitäten werden an authentifizierte Noise-Schlüssel gebunden und Nachrichten-IDs innerhalb einer Sitzung gegen Wiederholungen geprüft. Android (RFCOMM) und Windows (RFCOMM und fragmentiertes BLE) senden und empfangen Dateien erst nach ausdrücklicher Zustimmung, schreiben sie nur in private Quarantäne und prüfen vor der Ablage die SHA-256-Prüfsumme; unvollständige Dateien werden gelöscht. iOS implementiert die Dateiübertragung über das Share Sheet an iPhone und Windows mit derselben BLE-Fragmentierung wie Windows (Quellcode und Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend). Windows und Android sind über RFCOMM kompatibel, iOS und Windows über BLE; Android↔iOS ist mangels gemeinsamen Transports nicht möglich. BLE-Dateitransfer ist langsamer als RFCOMM.
 
+Für Windows und iOS (Haupt-App und Share Extension) gibt es zusätzlich einen LocalSend-inspirierten WLAN/LAN-Schnellweg (ohne LocalSend-Code): Beide Geräte im selben WLAN/LAN suchen sich per HTTP-artiger Abfrage auf TCP-Port 53318 und übertragen Dateien über eine Noise-XX-authentifizierte TCP-Verbindung mit denselben SAS-/Pin-, Zustimmungs-, Quarantäne- und SHA-256-Prüfungen. WLAN-Einträge stehen vor Bluetooth-Einträgen und haben ein WLAN-Symbol. Einen separaten WLAN-Ein-/Aus-Schalter gibt es nicht: jede Suche prüft WLAN und Bluetooth. Unter Windows öffnet der Knopf `WLAN-Einstellungen` die WLAN-Einstellungen des Systems. Die iOS-Suche wiederholt eine leere erste LAN-Suche einmal; Fortschrittsanzeige und Zustandsspeicherung laufen gedrosselt (höchstens 10 bzw. 1 Aktualisierung pro Sekunde). Der Windows-Absturz in `DeviceRow.PositionButton` beim ersten Scan-Ergebnis ist behoben. CI-Build und Unit-Tests sind auf Windows und iOS grün; physische Gerätevalidierung und Geschwindigkeitsmessung des WLAN-Pfads stehen aus.
+
 Eine Zustellbestätigung belegt technische Zustellung und Validierung, nicht das Lesen durch einen Menschen.
 
 ## Was ist noch nicht verfügbar?
 
-Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, USB und Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Ein WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code) ist für Windows und iOS im Quellcode umgesetzt; physische Gerätevalidierung und Android-Unterstützung stehen aus. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone und Windows (der Windows-Empfänger bestätigt Chunks per `file.ack` und beantwortet `file.finish` mit `file.complete`). BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
+Clipboard-Synchronisation, Web-Bluetooth-Secure-Sessions, USB und Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sind nicht Teil des aktuell freigegebenen Funktionsumfangs. Android unterstützt den WLAN/LAN-Schnellweg noch nicht; physische Gerätevalidierung und Geschwindigkeitsmessung für Windows und iOS stehen aus. Der Windows/Android-Dateiablauf enthält keine Chunk-Bestätigungen, Abbruch-Nachricht, Wiederaufnahme oder Zustellbestätigung nach `file.complete`; der iOS-Share-Sheet-Ablauf nutzt begrenzte Bestätigungen und Wiederholungen für iPhone und Windows (der Windows-Empfänger bestätigt Chunks per `file.ack` und beantwortet `file.finish` mit `file.complete`). BLE-Dateitransfer ist deutlich langsamer als RFCOMM.
 
 ## Projektlinks
 

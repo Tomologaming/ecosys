@@ -1,10 +1,10 @@
 ---
 title: "Ecosys documentation"
-description: "Explore Ecosys, a direct Bluetooth messaging project for Windows, Android and iOS."
+description: "Explore Ecosys, a direct Bluetooth and local WLAN messaging and file-transfer project for Windows, Android and iOS."
 ---
 # Welcome to Ecosys
 
-Ecosys is an open-source project for direct communication between nearby devices. It connects Windows, Android and iOS over Bluetooth and protects supported text messages with an authenticated Noise session.
+Ecosys is an open-source project for direct communication between nearby devices. It connects Windows, Android and iOS over Bluetooth — and, on Windows and iOS, over local WLAN — and protects supported messages and files with an authenticated Noise session.
 
 This is the English documentation. You can switch to [Deutsch](/de/index) at any time.
 
@@ -26,6 +26,14 @@ This is the English documentation. You can switch to [Deutsch](/de/index) at any
 - [Message protocol](/en/technology/protocol)
 - [Build and test](/en/technology/build-and-test)
 - [Downloads](/en/downloads)
+
+## Project status
+<Note>
+  This documentation reflects the repository and the passing GitHub Actions runs from 30 December 2026 (Windows and iOS builds including unit tests on commit `a11eb3a`; the LAN runs before that on `3860e60`). A green CI build proves automated build and test steps passed; it does not replace physical-device tests or an independent security audit.
+</Note>
+- **Implemented (source, CI passed):** LocalSend-inspired WLAN/LAN fast path for Windows and iOS (main app and Share Extension): HTTP-style discovery and Noise-authenticated TCP on port 53318, WLAN entries listed before Bluetooth entries, Windows `WLAN-Einstellungen` button, iOS scan retry and throttled progress updates. The Windows `DeviceRow.PositionButton` scan crash is fixed.
+- **Not yet enabled:** clipboard sync, image sharing, Android↔iOS file transfer (no common transport), WLAN/LAN on Android, and cancel/resume/delivery confirmation after `file.complete` in the Windows/Android flow.
+- **Outstanding:** physical cross-platform tests, physical-device validation and speed measurement of the WLAN/LAN fast path, and independent cryptographic review.
 
 ## Project links
 - [GitHub repository](https://github.com/Tomologaming/ecosys)

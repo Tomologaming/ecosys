@@ -36,9 +36,10 @@ The Android RFCOMM encrypted-frame channel is available for opaque protocol payl
 
 - iOS has moved beyond the earlier transport-only stage: the Swift C-ABI/Keychain integration,
   live CoreBluetooth Noise XX/SAS pairing, authenticated frame I/O, text/receipt handling and
-  iPhone-to-iPhone Share-Sheet file transfer are implemented in source. Xcode/CI and physical
-  iPhone/iPad validation remain pending; mixed iOS-to-Android/Windows file transfer is not yet
-  unified.
+  iPhone-to-iPhone Share-Sheet file transfer and a Windows/iOS WLAN/LAN fast path are implemented
+  in source. Xcode/CI passed (including `build-ios` on commit `a11eb3a`); physical iPhone/iPad
+  validation and WLAN speed measurement remain pending; mixed iOS-to-Android/Windows file
+  transfer is not yet unified.
 - Windows now has a Rust C ABI, a .NET owner wrapper and DPAPI CurrentUser identity/trust storage.
   Its live RFCOMM/GATT handshake and authenticated frame/message receive path are connected; validated events are routed to the Windows UI.
 - Web Bluetooth remains local discovery/staging only.

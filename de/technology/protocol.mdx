@@ -26,6 +26,9 @@ Bis zu 4.096 Nachrichten-IDs werden pro Sitzung gespeichert. Eine doppelte ID wi
 ## Zustellbestätigung
 Ein Receipt bedeutet, dass das Gegenüber die Nachricht technisch empfangen und validiert hat. Es ist keine Lesebestätigung.
 
+## WLAN/LAN
+Auf Windows und iOS sucht ein HTTP-artiger Probe `GET /ecosys/info HTTP/1.0` an TCP-Port 53318 im lokalen IPv4-`/24`-Subnetz nach Ecosys-Geräten. Die Antwort ist ein kleines JSON-Dokument mit Dienstname `ecosys-lan`, Version, Anzeigename, Plattform und Port; sie enthält keine Schlüssel und autorisiert keine Übertragung. Jede echte Verbindung beginnt mit Noise XX (erstes Byte `0x00`, nie ASCII `GET`) und nutzt dasselbe 2-Byte-Big-Endian-Längenpräfix wie RFCOMM (max. 65.535 Bytes) sowie denselben `file.*`-Ablauf. Es gibt keinen Klartext-Fallback; physische Gerätevalidierung steht aus.
+
 ## BLE
 Der Stream-Frame-Decoder unterstützt ein zweibyte-langes Big-Endian-Längenpräfix. Auf Windows- und iOS-BLE nutzt jede Noise-Nachricht (Handshake- und Steuerungsnachrichten sowie verschlüsselte Anwendungsframes) dieselbe Rust-Transportfragmentierung: geordnete Pakete der Arten `0x01` Single, `0x02` First mit 2-Byte-Gesamtlänge, `0x03` Middle und `0x04` Last (max. Nachricht 65.535 Bytes), die vor der Handshake-Verarbeitung bzw. Entschlüsselung wieder zusammengesetzt werden. Fehlende, umgeordnete, nicht-kanonische oder falsch typisierte Pakete schließen fail-closed; es gibt keinen rohen Handshake-Fallback, daher interoperieren iOS- und Windows-BLE-Sitzungen.
 

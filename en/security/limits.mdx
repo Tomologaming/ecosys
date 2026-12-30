@@ -11,6 +11,7 @@ description: "Which Ecosys security controls are implemented and which tests are
 - Bounded schema and size validation for ecosys/1.
 - Replay window of up to 4,096 message IDs per session.
 - Fail-closed behavior on authentication errors.
+- WLAN/LAN connections (Windows, iOS) use the same Noise XX handshake and SAS/pin verification as Bluetooth; the unauthenticated discovery answer carries only display name, platform and port.
 
 ## Not yet enabled
 | Feature | Status |
@@ -19,11 +20,12 @@ description: "Which Ecosys security controls are implemented and which tests are
 | Delivery receipts | Automatic and encrypted |
 | Clipboard | Disabled |
 | File transfer | Android (RFCOMM) and Windows (RFCOMM/BLE): explicit consent, private quarantine, SHA-256 and byte-count verification, cleanup on failure/disconnect; no chunk ACK, cancel, resume or delivery confirmation after file.complete in the Windows/Android flow |
-| File transfer on iOS | iPhone and Windows via Share Sheet with `file.offer`/`ack`/`finish`/`complete`, quarantine, SHA-256, bounded retries and cancel/error messages (source/unit tests; Xcode/CI and physical validation pending); Android↔iOS is not possible (no common transport) |
+| File transfer on iOS | iPhone and Windows via Share Sheet with `file.offer`/`ack`/`finish`/`complete`, quarantine, SHA-256, bounded retries and cancel/error messages (source/unit tests; Xcode/CI passed, physical validation pending); Android↔iOS is not possible (no common transport) |
+| WLAN/LAN fast path (Windows, iOS) | LocalSend-inspired, no LocalSend code: HTTP-style discovery on TCP port 53318 (display name, platform and port only; no authorization), every real connection uses Noise XX/SAS with two-byte length framing and the same file checks; WLAN entries listed first, Windows `WLAN-Einstellungen` button, iOS scan retry and throttled progress updates; CI passed, physical-device validation and speed measurement pending |
 | BLE fragmentation | Shared Rust framing (kinds `0x01`–`0x04`, max message 65,535 bytes) for every Noise message (handshake and encrypted frames) on both Windows and iOS; no raw handshake fallback, so iOS↔Windows BLE sessions interoperate |
 | Web Bluetooth secure session | Not integrated |
 
 ## Outstanding checks
-Physical cross-platform interoperability, real BLE MTU tests, longer fuzzing campaigns and independent cryptographic review are still outstanding.
+Physical cross-platform interoperability, physical validation and speed measurement of the WLAN/LAN fast path, real BLE MTU tests, longer fuzzing campaigns and independent cryptographic review are still outstanding.
 
 A green CI build means automated build and test steps passed. It does not prove that every attack has been ruled out. There is no plaintext fallback.

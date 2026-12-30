@@ -26,6 +26,9 @@ Up to 4,096 message IDs are stored per session. A duplicate is rejected. The win
 ## Delivery receipt
 A receipt means the peer technically received and validated the message. It is not a read receipt.
 
+## WLAN/LAN
+On Windows and iOS, an HTTP-style probe `GET /ecosys/info HTTP/1.0` on TCP port 53318 searches the local IPv4 `/24` subnet for Ecosys devices. The answer is a small JSON document with the service name `ecosys-lan`, version, display name, platform and port; it contains no keys and authorizes no transfer. Every real connection starts with Noise XX (first byte `0x00`, never ASCII `GET`) and uses the same two-byte big-endian length prefix as RFCOMM (max 65,535 bytes) plus the same `file.*` flow. There is no plaintext fallback; physical-device validation is pending.
+
 ## BLE
 The stream frame decoder supports a two-byte big-endian length prefix. On Windows and iOS BLE, every Noise message (handshake control messages and encrypted application frames) uses the shared Rust transport framing: ordered packets of kinds `0x01` single, `0x02` first with 2-byte total length, `0x03` middle and `0x04` last (max message 65,535 bytes), reassembled before handshake processing or decryption. Missing, reordered, non-canonical or mixed-kind packets fail closed; there is no raw handshake fallback, so iOS and Windows BLE sessions interoperate.
 

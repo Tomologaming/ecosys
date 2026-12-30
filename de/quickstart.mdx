@@ -32,17 +32,18 @@ Dieser Schnellstart führt dich zu einem verfügbaren Ecosys-Build und erklärt,
 ## 2. Voraussetzungen
 
 - Zwei unterstützte Geräte mit aktiviertem Bluetooth.
+- Für den WLAN/LAN-Schnellweg (Windows ↔ iOS): beide Geräte im selben WLAN/LAN, die Ecosys-Haupt-App auf dem iPhone im Vordergrund (für den Empfang), die iOS-Freigabe für das lokale Netzwerk und die Windows-Firewall-Freigabe für private Netze.
 - Eine lokale Installation eines passenden Ecosys-Builds auf beiden Geräten.
 - Für das erste Pairing: Beide Geräte müssen den angezeigten Sicherheitscode (SAS) vergleichen und die Verbindung lokal bestätigen.
 
 ## 3. Erstes Pairing und sichere Nachricht
 
 <Steps>
-  <Step title="Bluetooth aktivieren">
-    Aktiviere Bluetooth auf beiden Geräten. Ecosys verwendet die nativen Bluetooth-Schnittstellen des Betriebssystems, um Geräte zu finden und eine Verbindung aufzubauen.
+  <Step title="Funkverbindung aktivieren">
+    Aktiviere Bluetooth auf beiden Geräten. Windows und iOS suchen zusätzlich automatisch per WLAN im lokalen Netz. Einen separaten WLAN-Ein-/Aus-Schalter gibt es nicht: jede Suche prüft WLAN und Bluetooth.
   </Step>
   <Step title="Gerät auswählen">
-    Wähle das gewünschte Gegenüber in der Geräteoberfläche. Eine Bluetooth-Verbindung allein bedeutet noch nicht, dass das Gerät vertraut ist.
+    Wähle das gewünschte Gegenüber in der Geräteoberfläche. WLAN-Einträge stehen vor Bluetooth-Einträgen und sind mit einem WLAN-Symbol sowie `WLAN · schnelles lokales Netz` markiert. Eine Verbindung allein bedeutet noch nicht, dass das Gerät vertraut ist. Unter Windows öffnet der Knopf `WLAN-Einstellungen` in den Einstellungen die Windows-WLAN-Einstellungen.
   </Step>
   <Step title="Sicherheitscode vergleichen">
     Beim ersten Kontakt zeigen beide Seiten einen aus dem Noise-Handshake abgeleiteten Sicherheitscode. Vergleiche ihn über einen unabhängigen Weg und bestätige nur, wenn beide Anzeigen übereinstimmen.
@@ -60,7 +61,7 @@ Dieser Schnellstart führt dich zu einem verfügbaren Ecosys-Build und erklärt,
 Eine empfangene Textnachricht wird erst nach erfolgreicher Entschlüsselung, Senderprüfung, Schema-Validierung und Replay-Prüfung an die Oberfläche weitergegeben. Danach kann das Gerät eine verschlüsselte Zustellbestätigung senden. Diese bestätigt die technische Zustellung, nicht das Lesen durch einen Menschen.
 
 <Warning>
-  Dateiübertragung ist in der Android-App (RFCOMM) und der Windows-App (RFCOMM und fragmentiertes BLE) freigegeben: Angebote brauchen ausdrückliche Zustimmung, Chunks werden von Rust geprüft und nur in private Quarantäne geschrieben, und erst nach SHA-256- und Bytezahlprüfung wird die Datei unter einem sicheren Namen abgelegt (Windows `Downloads\Ecosys`, Android app-spezifischer `Download/Ecosys`-Ordner). Unvollständige Dateien werden gelöscht. Windows und Android sind über RFCOMM kompatibel; BLE-Dateitransfer ist langsam, und der Windows/Android-Ablauf hat keine Chunk-Bestätigungen, keinen Abbruch, keine Wiederaufnahme und keine Zustellbestätigung nach `file.complete`. Die iOS-App implementiert die Dateiübertragung über das Share Sheet an iPhone und Windows mit derselben BLE-Fragmentierung wie Windows (Quellcode und Unit-Tests; Xcode/CI- und Gerätevalidierung ausstehend); Android↔iOS ist mangels gemeinsamen Transports nicht möglich. Zwischenablage und Bilder bleiben deaktiviert.
+  Dateiübertragung ist in der Android-App (RFCOMM) und der Windows-App (RFCOMM und fragmentiertes BLE) freigegeben: Angebote brauchen ausdrückliche Zustimmung, Chunks werden von Rust geprüft und nur in private Quarantäne geschrieben, und erst nach SHA-256- und Bytezahlprüfung wird die Datei unter einem sicheren Namen abgelegt (Windows `Downloads\Ecosys`, Android app-spezifischer `Download/Ecosys`-Ordner). Unvollständige Dateien werden gelöscht. Windows und Android sind über RFCOMM kompatibel; BLE-Dateitransfer ist langsam, und der Windows/Android-Ablauf hat keine Chunk-Bestätigungen, keinen Abbruch, keine Wiederaufnahme und keine Zustellbestätigung nach `file.complete`. Die iOS-App überträgt Dateien über das Share Sheet per BLE an iPhone und Windows (Quellcode und Unit-Tests; Xcode/CI grün, Gerätevalidierung ausstehend). Zusätzlich gibt es für Windows und iOS (Haupt-App und Share Extension) einen WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code): Beide Geräte im selben WLAN/LAN suchen sich per HTTP-artiger Abfrage auf TCP-Port 53318; jede echte Verbindung läuft über Noise XX mit SAS, Quarantäne und SHA-256. WLAN-Einträge stehen vor Bluetooth-Einträgen und haben ein WLAN-Symbol. Einen separaten WLAN-Ein-/Aus-Schalter gibt es nicht: jede Suche prüft WLAN und Bluetooth. Für den Empfang auf dem iPhone muss die Ecosys-Haupt-App im Vordergrund offen sein; die iOS-Freigabe für lokales Netzwerk und die Windows-Firewall für private Netze müssen erlaubt sein. Die Geschwindigkeit des WLAN-Pfads wurde nicht auf Geräten gemessen; physische Gerätevalidierung steht aus. Android↔iOS ist mangels gemeinsamen Transports nicht möglich. Zwischenablage und Bilder bleiben deaktiviert.
 </Warning>
 
 ## Weiterführende Informationen

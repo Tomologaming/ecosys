@@ -1,9 +1,10 @@
 ---
 title: "Ecosys: Überblick"
-description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth. Lerne Produkt, Architektur, sichere Nachrichten und aktuelle Download-Wege kennen."
+description: "Ecosys verbindet Windows, Android und iOS direkt über Bluetooth oder lokales WLAN. Lerne Produkt, Architektur, sichere Nachrichten und aktuelle Download-Wege kennen."
 keywords:
   - "Ecosys"
   - "Bluetooth"
+  - "WLAN"
   - "Peer-to-Peer"
   - "Noise Protocol"
   - "Ende-zu-Ende-Verschlüsselung"
@@ -13,7 +14,7 @@ keywords:
 sidebarTitle: "Überblick"
 ---
 
-Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth finden, eine kryptografisch abgesicherte Verbindung aufbauen und Textnachrichten austauschen. Die Verbindung benötigt für den eigentlichen Geräteaustausch weder ein Benutzerkonto noch einen Cloud-Relay-Server.
+Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten. Windows, Android und iOS können sich über Bluetooth – Windows und iOS zusätzlich über lokales WLAN – finden, eine kryptografisch abgesicherte Verbindung aufbauen und Nachrichten sowie Dateien austauschen. Die Verbindung benötigt für den eigentlichen Geräteaustausch weder ein Benutzerkonto noch einen Cloud-Relay-Server.
 
 <Columns cols={2}>
   <Card title="Was ist Ecosys?" icon="waypoints" href="/de/product/what-is-ecosys">
@@ -51,14 +52,15 @@ Ecosys ist ein Open-Source-Projekt für direkte Kommunikation zwischen Geräten.
 ## Projektstatus
 
 <Note>
-  Der dokumentierte Stand basiert auf dem Repository und den erfolgreichen GitHub-Actions-Läufen vom 4. Dezember 2026. Ein grüner CI-Build belegt, dass die automatisierten Tests und Builds dieses Commits erfolgreich waren. Er ersetzt keine Tests auf echten Geräten oder ein unabhängiges Sicherheitsaudit.
+  Der dokumentierte Stand basiert auf dem Repository und den erfolgreichen GitHub-Actions-Läufen vom 30. Dezember 2026 (Windows- und iOS-Build inklusive Unit-Tests auf Commit `a11eb3a`; die LAN-Läufe davor auf `3860e60`). Ein grüner CI-Build belegt, dass die automatisierten Tests und Builds dieses Commits erfolgreich waren. Er ersetzt keine Tests auf echten Geräten oder ein unabhängiges Sicherheitsaudit.
 </Note>
 
 - **Implementiert:** Noise-XX-Handshake, manuelle SAS-Bestätigung, geschützte Identitäten, authentifizierte Frames und validierte Textnachrichten auf Android, Windows und iOS.
 - **Implementiert:** automatische verschlüsselte Zustellbestätigungen für Textnachrichten.
 - **Implementiert:** Dateiübertragung in Android (RFCOMM) und Windows (RFCOMM/BLE) mit ausdrücklicher Zustimmung, privater Quarantäne, SHA-256- und Bytezahlprüfung und Löschen unvollständiger Dateien; auf iOS die Share-Sheet-Übertragung per BLE an iPhone und Windows mit gemeinsamer Rust-BLE-Fragmentierung und Bestätigungsablauf (Quellcode/Unit-Tests, Xcode/CI- und Gerätevalidierung ausstehend).
-- **Noch nicht freigegeben:** Zwischenablage, Bilder, Dateiübertragung Android↔iOS (kein gemeinsamer Transport) sowie Abbruch, Resume und Zustellbestätigung nach `file.complete` im Windows/Android-Ablauf (der Windows-Empfänger bestätigt Chunks an iOS-Peers per `file.ack`).
-- **Noch offen:** physische Cross-Platform-Tests und unabhängiges kryptografisches Review.
+- **Implementiert (Quellcode, CI grün):** LocalSend-inspirierter WLAN/LAN-Schnellweg für Windows und iOS (Haupt-App und Share Extension) mit HTTP-artiger Suche und Noise-authentifiziertem TCP auf Port 53318, WLAN-Einträgen zuerst, Windows-Knopf `WLAN-Einstellungen`, iOS-Scan-Wiederholung und gedrosselten Fortschrittsupdates; der Windows-Absturz in `DeviceRow.PositionButton` ist behoben.
+- **Noch nicht freigegeben:** Zwischenablage, Bilder, Dateiübertragung Android↔iOS (kein gemeinsamer Transport), WLAN/LAN auf Android sowie Abbruch, Resume und Zustellbestätigung nach `file.complete` im Windows/Android-Ablauf (der Windows-Empfänger bestätigt Chunks an iOS-Peers per `file.ack`).
+- **Noch offen:** physische Cross-Platform-Tests, physische Gerätevalidierung und Geschwindigkeitsmessung des WLAN/LAN-Schnellwegs und unabhängiges kryptografisches Review.
 
 ## Quellcode und Projektplanung
 
