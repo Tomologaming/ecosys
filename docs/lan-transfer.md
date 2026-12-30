@@ -1,8 +1,9 @@
 # Ecosys WLAN/LAN Transfer (LocalSend-inspired)
 
-Status: implemented in source for the iOS app, the iOS Share Extension and the Windows
-client (30 December 2026). Xcode/CI compilation, the unit tests and physical-device tests
-are still pending for this change.
+Status: implemented for the iOS app, the iOS Share Extension and the Windows client
+(30 December 2026). Both CI jobs passed on the code commit (Windows build including
+self-test, iOS Xcode build and unit tests including the new LAN tests). Physical-device
+tests are still pending for this change.
 
 ## License and attribution
 
@@ -101,9 +102,11 @@ credit is given because the feature was inspired by that project.
   (`testLANStreamCodecFramesAndReassemblesAcrossChunks`,
   `testLANStreamCodecRejectsEmptyLengthPrefix`,
   `testLANInfoResponseParserRequiresCompleteValidDocument`).
-- Local sandbox check: the Windows project builds with 0 warnings and 0 errors; tree-sitter
-  parses all changed Swift/C# files; both `Info.plist` files parse. Xcode is not available
-  in the sandbox, so iOS compilation and Swift tests run in CI.
+- Local sandbox check: the Windows project builds with 0 warnings and 0 errors; both
+  `Info.plist` files parse. Xcode is not available in the sandbox.
+- CI passed on 30 December 2026 (commit `3860e60`): `build` (Windows build and
+  `Ecosys.SelfTest`) and `build-ios` (Xcode build, unit tests including the three new LAN
+  tests, and IPA packaging).
 - Physical test plan:
   1. Connect iPhone and Windows PC to the same Wi-Fi and start Ecosys on Windows (allow
      the firewall prompt for private networks).

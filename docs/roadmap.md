@@ -51,7 +51,7 @@ slice; it does not imply physical-device validation or production security certi
 - [x] Live BLE Noise XX pairing and authenticated frame read/write (PRs #97, #98, #103)
 - [x] Integrate shared message validation and route hello/text/receipts into UI
 - [x] Swift BLE fragmentation for every Noise message, Share Extension foreground transfer view without App Group, in-app file picker (`.fileImporter`), file import from the Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes` + `.onOpenURL`, no extension), explicit „Jetzt teilen“ button, consent-gated file protocol (`file.offer`/`ack`/`finish`/`complete`), Rust quarantine receiver, Live Activity/widget and unit tests implemented in source
-- [x] WLAN/LAN fast path (LocalSend-inspired): subnet discovery and TCP port 53318 with the same Noise XX/SAS and file protocol; main app listens, Share Extension and app scan/connect (source/unit tests; Xcode/CI and physical validation pending)
+- [x] WLAN/LAN fast path (LocalSend-inspired): subnet discovery and TCP port 53318 with the same Noise XX/SAS and file protocol; main app listens, Share Extension and app scan/connect (CI build and unit tests passed; physical validation pending)
 - [ ] Xcode/CI build, Swift tests and physical iPhone-to-iPhone / iOS-to-Windows validation (background BLE, ATT limits, Live Activity); Android-to-iOS file transfer is not possible (no common transport)
 
 ## App features and other transports
