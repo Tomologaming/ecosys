@@ -101,6 +101,7 @@ internal sealed class EcosysForm : Form
 
     private readonly Label localIdLabel = new();
     private readonly RoundedButton settingsButton = RoundedButton.Secondary("Bluetooth-Einstellungen", Glyph.Settings);
+    private readonly RoundedButton wlanButton = RoundedButton.Secondary("WLAN-Einstellungen", Glyph.Wlan);
     private readonly Label versionLabel = new();
 
     private KnownPeers peers = new();
@@ -1037,16 +1038,23 @@ internal sealed class EcosysForm : Form
         settingsButton.Location = new Point(card.Width - 24 - settingsButton.Width, 24);
         settingsButton.AccessibleDescription = "Öffnet die Bluetooth-Einstellungen von Windows.";
 
+        wlanButton.Size = new Size(210, 38);
+        wlanButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        wlanButton.Location = new Point(card.Width - 24 - wlanButton.Width, 68);
+        wlanButton.AccessibleDescription = "Öffnet die WLAN-Einstellungen von Windows.";
+
         card.Controls.Add(badge);
         card.Controls.Add(name);
         card.Controls.Add(platform);
         card.Controls.Add(idCaption);
         card.Controls.Add(localIdLabel);
         card.Controls.Add(settingsButton);
+        card.Controls.Add(wlanButton);
         card.Resize += (_, _) =>
         {
             var width = Math.Max(320, card.ClientSize.Width);
             settingsButton.Location = new Point(Math.Max(24, width - 24 - settingsButton.Width), 24);
+            wlanButton.Location = new Point(Math.Max(24, width - 24 - wlanButton.Width), 68);
             name.Width = Math.Max(120, width - 84 - settingsButton.Width - 48);
             localIdLabel.Width = Math.Max(120, width - 48);
         };
@@ -1279,6 +1287,7 @@ internal sealed class EcosysForm : Form
         browseDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         fileDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         settingsButton.Click += (_, _) => OpenSettings("ms-settings:bluetooth");
+        wlanButton.Click += (_, _) => OpenSettings("ms-settings:network-wifi");
         sendButton.Click += async (_, _) => await SendHelloAsync();
         disconnectButton.Click += async (_, _) => await DisconnectAsync();
     }

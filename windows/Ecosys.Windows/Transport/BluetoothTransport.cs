@@ -686,7 +686,9 @@ public sealed class BluetoothTransport : ITransport
                     if (!await LoadMoreLanAsync(reader, pending).ConfigureAwait(false))
                         throw new EndOfStreamException("WLAN stream ended inside a Noise length prefix.");
                 }
-                var length = RfcommNoiseFraming.DecodeLength(new ReadOnlySpan<byte>(pending.ToArray(), 0, 2));
+                var length = (pending[0] << 8) | pending[1];
+                if (length == 0)
+                    throw new InvalidDataException("WLAN Noise message length is invalid.");
                 while (pending.Count < 2 + length)
                 {
                     if (!await LoadMoreLanAsync(reader, pending).ConfigureAwait(false))
@@ -928,9 +930,10 @@ public sealed class BluetoothTransport : ITransport
             }
             var hasGateway = properties.GatewayAddresses.Any(g =>
                 g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
-            var priority = hasGateway
-                ? 0
-                : nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet ? 1 : 2;
+            var isPhysical = nic.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet;
+            // Prefer Wi-Fi/Ethernet over VPN and virtual adapters so they cannot
+            // push the real LAN subnet out of the four probed candidates.
+            var priority = isPhysical ? (hasGateway ? 0 : 1) : (hasGateway ? 2 : 3);
             foreach (var unicast in properties.UnicastAddresses)
             {
                 if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || unicast.IPv4Mask is null)
@@ -1025,6 +1028,8 @@ public sealed class BluetoothTransport : ITransport
             .Concat(await lanTask.ConfigureAwait(false))
             .GroupBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
+            // List WLAN devices first so the fast path is picked before BLE.
+            .OrderBy(device => device.Id.StartsWith("lan:", StringComparison.Ordinal) ? 0 : 1)
             .ToList();
 
         DevicesChanged?.Invoke(this, result);

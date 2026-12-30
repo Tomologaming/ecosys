@@ -84,6 +84,8 @@ final class ShareTransferCoordinator: ObservableObject {
     private var outgoingMachine: IOSFileSenderStateMachine?
     private var outgoingOffer: IOSIncomingFileOffer?
     private var currentChunkAcknowledgedBytes: Int64 = 0
+    private var lastProgressPersist = Date.distantPast
+    private var lastIncomingProgressUpdate = Date.distantPast
     private var senderTimeoutTask: Task<Void, Never>?
     private var connectionTimeoutTask: Task<Void, Never>?
 
@@ -647,6 +649,7 @@ final class ShareTransferCoordinator: ObservableObject {
             currentChunkSource = source
             currentItemIndex = index
             currentChunkAcknowledgedBytes = 0
+            lastProgressPersist = .distantPast
             completedItemIDs.remove(item.id)
             markItem(index, .active)
             buildItemProgress(preservingActiveIndex: index)
@@ -954,7 +957,13 @@ final class ShareTransferCoordinator: ObservableObject {
             currentChunkAcknowledgedBytes += Int64(length)
         }
         transferredBytes = min(totalBytes, completedBytesExcludingCurrent() + currentChunkAcknowledgedBytes)
-        persistState(.transferring)
+        // Persist progress at most once per second; a state write per 32 KiB
+        // chunk dominated fast WLAN transfers on the main actor.
+        let now = Date()
+        if now.timeIntervalSince(lastProgressPersist) >= 1.0 {
+            lastProgressPersist = now
+            persistState(.transferring)
+        }
         updateLiveActivity(status: .transferring, detail: "Block \(Int(index) + 1) von \(max(1, Int(offer.chunks))) bestätigt", force: false)
         do {
             try executeSenderEffect(effect)
@@ -1030,6 +1039,7 @@ final class ShareTransferCoordinator: ObservableObject {
             incomingReceiver = receiver
             incomingSenderName = sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät", fallback: "Ecosys-Gerät")
             incomingReceivedBytes = 0
+            lastIncomingProgressUpdate = .distantPast
             incomingState = .offer(offer, senderName: incomingSenderName)
             detailText = "Eingehendes Dateiangebot von \(incomingSenderName): \(offer.fileName)."
             startIncomingLiveActivity(offer: offer, status: .awaitingConfirmation, detail: "Wartet auf deine Bestätigung", canCancel: true)
@@ -1070,6 +1080,7 @@ final class ShareTransferCoordinator: ObservableObject {
             return
         }
         incomingState = .receiving(offer, receivedBytes: 0)
+        lastIncomingProgressUpdate = Date()
         updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
         errorMessage = nil
         sendFileAccept(transferID: offer.transferID)
@@ -1133,9 +1144,16 @@ final class ShareTransferCoordinator: ObservableObject {
                 let upperBound = UInt64(index + 1) * UInt64(IOSFileTransferRules.chunkBytes)
                 incomingReceivedBytes = Int64(min(upperBound, offer.size))
             }
-            incomingState = .receiving(offer, receivedBytes: incomingReceivedBytes)
-            updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
+            // Acknowledge immediately, then refresh SwiftUI progress at most
+            // ten times per second so WLAN bursts do not re-render the view
+            // for every 32 KiB chunk.
             sendFileAck(transferID: offer.transferID, index: index)
+            let now = Date()
+            if now.timeIntervalSince(lastIncomingProgressUpdate) >= 0.1 {
+                lastIncomingProgressUpdate = now
+                incomingState = .receiving(offer, receivedBytes: incomingReceivedBytes)
+                updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
+            }
         } catch {
             let code: IOSFileTransferErrorCode = (error as? IOSFileQuarantineReceiver.StoreError) == .invalidChunk ? .invalidChunk : .ioFailure
             failIncoming(
