@@ -116,8 +116,9 @@ credit is given because the feature was inspired by that project.
 
 - Follow-up fixes (WLAN-first list, Windows WLAN button, crash fix, iOS scan retry and
   progress throttling): Windows project builds locally with 0 warnings and 0 errors; CI
-  and physical-device validation are pending. The crash fix addresses the reported
-  `DeviceRow.PositionButton` exception; the speed change was not measured on devices.
+  `build` (Windows including self-test) and `build-ios` (Xcode build and unit tests) passed
+  on commit `a11eb3a`. The crash fix addresses the reported `DeviceRow.PositionButton`
+  exception; physical-device validation and speed measurement are still pending.
 - Rust-free Swift codec/parser tests are in `ios/EcosysTests/BLEFragmentationTests.swift`
   (`testLANStreamCodecFramesAndReassemblesAcrossChunks`,
   `testLANStreamCodecRejectsEmptyLengthPrefix`,
