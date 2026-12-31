@@ -12,13 +12,13 @@
 <p align="center">
   <a href="https://tomologaming.github.io/ecosys/"><img alt="Website" src="https://img.shields.io/badge/website-tomologaming.github.io%2Fecosys-2f8f5a" /></a>
   <a href="https://ecosys.devs.surf/"><img alt="Documentation" src="https://img.shields.io/badge/docs-ecosys.devs.surf-0b4d33" /></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-b6ff7a" /></a>
+  <a href="LICENSE"><img alt="License: Ecosys Community License 1.0 (source-available)" src="https://img.shields.io/badge/license-Ecosys%20Community%201.0-b6ff7a" /></a>
   <a href="https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml"><img alt="Safe Windows Release" src="https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml/badge.svg?branch=main" /></a>
 </p>
 
 ---
 
-Ecosys is an open-source, serverless device-to-device ecosystem for **Windows**, **Android**, **iOS/iPadOS** and the **browser**. Devices find each other over Bluetooth or the local network, authenticate each other with **Noise XX** and an eight-digit **SAS** security code, and then exchange end-to-end encrypted data over a direct connection.
+Ecosys is a source-available, serverless device-to-device ecosystem for **Windows**, **Android**, **iOS/iPadOS** and the **browser**. It is licensed under the [Ecosys Community License 1.0](LICENSE). Devices find each other over Bluetooth or the local network, authenticate each other with **Noise XX** and an eight-digit **SAS** security code, and then exchange end-to-end encrypted data over a direct connection.
 
 There is no sign-up, no cloud sync, no telemetry and no relay. The shared cryptographic core is written in Rust and used by every native client. Ecosys fails closed: a Bluetooth connection, a Wi-Fi link or a successful build is never treated as authentication, and there is **no plaintext fallback**.
 
@@ -225,4 +225,22 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for br
 
 ## License
 
-Ecosys is licensed under the [MIT License](LICENSE). The shared Rust core also declares `license = "MIT"` in [`core/Cargo.toml`](core/Cargo.toml). By contributing, you agree that your contributions are licensed under the same terms.
+Ecosys is licensed under the [Ecosys Community License 1.0](LICENSE). This is a **source-available** license with conditions, not an OSI-approved open-source license. The shared Rust core declares `license-file = "../LICENSE"` in [`core/Cargo.toml`](core/Cargo.toml).
+
+In short:
+
+| User | Can use Ecosys? |
+|---|---|
+| Individual, private use | Yes, free of charge |
+| Non-Profit Organization | Yes, free of charge |
+| Small commercial entity | Yes, if it has **fewer than 10 employees** and **annual gross revenue of at most EUR 1,000,000** (with all affiliates) |
+| Large commercial entity | Only with prior written permission from Momo |
+
+- **Forks and modifications** are allowed for permitted users. Modified versions must stay under the same license and may not be relicensed.
+- **Selling** Ecosys, a modified version or a product or service based substantially on it is not allowed.
+- **Donations** are allowed only to cover documented, actual costs, without profit. Example: the USD 99 annual Apple Developer Program fee.
+- **Permission requests** for larger commercial use go to the maintainer Momo by email at **tomolo.gaming@outlook.de** or through the [GitHub repository](https://github.com/Tomologaming/ecosys).
+
+The two size thresholds are defined in Section 1.7 of [LICENSE](LICENSE). Change them there if the policy changes. Third-party components bundled with Ecosys (for example the MIT-licensed Noble libraries in `website/web`) remain under their own licenses.
+
+By contributing, you agree that your contributions are licensed under the same terms.

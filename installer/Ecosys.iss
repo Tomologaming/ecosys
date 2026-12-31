@@ -2,7 +2,7 @@
 #ifndef AppVersion
 #define AppVersion "0.1.0"
 #endif
-#define AppPublisher "Ecosys Open Source"
+#define AppPublisher "Ecosys"
 #define AppUrl "https://github.com/Tomologaming/ecosys"
 #define AppExeName "Ecosys.Windows.exe"
 #define AppId "{{B7E2D4A8-8C1B-4D0D-9B3C-ECOSYS000001}"

@@ -1,21 +1,233 @@
-MIT License
+ECOSYS COMMUNITY LICENSE 1.0
 
-Copyright (c) 2026 Tomologaming
+Copyright (c) 2026 Tomologaming (Momo). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This is a source-available license. It is not an OSI-approved open-source
+license. The Software is licensed, not sold, and all rights not expressly
+granted in this License are reserved by the Licensor.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. DEFINITIONS
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1.1 "Licensor" means Tomologaming (Momo), the copyright holder and maintainer
+of Ecosys.
+
+1.2 "Software" means the Ecosys source code, object code, documentation,
+configuration and associated files made available by the Licensor under this
+License, including any updates or new versions.
+
+1.3 "You" and "Your" mean the individual or legal entity exercising rights
+under this License.
+
+1.4 "Individual" means a natural person who uses the Software for private,
+personal and non-commercial purposes, and not on behalf of, or for the benefit
+of, an Entity.
+
+1.5 "Non-Profit Organization" means an entity that is organized and operated
+exclusively for charitable, educational, religious, scientific, cultural or
+other non-profit purposes, is recognized as non-profit or tax-exempt under the
+law that applies to it, and does not distribute any part of its net earnings to
+private shareholders, members or other owners.
+
+1.6 "Commercial Entity" means any entity other than an Individual or a
+Non-Profit Organization, including a for-profit company, partnership, sole
+proprietor acting in a business capacity, or a commercial enterprise owned or
+controlled by a government.
+
+1.7 "Small Commercial Entity" means a Commercial Entity that, together with
+all of its affiliates (any entity that controls, is controlled by, or is under
+common control with it), satisfies BOTH of the following thresholds during the
+most recently completed fiscal year:
+
+  (a) it employs fewer than 10 employees, counting full-time equivalents and
+      contractors engaged in the business; and
+
+  (b) its annual gross revenue does not exceed EUR 1,000,000.
+
+The thresholds in this Section 1.7 are the "Size Thresholds". A Commercial
+Entity that meets both thresholds is a Small Commercial Entity. A Commercial
+Entity that exceeds either threshold is a Large Commercial Entity. The Size
+Thresholds are set out here so that the Licensor can change them in a future
+version of this License. Any change does not apply retroactively to rights
+already granted under an earlier version.
+
+1.8 "Large Commercial Entity" means a Commercial Entity that is not a Small
+Commercial Entity.
+
+1.9 "Permitted User" means an Individual, a Non-Profit Organization or a Small
+Commercial Entity.
+
+1.10 "Derivative Work" means any modification, adaptation, translation, fork
+or other work based on or derived from the Software.
+
+1.11 "Distribute" means to provide a copy of the Software or a Derivative Work
+to a third party by any means, including source code, object code, a download,
+a physical medium, a network service or an application store.
+
+1.12 "Sell" and "Sale" mean to sell, license, sublicense, rent, lease or
+otherwise commercially distribute the Software or a Derivative Work, or a
+product or service whose value derives substantially from the Software or a
+Derivative Work, for monetary or other consideration. A Cost-Recovery Donation
+is not a Sale.
+
+1.13 "Cost-Recovery Donation" means a voluntary payment given to a Permitted
+User solely to reimburse documented, actual and reasonable out-of-pocket costs
+of developing, hosting, distributing or maintaining the Software (for example,
+the USD 99 annual Apple Developer Program fee), where the payment does not
+create profit, is not distributed to owners or members as profit, and is not
+given in exchange for goods, services, extra features, support priority or any
+other benefit.
+
+2. GRANT OF RIGHTS
+
+2.1 Subject to the terms of this License, the Licensor grants each Permitted
+User a worldwide, non-exclusive, royalty-free, non-transferable and revocable
+license to:
+
+  (a) use the Software for the Individual's private, personal and
+      non-commercial purposes, for the Non-Profit Organization's non-profit
+      purposes, or for the Small Commercial Entity's internal business
+      purposes;
+
+  (b) reproduce the Software and create Derivative Works; and
+
+  (c) Distribute copies of the Software and Derivative Works, but only in
+      compliance with Section 3 and only to recipients who are Permitted Users
+      and who receive this License with the copy.
+
+2.2 A Large Commercial Entity has no rights under this License. A Large
+Commercial Entity must obtain the Licensor's prior written permission before
+any use, reproduction, modification or distribution of the Software. Permission
+may be requested from the Licensor by email at tomolo.gaming@outlook.de or by
+another written contact method published by the Licensor. A permission is valid
+only if the Licensor gives it in writing (email is sufficient) and only within
+the scope stated in that writing. The Licensor may grant, refuse or condition
+permission, including for a fee.
+
+2.3 No other rights are granted. All rights not expressly granted in this
+License remain with the Licensor and the respective copyright holders.
+
+3. CONDITIONS
+
+3.1 Notices. You must keep all copyright notices, this License and any
+attribution notices intact in all copies of the Software and Derivative Works.
+You must include a complete copy of this License with every copy or substantial
+portion of the Software or a Derivative Work that You Distribute. Modified
+files must carry a prominent notice that You changed the files and the date of
+the change.
+
+3.2 Same license, no relicensing. Every Derivative Work that You Distribute
+must remain under this License 1.0 and must be distributed under the same
+terms. You may not relicense, sublicense or distribute the Software or a
+Derivative Work under any other license or terms, including any open-source
+license. This applies to forks and to modified versions.
+
+3.3 No Sale. You may not Sell the Software or a Derivative Work. You may not
+charge a purchase price, license fee, subscription fee, access fee or similar
+fee for the Software, a Derivative Work or a service whose value derives
+substantially from them.
+
+3.4 Donations only for cost recovery. You may ask for and accept Cost-Recovery
+Donations only. A donation must be voluntary and must not be a condition of
+use, access, support or delivery. It must not be presented as a purchase price.
+In any 12-month period, accepted donations must not exceed Your documented,
+actual and reasonable out-of-pocket costs for the Software. Any excess must be
+used for such costs or donated to a Non-Profit Organization; it must not be
+kept as profit. You may not give donors extra rights, features, support
+priority or other benefits in exchange. Example: a Permitted User may collect
+donations to pay the USD 99 annual Apple Developer Program fee.
+
+3.5 No additional restrictions. You may not impose legal terms or
+technological measures on recipients that restrict the rights granted to them
+under this License.
+
+3.6 Third-party components. This License applies only to rights held by the
+Licensor. Third-party components included with the Software remain under their
+own licenses. Nothing in this License limits rights that You have under a
+third-party license for that third-party component.
+
+4. CONTRIBUTIONS
+
+By submitting a contribution to the Software, You represent that You have the
+right to do so and You agree that Your contribution is licensed to the Licensor
+and to recipients under this License 1.0, unless the Licensor agrees otherwise
+in a separate written agreement.
+
+5. TERMINATION
+
+5.1 This License and all rights granted under it terminate automatically if
+You breach any term of this License. The Licensor may also terminate Your
+rights by written notice if You breach this License.
+
+5.2 On termination, You must immediately stop all use, reproduction,
+modification and Distribution of the Software and all Derivative Works, and
+You must delete or destroy all copies in Your possession or control.
+
+5.3 A recipient who received the Software or a Derivative Work from You in
+compliance with this License and who remains in compliance with this License
+does not lose its rights solely because You breached this License.
+
+5.4 The Licensor may reinstate Your rights in writing. A permission for a
+Large Commercial Entity under Section 2.2 is governed by its own written
+terms.
+
+5.5 Sections 1, 3.2, 3.3, 3.4, 4, 5, 6, 7 and 8 survive termination.
+
+6. DISCLAIMER OF WARRANTY
+
+THE SOFTWARE AND ANY DERIVATIVE WORKS ARE PROVIDED "AS IS" AND "AS AVAILABLE",
+WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE,
+NON-INFRINGEMENT, ACCURACY, AND UNINTERRUPTED OR ERROR-FREE OPERATION. THE
+LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL MEET YOUR REQUIREMENTS, THAT
+IT WILL BE SECURE OR FREE OF DEFECTS, OR THAT DEFECTS WILL BE CORRECTED. YOU
+BEAR THE ENTIRE RISK AS TO THE QUALITY, SECURITY AND PERFORMANCE OF THE
+SOFTWARE AND ANY DERIVATIVE WORK. SOME JURISDICTIONS DO NOT ALLOW THE
+EXCLUSION OF IMPLIED WARRANTIES, SO SOME OR ALL OF THIS SECTION MAY NOT APPLY
+TO YOU. IN THAT CASE, THE EXCLUSIONS APPLY TO THE MAXIMUM EXTENT PERMITTED BY
+APPLICABLE LAW.
+
+7. LIMITATION OF LIABILITY
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
+LICENSOR, THE AUTHORS, THE COPYRIGHT HOLDERS OR THE CONTRIBUTORS BE LIABLE FOR
+ANY INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, PUNITIVE OR CONSEQUENTIAL
+DAMAGES, OR FOR DAMAGES FOR LOSS OF PROFITS, REVENUE, DATA OR GOODWILL, BUSINESS
+INTERRUPTION, OR ANY OTHER COMMERCIAL DAMAGES OR LOSSES, ARISING OUT OF OR IN
+CONNECTION WITH THIS LICENSE, THE SOFTWARE OR ANY DERIVATIVE WORK, WHETHER IN
+CONTRACT, TORT (INCLUDING NEGLIGENCE), STRICT LIABILITY OR OTHERWISE, EVEN IF
+THE LICENSOR WAS ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. TO THE MAXIMUM
+EXTENT PERMITTED BY APPLICABLE LAW, THE TOTAL AGGREGATE LIABILITY OF THE
+LICENSOR FOR ALL CLAIMS ARISING OUT OF OR RELATING TO THIS LICENSE OR THE
+SOFTWARE SHALL NOT EXCEED THE GREATER OF (A) EUR 0 (ZERO) AND (B) THE TOTAL
+AMOUNT PAID BY YOU TO THE LICENSOR FOR THE SOFTWARE UNDER THIS LICENSE, IF ANY.
+SOME JURISDICTIONS DO NOT ALLOW CERTAIN LIMITATIONS OF LIABILITY, SO SOME OR
+ALL OF THE ABOVE LIMITATIONS MAY NOT APPLY TO YOU. IN THAT CASE, THE
+LIMITATIONS APPLY TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW.
+
+8. MISCELLANEOUS
+
+8.1 Trademarks. This License grants no right to use the Licensor's names,
+logos or trademarks, except as needed to reproduce copyright notices and to
+identify the origin of the Software.
+
+8.2 Severability. If a provision of this License is found invalid or
+unenforceable, that provision will be enforced to the minimum extent necessary,
+or removed if it cannot be enforced, and the remaining provisions remain in
+full force and effect.
+
+8.3 No waiver. A failure or delay by the Licensor to enforce a provision is not
+a waiver of that provision or of any other provision.
+
+8.4 Entire agreement. This License is the entire agreement between You and the
+Licensor regarding the Software, unless a separate written agreement (including
+a Large Commercial Entity permission under Section 2.2) applies. A separate
+written permission controls over this License only for the rights and scope it
+expressly covers. Amendments to this License require the Licensor's written
+approval.
+
+8.5 Assignment. You may not assign or transfer Your rights under this License
+without the Licensor's prior written consent. The Licensor may assign its
+rights and obligations under this License.
+
+8.6 Language. This License is written in English. Any translation is for
+convenience only; the English text controls.
