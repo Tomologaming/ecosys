@@ -1,11 +1,12 @@
 package com.tomologaming.ecosys
 
-import android.bluetooth.BluetoothSocket
 import android.os.Handler
 import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * Runs Noise XX over the connected RFCOMM byte stream.
@@ -18,8 +19,15 @@ internal object NoiseRfcommHandshake {
     private const val MAX_HANDSHAKE_MESSAGE = 65_535
     private const val HANDSHAKE_TIMEOUT_MS = 120_000
 
-    fun run(
-        socket: BluetoothSocket,
+    /**
+     * Runs Noise XX over any byte-stream transport (Bluetooth RFCOMM or the
+     * local network TCP stream). Both use the identical 2-byte big-endian
+     * length framing, Noise handshake and SAS/crypto logic.
+     */
+    fun runStream(
+        rawInput: InputStream,
+        rawOutput: OutputStream,
+        closeTransport: () -> Unit,
         initiator: Boolean,
         core: NativeNoise,
         identity: NoiseIdentityMaterial,
@@ -27,10 +35,10 @@ internal object NoiseRfcommHandshake {
         gate: SecureSessionGate,
         requestApproval: (String) -> Boolean
     ): NativeNoise.SecureSession {
-        val input = DataInputStream(socket.inputStream)
-        val output = DataOutputStream(socket.outputStream)
+        val input = DataInputStream(rawInput)
+        val output = DataOutputStream(rawOutput)
         val timeoutHandler = Handler(Looper.getMainLooper())
-        val timeout = Runnable { runCatching { socket.close() } }
+        val timeout = Runnable { runCatching { closeTransport() } }
         timeoutHandler.postDelayed(timeout, HANDSHAKE_TIMEOUT_MS.toLong())
         gate.onNoiseHandshakeStarted()
 

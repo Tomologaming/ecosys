@@ -125,9 +125,15 @@ internal sealed class EcosysForm : Form
     private NoiseIdentityStore? noiseIdentityStore;
     private NoiseIdentityMaterial? noiseIdentity;
     private bool noiseAvailable;
-    private bool scanning;
-    private bool hasScanned;
-    private int deviceCount;
+    private bool bluetoothScanning;
+    private bool networkScanning;
+    private bool bluetoothScanned;
+    private bool networkScanned;
+    private readonly List<BluetoothDeviceInfo> bluetoothDevices = new();
+    private readonly List<BluetoothDeviceInfo> networkDevices = new();
+    private string? connectedDeviceId;
+    private bool IsAnyScanning => bluetoothScanning || networkScanning;
+    private int DeviceCount => bluetoothDevices.Count + networkDevices.Count;
     private string? connectedName;
     private PageId activePage = PageId.Dashboard;
     private bool compactSidebar;
@@ -165,11 +171,10 @@ internal sealed class EcosysForm : Form
         UpdateAllState();
 
         AddLog("Ecosys gestartet");
-        Shown += async (_, _) =>
+        Shown += (_, _) =>
         {
             UpdateMaximizedBounds();
             LayoutChrome();
-            await ScanAsync();
         };
         Resize += (_, _) => LayoutChrome();
         FormClosed += async (_, _) =>
@@ -396,7 +401,7 @@ internal sealed class EcosysForm : Form
         heroArt.BackColor = Color.Transparent;
         heroScanButton.Size = new Size(178, 42);
         heroScanButton.AccessibleName = "Geräte suchen";
-        heroScanButton.AccessibleDescription = "Öffnet die Geräteübersicht und sucht nach Ecosys-Geräten in der Nähe.";
+        heroScanButton.AccessibleDescription = "Öffnet die Geräteübersicht mit getrennten Suchknöpfen für Bluetooth und Netzwerk.";
         heroDevicesButton.Size = new Size(178, 42);
         heroDevicesButton.AccessibleName = "Geräteübersicht öffnen";
 
@@ -461,7 +466,7 @@ internal sealed class EcosysForm : Form
         sendButton.Size = new Size(156, 38);
         sendButton.Location = new Point(24, 116);
         sendButton.Enabled = false;
-        sendButton.AccessibleDescription = "Öffnet den sicheren Nachrichteneditor.";
+        sendButton.AccessibleDescription = "Öffnet die Wegewahl (Bluetooth oder Netzwerk) und danach den sicheren Nachrichteneditor.";
 
         disconnectButton.Size = new Size(128, 38);
         disconnectButton.Location = new Point(sendButton.Right + 10, 116);
@@ -533,10 +538,12 @@ internal sealed class EcosysForm : Form
         page.AddItem(new PageHeader(
             "GERÄTE",
             "In der Nähe & bekannt.",
-            "Ecosys findet Geräte direkt über WLAN und Bluetooth. Verbinde ein Gerät und bestätige beim ersten Mal den Sicherheitscode."), 16);
+            "Ecosys sucht Geräte getrennt über Bluetooth und im lokalen Netzwerk. Wähle den Weg aus und bestätige beim ersten Mal den Sicherheitscode."), 16);
 
-        nearbyCard.SetEmptyText("Noch nicht gesucht", "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.");
-        nearbyCard.SetCount("Noch nicht gesucht");
+        nearbyCard.SetEmptyText(TransportKind.Bluetooth, "Noch nicht gesucht", "Tippe auf „Bluetooth“, um Ecosys-Geräte über Bluetooth zu suchen.");
+        nearbyCard.SetEmptyText(TransportKind.Network, "Noch nicht gesucht", "Tippe auf „Netzwerk“, um Ecosys-Geräte im selben WLAN zu suchen.");
+        nearbyCard.SetCount(TransportKind.Bluetooth, "Noch nicht gesucht");
+        nearbyCard.SetCount(TransportKind.Network, "Noch nicht gesucht");
         page.AddItem(nearbyCard, 16);
         page.AddItem(peersCard, 16);
 
@@ -642,7 +649,7 @@ internal sealed class EcosysForm : Form
 
         chooseFileButton.Size = new Size(180, 38);
         chooseFileButton.Location = new Point(24, 198);
-        chooseFileButton.AccessibleDescription = "Öffnet die Dateiauswahl. Die Datei wird erst nach Annahme durch das andere Gerät gesendet.";
+        chooseFileButton.AccessibleDescription = "Öffnet die Dateiauswahl und danach die Wegewahl (Bluetooth oder Netzwerk). Die Datei wird erst nach Annahme durch das andere Gerät gesendet.";
 
         fileDevicesButton.Size = new Size(180, 38);
         fileDevicesButton.Location = new Point(214, 198);
@@ -1313,7 +1320,7 @@ internal sealed class EcosysForm : Form
     private void WireEvents()
     {
         transport.StatusChanged += (_, message) => SetStatus(message);
-        transport.DevicesChanged += (_, devices) => ShowDevices(devices);
+        transport.DevicesChanged += (_, result) => ShowDevices(result.Path, result.Devices);
         transport.MessageReceived += (_, message) => OnMessage(message);
 
         if (fileTransfers is not null)
@@ -1332,16 +1339,12 @@ internal sealed class EcosysForm : Form
 
         nfcSendButton.Click += async (_, _) => await SendFileViaNfcAsync();
 
-        nearbyCard.ScanRequested += async (_, _) => await ScanAsync();
+        nearbyCard.ScanRequested += async (_, path) => await ScanAsync(path);
         nearbyCard.ConnectRequested += async (_, device) => await ConnectAsync(device);
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
         peersCard.ClearRequested += (_, _) => ClearPeerHistory();
 
-        heroScanButton.Click += async (_, _) =>
-        {
-            ShowPage(PageId.Devices);
-            await ScanAsync();
-        };
+        heroScanButton.Click += (_, _) => ShowPage(PageId.Devices);
         heroDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         browseDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         fileDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
@@ -1353,18 +1356,37 @@ internal sealed class EcosysForm : Form
         disconnectButton.Click += async (_, _) => await DisconnectAsync();
     }
 
-    private async Task ScanAsync()
+    private static TransportKind KindOf(BluetoothDeviceInfo device) =>
+        device.Id.StartsWith("lan:", StringComparison.Ordinal)
+            ? TransportKind.Network
+            : TransportKind.Bluetooth;
+
+    private static string PathLabel(TransportKind path) =>
+        path == TransportKind.Network ? "Netzwerk" : "Bluetooth";
+
+    private async Task ScanAsync(TransportKind path)
     {
-        if (scanning || !IsUiAlive)
+        if (!IsUiAlive)
+            return;
+        var alreadyScanning = path == TransportKind.Network ? networkScanning : bluetoothScanning;
+        if (alreadyScanning)
             return;
 
-        scanning = true;
-        hasScanned = true;
-        SetScanningUi(true);
-        AddLog("Suche nach Ecosys-Geräten");
+        if (path == TransportKind.Network)
+        {
+            networkScanning = true;
+            networkScanned = true;
+        }
+        else
+        {
+            bluetoothScanning = true;
+            bluetoothScanned = true;
+        }
+        SetScanningUi(path, true);
+        AddLog($"Suche nach Ecosys-Geräten über {PathLabel(path)}");
         try
         {
-            await transport.ScanAsync(lifetime.Token);
+            await transport.ScanAsync(path, lifetime.Token);
         }
         catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
         {
@@ -1374,59 +1396,80 @@ internal sealed class EcosysForm : Form
         {
             if (!IsUiAlive)
                 return;
-            SetStatus("Gerätesuche fehlgeschlagen");
-            AddLog($"Suche fehlgeschlagen: {ex.Message}");
+            SetStatus($"{PathLabel(path)}-Suche fehlgeschlagen");
+            AddLog($"Suche über {PathLabel(path)} fehlgeschlagen: {ex.Message}");
             var friendly = UserMessages.ForScan(ex);
+            var title = path == TransportKind.Network ? "Netzwerk-Suche nicht möglich" : friendly.Title;
+            var message = path == TransportKind.Network
+                ? "Ecosys konnte nicht im lokalen Netzwerk nach Geräten suchen. Prüfe, ob beide Geräte im selben WLAN sind und Windows den Zugriff auf private Netzwerke erlaubt."
+                : friendly.Message;
             NoticeDialog.Show(
                 this,
                 "Gerätesuche",
-                friendly.Title,
-                friendly.Message,
+                title,
+                message,
                 friendly.Detail,
                 NoticeKind.Warning);
         }
         finally
         {
-            scanning = false;
+            if (path == TransportKind.Network)
+                networkScanning = false;
+            else
+                bluetoothScanning = false;
             if (IsUiAlive)
-                SetScanningUi(false);
+            {
+                SetScanningUi(path, false);
+                UpdateAllState();
+            }
         }
     }
 
-    private void SetScanningUi(bool isScanning)
+    private void SetScanningUi(TransportKind path, bool isScanning)
     {
         if (!IsUiAlive)
             return;
-        nearbyCard.SetScanning(isScanning);
-        heroScanButton.Enabled = !isScanning;
-        heroScanButton.Text = isScanning ? "Suche läuft …" : "Geräte suchen";
-        statusDot.Active = isScanning;
-        if (isScanning)
+        nearbyCard.SetScanning(path, isScanning);
+        statusDot.Active = IsAnyScanning;
+        if (IsAnyScanning)
             statusDot.Fill = Theme.Warning;
         UpdateAllState();
     }
 
-    private void ShowDevices(IReadOnlyList<BluetoothDeviceInfo> devices)
+    private void ShowDevices(TransportKind path, IReadOnlyList<BluetoothDeviceInfo> devices)
     {
         if (!IsUiAlive)
             return;
         if (InvokeRequired)
         {
-            PostToUi(() => ShowDevices(devices));
+            PostToUi(() => ShowDevices(path, devices));
             return;
         }
 
-        deviceCount = devices.Count;
-        hasScanned = true;
-        var emptyTitle = devices.Count == 0 ? "Keine Ecosys-Geräte gefunden" : "Noch nicht gesucht";
+        var list = path == TransportKind.Network ? networkDevices : bluetoothDevices;
+        list.Clear();
+        list.AddRange(devices);
+        if (path == TransportKind.Network)
+            networkScanned = true;
+        else
+            bluetoothScanned = true;
+
+        var pathLabel = path == TransportKind.Network ? "im lokalen Netzwerk" : "über Bluetooth";
+        var searchHint = path == TransportKind.Network ? "„Netzwerk“" : "„Bluetooth“";
+        var emptyTitle = devices.Count == 0
+            ? $"Keine Ecosys-Geräte {pathLabel} gefunden"
+            : "Noch nicht gesucht";
         var emptyDetail = devices.Count == 0
-            ? "Öffne Ecosys auf dem anderen Gerät und verbinde beide mit demselben WLAN (oder aktiviere Bluetooth)."
-            : "Tippe auf „Suchen“, um Ecosys-Geräte in der Nähe zu finden.";
-        nearbyCard.SetDevices(devices, emptyTitle, emptyDetail);
-        nearbyCard.SetCount(devices.Count == 0
-            ? "Keine Ecosys-Geräte gefunden"
-            : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} gefunden");
-        pages[PageId.Devices].Relayout();
+            ? path == TransportKind.Network
+                ? $"Öffne Ecosys auf dem anderen Gerät und prüfe, ob beide Geräte im selben WLAN sind. Tippe danach erneut auf {searchHint}."
+                : $"Öffne Ecosys auf dem anderen Gerät und aktiviere Bluetooth. Tippe danach erneut auf {searchHint}."
+            : $"Tippe auf {searchHint}, um erneut zu suchen.";
+        nearbyCard.SetDevices(path, devices, emptyTitle, emptyDetail);
+        nearbyCard.SetCount(path, devices.Count == 0
+            ? $"Keine Ecosys-Geräte {pathLabel} gefunden"
+            : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} {pathLabel} gefunden");
+        if (pages.TryGetValue(PageId.Devices, out var devicesPage))
+            devicesPage.Relayout();
         UpdateAllState();
     }
 
@@ -1434,11 +1477,13 @@ internal sealed class EcosysForm : Form
     {
         if (!IsUiAlive)
             return;
-        SetConnection(device.Name, "Verbindung wird aufgebaut …");
-        AddLog($"Verbinde mit {device.Name}");
+        var kind = KindOf(device);
+        SetConnection(device.Name, $"Verbindung über {PathLabel(kind)} wird aufgebaut …");
+        AddLog($"Verbinde mit {device.Name} über {PathLabel(kind)}");
         try
         {
             await transport.ConnectAsync(device, lifetime.Token);
+            connectedDeviceId = device.Id;
             SetConnection(
                 device.Name,
                 $"Verbunden über {device.Detail} · Noise-XX-Authentifizierung läuft …");
@@ -1450,6 +1495,7 @@ internal sealed class EcosysForm : Form
         }
         catch (Exception ex)
         {
+            connectedDeviceId = null;
             if (!IsUiAlive)
                 return;
             SetConnection(null, "Verbindung fehlgeschlagen");
@@ -1486,10 +1532,10 @@ internal sealed class EcosysForm : Form
             toolTip.SetToolTip(statusLabel, message);
         statusDot.Fill = transport.IsConnected
             ? Theme.Accent
-            : scanning
+            : IsAnyScanning
                 ? Theme.Warning
                 : Theme.Faint;
-        sendButton.Enabled = transport.CanSendSecurePayload;
+        sendButton.Enabled = noiseAvailable;
         disconnectButton.Enabled = transport.IsConnected;
         UpdateAllState();
     }
@@ -1507,9 +1553,13 @@ internal sealed class EcosysForm : Form
         connectedName = deviceName;
         connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
         connectionDetail.Text = detail;
-        sendButton.Enabled = transport.CanSendSecurePayload;
+        sendButton.Enabled = noiseAvailable;
         disconnectButton.Enabled = transport.IsConnected;
-        statusDot.Fill = transport.IsConnected ? Theme.Accent : Theme.Faint;
+        statusDot.Fill = transport.IsConnected
+            ? Theme.Accent
+            : IsAnyScanning
+                ? Theme.Warning
+                : Theme.Faint;
 
         UpdateAllState();
     }
@@ -1541,6 +1591,7 @@ internal sealed class EcosysForm : Form
             }
         }
         SyncClipboardTimer();
+        sendButton.Enabled = noiseAvailable;
 
         UpdateDashboardMetrics();
         UpdateSecurityUi();
@@ -1560,20 +1611,20 @@ internal sealed class EcosysForm : Form
             connected ? connectedName ?? "Verbindung aktiv" : "Noch kein Gerät ausgewählt.",
             connected ? StatusTone.Success : StatusTone.Neutral);
 
-        var deviceValue = deviceCount == 0
-            ? hasScanned ? "0 gefunden" : "Noch keine"
-            : $"{deviceCount} gefunden";
-        var deviceDetail = scanning
+        var deviceValue = DeviceCount == 0
+            ? bluetoothScanned || networkScanned ? "0 gefunden" : "Noch keine"
+            : $"{DeviceCount} gefunden";
+        var deviceDetail = IsAnyScanning
             ? "Suche läuft …"
-            : hasScanned
-                ? "Ecosys-Geräte in der Nähe"
+            : bluetoothScanned || networkScanned
+                ? $"Bluetooth: {bluetoothDevices.Count} · Netzwerk: {networkDevices.Count}"
                 : "Noch nicht gesucht";
         metricDevices.SetContent(
             "In der Nähe",
             Glyph.Search,
             deviceValue,
             deviceDetail,
-            deviceCount > 0 ? StatusTone.Success : scanning ? StatusTone.Warning : StatusTone.Neutral);
+            DeviceCount > 0 ? StatusTone.Success : IsAnyScanning ? StatusTone.Warning : StatusTone.Neutral);
 
         var state = transport.SecurityState;
         var channelValue = transport.CanExchangeApplicationData
@@ -1696,9 +1747,9 @@ internal sealed class EcosysForm : Form
         fileConnectionRow.SetContent(
             "Verbindung",
             Glyph.Bluetooth,
-            connected ? "Ein Gerät ist verbunden." : scanning ? "Die Suche läuft." : "Noch kein Gerät verbunden.",
-            connected ? "Verbunden" : scanning ? "Suche" : "Nicht verbunden",
-            connected ? StatusTone.Success : scanning ? StatusTone.Warning : StatusTone.Neutral,
+            connected ? "Ein Gerät ist verbunden." : IsAnyScanning ? "Die Suche läuft." : "Noch kein Gerät verbunden.",
+            connected ? "Verbunden" : IsAnyScanning ? "Suche" : "Nicht verbunden",
+            connected ? StatusTone.Success : IsAnyScanning ? StatusTone.Warning : StatusTone.Neutral,
             true);
 
         var (noiseDetail, noisePill, noiseTone) = state switch
@@ -1785,13 +1836,118 @@ internal sealed class EcosysForm : Form
 
     // ------------------------------------------------------------- secure text
 
+    private sealed record SendTarget(TransportKind Path, BluetoothDeviceInfo Device);
+
+    private TransportKind? ActiveConnectionKind =>
+        transport.IsConnected
+            ? transport.IsLanConnection ? TransportKind.Network : TransportKind.Bluetooth
+            : null;
+
+    private bool ConnectedTo(SendTarget target)
+    {
+        if (ActiveConnectionKind != target.Path)
+            return false;
+        if (connectedDeviceId is not null)
+            return string.Equals(connectedDeviceId, target.Device.Id, StringComparison.Ordinal);
+        return string.IsNullOrEmpty(connectedName) ||
+            string.Equals(connectedName, target.Device.Name, StringComparison.Ordinal);
+    }
+
+    /// <summary>Asks the user for an explicit send path and a device found through it.</summary>
+    private SendTarget? PickSendTarget()
+    {
+        using var dialog = new SendTargetDialog(bluetoothDevices, networkDevices, connectedDeviceId);
+        if (dialog.ShowDialog(this) != DialogResult.OK ||
+            dialog.SelectedDevice is null ||
+            dialog.SelectedPath is null)
+            return null;
+        return new SendTarget(dialog.SelectedPath.Value, dialog.SelectedDevice);
+    }
+
+    /// <summary>
+    /// Reuses an authenticated session only when it runs over the chosen path to
+    /// the chosen device. Otherwise connects explicitly over that path and waits
+    /// for the Noise XX/SAS session and the encrypted frame gate.
+    /// </summary>
+    private async Task<bool> EnsureSendTargetAsync(SendTarget target)
+    {
+        if (transport.CanSendSecurePayload && ConnectedTo(target))
+            return true;
+
+        try
+        {
+            connectedDeviceId = null;
+            AddLog($"Verbinde mit {target.Device.Name} über {PathLabel(target.Path)}");
+            await transport.ConnectAsync(target.Device, lifetime.Token);
+            connectedDeviceId = target.Device.Id;
+            SetConnection(
+                target.Device.Name,
+                $"Verbunden über {target.Device.Detail} · Noise-XX-Authentifizierung läuft …");
+            AddLog($"Verbunden mit {target.Device.Name}");
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            connectedDeviceId = null;
+            if (!IsUiAlive)
+                return false;
+            SetConnection(null, "Verbindung fehlgeschlagen");
+            AddLog($"Verbindung fehlgeschlagen: {ex.Message}");
+            var friendly = UserMessages.ForConnect(ex);
+            NoticeDialog.Show(
+                this,
+                "Verbindung",
+                friendly.Title,
+                friendly.Message,
+                friendly.Detail,
+                NoticeKind.Warning);
+            UpdateAllState();
+            return false;
+        }
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(110);
+        while (IsUiAlive && !disposed && !lifetime.IsCancellationRequested && DateTime.UtcNow < deadline)
+        {
+            if (transport.CanSendSecurePayload && ConnectedTo(target))
+            {
+                UpdateAllState();
+                return true;
+            }
+            if (!transport.IsConnected)
+                break;
+            try
+            {
+                await Task.Delay(150, lifetime.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+
+        if (IsUiAlive)
+        {
+            SetStatus("Sichere Verbindung nicht rechtzeitig bereit");
+            AddLog("Senden abgebrochen: sichere Verbindung nicht rechtzeitig bereit");
+            UpdateAllState();
+        }
+        return false;
+    }
+
     private async Task SendHelloAsync()
     {
-        if (!transport.CanSendSecurePayload || noiseIdentity is null)
+        if (noiseIdentity is null)
         {
             SetStatus(SecureSessionGate.BlockedReason);
             return;
         }
+
+        var target = PickSendTarget();
+        if (target is null)
+            return;
 
         using var prompt = new MessageComposerDialog();
         if (prompt.ShowDialog(this) != DialogResult.OK)
@@ -1800,6 +1956,14 @@ internal sealed class EcosysForm : Form
         var body = prompt.MessageText;
         if (string.IsNullOrEmpty(body))
             return;
+
+        if (!await EnsureSendTargetAsync(target))
+            return;
+        if (!transport.CanSendSecurePayload)
+        {
+            SetStatus(SecureSessionGate.BlockedReason);
+            return;
+        }
 
         var messageId = Guid.NewGuid().ToString("N");
         byte[]? envelope = null;
@@ -2176,7 +2340,7 @@ internal sealed class EcosysForm : Form
 
     private async Task ChooseFileAsync()
     {
-        if (fileTransfers is null || !CanTransferFiles() || !fileTransfers.CanStartSend)
+        if (fileTransfers is null || !fileTransfers.CanStartSend || noiseIdentity is null)
             return;
 
         using var dialog = new OpenFileDialog
@@ -2188,6 +2352,18 @@ internal sealed class EcosysForm : Form
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
+
+        var target = PickSendTarget();
+        if (target is null)
+            return;
+        if (!await EnsureSendTargetAsync(target))
+            return;
+        if (!CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            SetStatus("Sichere Dateiübertragung ist nicht verfügbar");
+            AddLog("Dateiversand abgebrochen: sichere Übertragung nicht verfügbar");
+            return;
+        }
         await fileTransfers.StartSendAsync(dialog.FileName);
     }
 
@@ -2395,7 +2571,7 @@ internal sealed class EcosysForm : Form
                 pillText = !canSendControl ? "NICHT VERBUNDEN" : "BEREIT";
                 pillTone = !canSendControl ? StatusTone.Neutral : StatusTone.Success;
                 detailText = !canSendControl
-                    ? "Verbinde zuerst ein Gerät. Eine Datei wird nur über den sicheren Kanal gesendet."
+                    ? "Wähle beim Senden Bluetooth oder Netzwerk und ein Gerät, das über diesen Weg gefunden wurde. Die Datei wird nur über den sicheren Kanal gesendet."
                     : transport.IsLanConnection
                         ? "Bereit: Wähle eine Datei bis 100 MB. Über WLAN geht die Übertragung schnell; das andere Gerät muss zustimmen."
                         : ConnectedOverBle
@@ -2428,7 +2604,7 @@ internal sealed class EcosysForm : Form
                 sendFileProgressLabel.Text = progressText;
             sendFileProgress.AccessibleDescription = progressText;
         }
-        chooseFileButton.Enabled = canTransfer && fileTransfers.CanStartSend;
+        chooseFileButton.Enabled = noiseAvailable && fileTransfers.CanStartSend;
         nfcSendButton.Enabled = canTransfer && fileTransfers.CanStartSend && !nfcSendBusy;
         if (sendLayoutChanged)
             layoutSendFileCard?.Invoke();
@@ -2524,6 +2700,7 @@ internal sealed class EcosysForm : Form
         try
         {
             await transport.DisconnectAsync();
+            connectedDeviceId = null;
             SetConnection(null, "Verbindung getrennt");
             AddLog("Verbindung getrennt");
         }
@@ -2882,7 +3059,8 @@ internal sealed class EcosysForm : Form
 
         if (keyData == Keys.F5)
         {
-            _ = ScanAsync();
+            // Discovery always needs an explicit path choice in the device overview.
+            ShowPage(PageId.Devices);
             return true;
         }
 

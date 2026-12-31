@@ -69,6 +69,9 @@ final class ShareTransferCoordinator: ObservableObject {
     @Published private(set) var incomingState: IncomingTransferState = .idle
     @Published private(set) var isPreparingFiles = false
     @Published private(set) var prepareError: String?
+    /// Explicit send path chosen by the user. Nil until the user chooses
+    /// Bluetooth or Netzwerk; there is no automatic fallback or preselection.
+    @Published private(set) var selectedRoute: EcosysSearchRoute?
 
     let bluetooth: BluetoothManager
     private let outboxStore: ShareInboxStore?
@@ -243,9 +246,9 @@ final class ShareTransferCoordinator: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if !ready {
-                        // A WLAN transfer does not depend on Bluetooth. Keep it
+                        // A network transfer does not depend on Bluetooth. Keep it
                         // running when Bluetooth is off or unavailable.
-                        if self.bluetooth.isLANTransportActive { return }
+                        if self.selectedRoute == .network || self.bluetooth.isLANTransportActive { return }
                         if self.activeJob != nil, self.isOutgoingActiveState {
                             self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", keepJob: true, sendCancel: false)
                         }
@@ -259,8 +262,9 @@ final class ShareTransferCoordinator: ObservableObject {
                         }
                         return
                     }
-                    guard self.state == .scanning, self.activeJob != nil else { return }
-                    self.bluetooth.scanForTransfer()
+                    guard self.state == .scanning, self.activeJob != nil,
+                          self.selectedRoute == .bluetooth else { return }
+                    self.bluetooth.scanForTransfer(.bluetooth)
                 }
             }
             .store(in: &cancellables)
@@ -385,6 +389,7 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func activateJob(_ job: ClaimedShareJob) {
         activeJob = job
+        selectedRoute = nil
         manifest = job.manifest
         completedItemIDs = []
         currentItemIndex = nil
@@ -411,23 +416,76 @@ final class ShareTransferCoordinator: ObservableObject {
         }
     }
 
-    private func beginScanForDevice() {
+    private func beginScanForDevice(resetRoute: Bool = false) {
         guard activeJob != nil else { return }
         connectionTimeoutTask?.cancel()
         senderTimeoutTask?.cancel()
+        if resetRoute { selectedRoute = nil }
         state = .scanning
         errorMessage = nil
         canRetry = false
-        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
-        persistState(.scanning)
-        updateLiveActivity(status: .connecting, detail: "Suche nach Geräten…", force: true)
-        bluetooth.scanForTransfer()
+        bluetooth.stopScan()
+        if let route = selectedRoute {
+            detailText = route == .bluetooth
+                ? "Suche per Bluetooth nach einem Ecosys-Gerät…"
+                : "Suche im selben Netzwerk nach einem Ecosys-Gerät…"
+            persistState(.scanning)
+            updateLiveActivity(status: .connecting, detail: "Suche über \(route.title)…", force: true)
+            bluetooth.scanForTransfer(route)
+        } else {
+            detailText = "Wähle zuerst den Weg: Bluetooth oder Netzwerk."
+            persistState(.scanning)
+            updateLiveActivity(status: .connecting, detail: "Weg wählen: Bluetooth oder Netzwerk", force: true)
+        }
+    }
+
+    /// Explicit user choice of the send path. Starts only the discovery for
+    /// that path and never falls back to the other transport.
+    func chooseRoute(_ route: EcosysSearchRoute) {
+        guard activeJob != nil else { return }
+        switch state {
+        case .scanning, .deviceSelected, .failed, .cancelled:
+            break
+        default:
+            return
+        }
+        if case .failed = state {
+            errorMessage = nil
+            canRetry = false
+        } else if state == .cancelled {
+            errorMessage = nil
+            canRetry = false
+        }
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        senderTimeoutTask?.cancel()
+        senderTimeoutTask = nil
+        currentChunkSource?.close()
+        currentChunkSource = nil
+        outgoingMachine = nil
+        outgoingOffer = nil
+        currentItemIndex = nil
+        currentChunkAcknowledgedBytes = 0
+        peerName = nil
+        if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
+            bluetooth.disconnect()
+        }
+        bluetooth.stopScan()
+        selectedRoute = route
+        errorMessage = nil
+        canRetry = false
+        buildItemProgress()
+        transferredBytes = completedBytesExcludingCurrent()
+        totalBytes = activeJob?.manifest.totalBytes ?? 0
+        beginScanForDevice()
     }
 
     // MARK: - Device selection and SAS
 
     func selectDevice(_ device: EcosysDevice) {
         guard activeJob != nil else { return }
+        // The device must belong to the explicitly chosen send path.
+        guard let selectedRoute, device.route == selectedRoute else { return }
         switch state {
         case .scanning, .deviceSelected:
             break
@@ -491,13 +549,8 @@ final class ShareTransferCoordinator: ObservableObject {
     /// Starts the transfer only after the user explicitly taps the share button.
     func beginTransferFromUser() {
         guard case .authenticated = state, activeJob != nil, outgoingMachine == nil else { return }
-        guard IOSFileTransferAuthorization.canExchangeFileData(
-            canSend: bluetooth.canSend,
-            isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
-            areApplicationFramesReady: bluetooth.areApplicationFramesReady,
-            hasAuthenticatedSession: bluetooth.authenticatedSessionID != nil
-        ) else {
-            failOutgoing("Sichere Sitzung ist nicht bereit; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
+        guard canSendOutgoingFileData else {
+            failOutgoing("Sichere Sitzung ist nicht bereit oder nutzt einen anderen Weg; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
             return
         }
         errorMessage = nil
@@ -527,12 +580,14 @@ final class ShareTransferCoordinator: ObservableObject {
             bluetooth.disconnect()
         }
         bluetooth.stopScan()
-        beginScanForDevice()
+        beginScanForDevice(resetRoute: true)
     }
 
     private func handleAuthenticatedSession(_ sessionID: UUID?) {
         guard let sessionID else { return }
         guard activeJob != nil, outgoingMachine == nil else { return }
+        // Only accept a session that uses the explicitly selected send path.
+        guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return }
         guard IOSFileTransferAuthorization.canExchangeFileData(
             canSend: bluetooth.canSend,
             isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
@@ -689,14 +744,14 @@ final class ShareTransferCoordinator: ObservableObject {
             return
 
         case .sendOffer:
-            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            guard canSendOutgoingFileData else { throw IOSNoiseError.missingHandle }
             let envelope = try IOSFileMessageEncoder.offer(localPublicKey: try localPublicKey(), offer: offer)
             try bluetooth.sendAuthenticatedEnvelope(envelope)
             scheduleSenderTimeout(seconds: offerTimeoutSeconds)
             detailText = "Biete \(offer.fileName) an. Warte auf Annahme…"
 
         case .sendChunk(let index):
-            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            guard canSendOutgoingFileData else { throw IOSNoiseError.missingHandle }
             guard let source = currentChunkSource, index < offer.chunks else {
                 throw IOSFileChunkError.invalidIndex
             }
@@ -714,7 +769,7 @@ final class ShareTransferCoordinator: ObservableObject {
             updateLiveActivity(status: .transferring, detail: detailText, force: false)
 
         case .sendFinish:
-            guard canSendFileData else { throw IOSNoiseError.missingHandle }
+            guard canSendOutgoingFileData else { throw IOSNoiseError.missingHandle }
             let envelope = try IOSFileMessageEncoder.finish(
                 localPublicKey: try localPublicKey(),
                 transferID: offer.transferID,
@@ -799,7 +854,7 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func failOutgoing(_ message: String, keepJob: Bool, sendCancel: Bool) {
         cancelSenderTimeout()
-        if sendCancel, let transferID = outgoingOffer?.transferID, canSendFileData {
+        if sendCancel, let transferID = outgoingOffer?.transferID, canSendOutgoingFileData {
             sendFileCancel(transferID: transferID)
         }
         connectionTimeoutTask?.cancel()
@@ -1059,6 +1114,12 @@ final class ShareTransferCoordinator: ObservableObject {
             areApplicationFramesReady: bluetooth.areApplicationFramesReady,
             hasAuthenticatedSession: bluetooth.authenticatedSessionID != nil
         )
+    }
+
+    /// Outgoing file data may only flow over the explicitly selected route.
+    private var canSendOutgoingFileData: Bool {
+        guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return false }
+        return canSendFileData
     }
 
     func acceptIncomingOffer() {
@@ -1389,7 +1450,7 @@ final class ShareTransferCoordinator: ObservableObject {
             return
         }
         let transferID = outgoingOffer?.transferID
-        if let transferID, canSendFileData {
+        if let transferID, canSendOutgoingFileData {
             sendFileCancel(transferID: transferID)
         }
         if let offer = incomingOffer {
@@ -1410,6 +1471,7 @@ final class ShareTransferCoordinator: ObservableObject {
         currentChunkAcknowledgedBytes = 0
         let job = activeJob
         activeJob = nil
+        selectedRoute = nil
         state = .cancelled
         errorMessage = nil
         canRetry = false
@@ -1446,7 +1508,7 @@ final class ShareTransferCoordinator: ObservableObject {
             bluetooth.disconnect()
         }
         bluetooth.stopScan()
-        beginScanForDevice()
+        beginScanForDevice(resetRoute: true)
     }
 
     func dismissFinishedTransfer() {
@@ -1463,6 +1525,7 @@ final class ShareTransferCoordinator: ObservableObject {
             detailText = nil
             errorMessage = nil
             canRetry = false
+            selectedRoute = nil
         default:
             break
         }

@@ -26,9 +26,17 @@ object StatusMessage {
                 "Verbindung fehlgeschlagen. Prüfe Bluetooth und versuche es erneut."
             text.startsWith("Bluetooth-Server:") ->
                 "Bluetooth-Dienst ist nicht verfügbar."
+            text.startsWith("Netzwerk-Server:") ->
+                "Netzwerk-Dienst ist nicht verfügbar."
+            text.startsWith("Netzwerk-Verbindung fehlgeschlagen") ->
+                "Verbindung über das Netzwerk fehlgeschlagen. Prüfe, ob beide Geräte im selben WLAN sind."
             text.startsWith("Sicherer RFCOMM-Empfang beendet") ->
                 "Die sichere Verbindung wurde beendet."
             text.startsWith("Sicherer RFCOMM-Versand fehlgeschlagen") ->
+                "Die Nachricht konnte nicht sicher gesendet werden."
+            text.startsWith("Sicherer Netzwerk-Empfang beendet") ->
+                "Die sichere Verbindung wurde beendet."
+            text.startsWith("Sicherer Netzwerk-Versand fehlgeschlagen") ->
                 "Die Nachricht konnte nicht sicher gesendet werden."
             text.startsWith("Sichere Verschlüsselung fehlgeschlagen") ->
                 "Die Nachricht konnte nicht sicher verschlüsselt werden."

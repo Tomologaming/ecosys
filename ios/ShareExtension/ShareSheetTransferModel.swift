@@ -50,6 +50,9 @@ final class ShareSheetTransferModel: ObservableObject {
     @Published private(set) var detailText: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var canRetry = false
+    /// Explicit send path chosen by the user. Nil until Bluetooth or Netzwerk
+    /// is chosen; there is no automatic decision or fallback.
+    @Published private(set) var selectedRoute: EcosysSearchRoute?
 
     private var cancellables = Set<AnyCancellable>()
     private var hasStarted = false
@@ -118,7 +121,8 @@ final class ShareSheetTransferModel: ObservableObject {
     }
 
     private var canSendFileData: Bool {
-        IOSFileTransferAuthorization.canExchangeFileData(
+        guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return false }
+        return IOSFileTransferAuthorization.canExchangeFileData(
             canSend: bluetooth.canSend,
             isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
             areApplicationFramesReady: bluetooth.areApplicationFramesReady,
@@ -200,14 +204,16 @@ final class ShareSheetTransferModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self, !self.isTornDown else { return }
                     if !ready {
-                        if self.isActiveTransferPhase && !self.bluetooth.isLANTransportActive {
+                        // The network path does not depend on Bluetooth.
+                        if self.selectedRoute == .network || self.bluetooth.isLANTransportActive { return }
+                        if self.isActiveTransferPhase {
                             self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", sendCancel: false)
                         }
                         return
                     }
-                    if self.phase == .scanning {
-                        self.bluetooth.scanForTransfer()
-                        self.detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
+                    if self.phase == .scanning, self.selectedRoute == .bluetooth {
+                        self.bluetooth.scanForTransfer(.bluetooth)
+                        self.detailText = "Suche per Bluetooth nach einem Ecosys-Gerät…"
                     }
                 }
             }
@@ -225,19 +231,48 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .scanning
         errorMessage = nil
         canRetry = false
-        // WLAN discovery works even when Bluetooth is off, so always search.
-        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
-        bluetooth.scanForTransfer()
+        if let route = selectedRoute {
+            detailText = route == .bluetooth
+                ? "Suche per Bluetooth nach einem Ecosys-Gerät…"
+                : "Suche im selben Netzwerk nach einem Ecosys-Gerät…"
+            bluetooth.scanForTransfer(route)
+        } else {
+            detailText = "Wähle zuerst den Weg: Bluetooth oder Netzwerk."
+        }
+    }
+
+    /// Explicit user choice of the send path. Starts only the discovery for
+    /// that path and never falls back to the other transport.
+    func chooseRoute(_ route: EcosysSearchRoute) {
+        guard phase == .scanning, !isTornDown else { return }
+        if selectedRoute != route {
+            resetConnectionState()
+        } else {
+            bluetooth.stopScan()
+        }
+        selectedRoute = route
+        phase = .scanning
+        errorMessage = nil
+        canRetry = false
+        peerName = nil
+        buildItemProgress()
+        transferredBytes = completedBytesExcludingCurrent()
+        totalBytes = manifest.totalBytes
+        beginScanning()
     }
 
     func rescan() {
-        guard phase == .scanning, !isTornDown else { return }
-        detailText = "Suche nach einem Ecosys-Gerät im WLAN oder per Bluetooth…"
-        bluetooth.scanForTransfer()
+        guard phase == .scanning, !isTornDown, let route = selectedRoute else { return }
+        detailText = route == .bluetooth
+            ? "Suche per Bluetooth nach einem Ecosys-Gerät…"
+            : "Suche im selben Netzwerk nach einem Ecosys-Gerät…"
+        bluetooth.scanForTransfer(route)
     }
 
     func selectDevice(_ device: EcosysDevice) {
         guard phase == .scanning, !isTornDown else { return }
+        // Only devices found over the explicitly chosen route are selectable.
+        guard let selectedRoute, device.route == selectedRoute else { return }
         bluetooth.stopScan()
         let name = sanitizedPeerName(device.name)
         peerName = name
@@ -257,6 +292,7 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .scanning
         resetConnectionState()
         peerName = nil
+        selectedRoute = nil
         buildItemProgress()
         beginScanning()
     }
@@ -292,6 +328,7 @@ final class ShareSheetTransferModel: ObservableObject {
     private func handleAuthenticatedSession(_ sessionID: UUID?) {
         guard let sessionID, !isTornDown, outgoingMachine == nil else { return }
         guard case .connecting = phase else { return }
+        guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return }
         guard IOSFileTransferAuthorization.canExchangeFileData(
             canSend: bluetooth.canSend,
             isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
@@ -393,9 +430,11 @@ final class ShareSheetTransferModel: ObservableObject {
         phase = .scanning
         resetConnectionState()
         peerName = nil
+        selectedRoute = nil
         buildItemProgress()
         transferredBytes = completedBytesExcludingCurrent()
         totalBytes = manifest.totalBytes
+        // Every retry starts with an explicit route choice again.
         beginScanning()
     }
 

@@ -10,6 +10,10 @@ struct ContentView: View {
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @StateObject private var nfc = NfcCoordinator()
     @State private var draftMessage = ""
+    /// Explicit send path for text messages (no automatic selection).
+    @State private var textSendRoute: EcosysSearchRoute?
+    /// Search path chosen in the "Geräte in der Nähe" section.
+    @State private var nearbyRoute: EcosysSearchRoute?
     @State private var isFileImporterPresented = false
     @State private var fileSelectionError: String?
     @State private var pendingOpenURLs: [URL] = []
@@ -166,7 +170,7 @@ struct ContentView: View {
             EcosysSectionLabel("DATEIEN SENDEN")
 
             VStack(alignment: .leading, spacing: 12) {
-                Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte) oder teile eine Datei in einer anderen App über „Teilen“ → „Ecosys“ („Öffnen in“). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt per Bluetooth.")
+                Text("Wähle Dateien aus „Dateien“ (Auf meinem iPhone, iCloud Drive oder andere Orte) oder teile eine Datei in einer anderen App über „Teilen“ → „Ecosys“ („Öffnen in“). Ecosys prüft Größe und SHA-256 und überträgt sie verschlüsselt. Im nächsten Schritt wählst du den Weg aus: Bluetooth oder Netzwerk.")
                     .font(EcosysFont.footnote)
                     .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -186,7 +190,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(EcosysPrimaryButtonStyle())
                 .disabled(isFileSendBusy)
-                .accessibilityHint("Öffnet die Dateiauswahl. Die Dateien werden nur verschlüsselt per Bluetooth übertragen.")
+                .accessibilityHint("Öffnet die Dateiauswahl. Die Dateien werden nur verschlüsselt über den danach gewählten Weg (Bluetooth oder Netzwerk) übertragen.")
 
                 if transferCoordinator.isPreparingFiles {
                     HStack(spacing: 9) {
@@ -488,75 +492,143 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             EcosysSectionLabel("GERÄTE IN DER NÄHE")
 
-            if bluetooth.devices.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right")
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(EcosysTheme.accent)
-                        .symbolEffect(.pulse, isActive: bluetooth.isScanning && !reduceMotion)
-                        .accessibilityHidden(true)
-                    Text(bluetooth.isScanning ? "Suche läuft…" : "Noch keine Geräte gefunden")
-                        .font(EcosysFont.bodyStrong)
-                        .foregroundStyle(ink)
-                    Text("Starte eine Suche und öffne Ecosys auf dem anderen Gerät.")
-                        .font(EcosysFont.footnote)
-                        .foregroundStyle(EcosysTheme.muted)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 26)
-                .padding(.horizontal, 16)
-                .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
-                .accessibilityElement(children: .combine)
-                .transition(.opacity)
-            } else {
-                ForEach(bluetooth.devices) { device in
-                    let isConnected = bluetooth.connectedName == device.name
-                    HStack(spacing: 12) {
-                        EcosysIconTile(symbol: device.icon, tone: isConnected ? .success : .accent, size: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(device.name)
-                                .font(EcosysFont.bodyStrong)
-                                .foregroundStyle(ink)
-                            Text(isConnected ? "Verbunden" : device.detail)
-                                .font(EcosysFont.footnote)
-                                .foregroundStyle(isConnected ? EcosysTheme.success : EcosysTheme.muted)
-                        }
-                        Spacer(minLength: 4)
-                        Button {
-                            tapHaptic()
-                            bluetooth.connect(to: device)
-                        } label: {
-                            Text(isConnected ? "Trennen" : "Verbinden")
-                        }
-                        .buttonStyle(EcosysSecondaryButtonStyle(
-                            cornerRadius: EcosysTheme.innerCorner,
-                            foreground: isConnected ? EcosysTheme.danger : EcosysTheme.accent,
-                            fillsWidth: false
-                        ))
-                        .accessibilityHint(isConnected
-                            ? "Trennt die bestehende Verbindung."
-                            : "Baut eine Verbindung zu \(device.name) auf (WLAN oder Bluetooth).")
-                    }
-                    .padding(13)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
+            // Two separate, side-by-side search buttons. Each starts only its
+            // own discovery path; there is no automatic switch between them.
+            HStack(spacing: 10) {
+                nearbyRouteButton(.bluetooth)
+                nearbyRouteButton(.network)
             }
 
+            if let route = nearbyRoute {
+                let routeDevices = bluetooth.devices(for: route)
+                if routeDevices.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: bluetooth.isScanning(route) ? "dot.radiowaves.left.and.right" : route.symbol)
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(EcosysTheme.accent)
+                            .symbolEffect(.pulse, isActive: bluetooth.isScanning(route) && !reduceMotion)
+                            .accessibilityHidden(true)
+                        Text(bluetooth.isScanning(route) ? "Suche über \(route.title) läuft…" : "Noch keine Geräte über \(route.title) gefunden")
+                            .font(EcosysFont.bodyStrong)
+                            .foregroundStyle(ink)
+                        Text(route == .bluetooth
+                             ? "Öffne Ecosys auf dem anderen Gerät und aktiviere Bluetooth. Tippe dann erneut auf „Bluetooth“."
+                             : "Öffne Ecosys auf dem anderen Gerät im selben Netzwerk. Tippe dann erneut auf „Netzwerk“.")
+                            .font(EcosysFont.footnote)
+                            .foregroundStyle(EcosysTheme.muted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 26)
+                    .padding(.horizontal, 16)
+                    .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+                    .accessibilityElement(children: .combine)
+                    .transition(.opacity)
+                } else {
+                    Text("Über \(route.title) gefunden")
+                        .font(EcosysFont.captionStrong)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .padding(.leading, 3)
+                    ForEach(routeDevices) { device in
+                        let isConnected = bluetooth.activeTransportRoute == route && bluetooth.connectedName == device.name
+                        HStack(spacing: 12) {
+                            EcosysIconTile(symbol: device.icon, tone: isConnected ? .success : .accent, size: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(device.name)
+                                    .font(EcosysFont.bodyStrong)
+                                    .foregroundStyle(ink)
+                                Text(isConnected ? "Verbunden über \(route.title)" : device.detail)
+                                    .font(EcosysFont.footnote)
+                                    .foregroundStyle(isConnected ? EcosysTheme.success : EcosysTheme.muted)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                tapHaptic()
+                                bluetooth.connect(to: device)
+                            } label: {
+                                Text(isConnected ? "Trennen" : "Verbinden")
+                            }
+                            .buttonStyle(EcosysSecondaryButtonStyle(
+                                cornerRadius: EcosysTheme.innerCorner,
+                                foreground: isConnected ? EcosysTheme.danger : EcosysTheme.accent,
+                                fillsWidth: false
+                            ))
+                            .accessibilityHint(isConnected
+                                ? "Trennt die bestehende Verbindung."
+                                : "\(route.connectHint) \(device.name) wird als Zielgerät verwendet.")
+                        }
+                        .padding(13)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            } else {
+                Text("Wähle Bluetooth oder Netzwerk. Ecosys sucht nur über den gewählten Weg und zeigt nur diese Geräte an.")
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .padding(EcosysTheme.cardPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            }
+
+            if let route = nearbyRoute {
+                Button {
+                    tapHaptic()
+                    bluetooth.scan(route)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: bluetooth.isScanning(route) ? "dot.radiowaves.left.and.right" : "magnifyingglass")
+                        Text(bluetooth.isScanning(route) ? "Suche über \(route.title) läuft…" : "Erneut über \(route.title) suchen")
+                    }
+                }
+                .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 19, foreground: ink))
+                .disabled(bluetooth.isScanning(route))
+                .accessibilityHint("Sucht zehn Sekunden lang nur über \(route.title) nach Ecosys-Geräten.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func nearbyRouteButton(_ route: EcosysSearchRoute) -> some View {
+        let selected = nearbyRoute == route
+        let scanning = bluetooth.isScanning(route)
+        if selected {
             Button {
                 tapHaptic()
-                bluetooth.scan()
+                nearbyRoute = route
+                bluetooth.scan(route)
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "magnifyingglass")
-                    Text(bluetooth.isScanning ? "Suche läuft…" : "Geräte suchen")
+                HStack(spacing: 8) {
+                    Image(systemName: scanning ? "dot.radiowaves.left.and.right" : route.symbol)
+                        .accessibilityHidden(true)
+                    Text(scanning ? "\(route.title) sucht…" : route.title)
+                        .lineLimit(1)
                 }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 19))
+            .disabled(scanning)
+            .accessibilityLabel("Suche über \(route.title), ausgewählt")
+            .accessibilityHint("Sucht nur über \(route.title) nach Ecosys-Geräten.")
+        } else {
+            Button {
+                tapHaptic()
+                nearbyRoute = route
+                bluetooth.scan(route)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: scanning ? "dot.radiowaves.left.and.right" : route.symbol)
+                        .accessibilityHidden(true)
+                    Text(route.title)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 19, foreground: ink))
-            .disabled(bluetooth.isScanning)
-            .accessibilityHint("Sucht zehn Sekunden lang nach Ecosys-Geräten in der Nähe.")
+            .disabled(scanning)
+            .accessibilityLabel("Suche über \(route.title)")
+            .accessibilityHint("Sucht nur über \(route.title) nach Ecosys-Geräten.")
         }
     }
 
@@ -698,9 +770,21 @@ struct ContentView: View {
                 }
                 .accessibilityLabel("Sichere Textnachricht")
 
+            Text("Senden über")
+                .font(EcosysFont.section)
+                .tracking(1.0)
+                .foregroundStyle(EcosysTheme.muted)
+            HStack(spacing: 10) {
+                textRouteButton(.bluetooth)
+                textRouteButton(.network)
+            }
+
             Button {
                 tapHaptic()
-                bluetooth.sendText(draftMessage)
+                guard let route = textSendRoute,
+                      route == bluetooth.activeTransportRoute,
+                      bluetooth.canSend else { return }
+                bluetooth.sendText(draftMessage, via: route)
                 draftMessage = ""
             } label: {
                 HStack(spacing: 10) {
@@ -712,12 +796,10 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.sendButtonGradient))
-            .disabled(!bluetooth.canSend || draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityHint("Wird ausschließlich über den authentifizierten, verschlüsselten Noise-Kanal gesendet.")
+            .disabled(!canSendTextViaSelectedRoute || draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityHint("Wird ausschließlich über den gewählten Weg und den authentifizierten, verschlüsselten Noise-Kanal gesendet.")
 
-            Text(bluetooth.canSend
-                 ? "Nachrichten werden verschlüsselt übertragen. Die Zustellung wird vom Gegenüber bestätigt."
-                 : "Erst nach erfolgreicher Noise-XX-Authentifizierung und Freigabe des verschlüsselten Datenkanals möglich.")
+            Text(textSendHint)
                 .font(EcosysFont.caption)
                 .foregroundStyle(EcosysTheme.muted)
                 .padding(.leading, 3)
@@ -873,6 +955,61 @@ struct ContentView: View {
         .accessibilityElement(children: .combine)
     }
 
+    @ViewBuilder
+    private func textRouteButton(_ route: EcosysSearchRoute) -> some View {
+        let selected = textSendRoute == route
+        if selected {
+            Button {
+                tapHaptic()
+                textSendRoute = route
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: route.symbol)
+                        .accessibilityHidden(true)
+                    Text(route.title)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 15))
+            .accessibilityLabel("Text senden über \(route.title), ausgewählt")
+        } else {
+            Button {
+                tapHaptic()
+                textSendRoute = route
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: route.symbol)
+                        .accessibilityHidden(true)
+                    Text(route.title)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 15, foreground: ink))
+            .accessibilityLabel("Text senden über \(route.title)")
+            .accessibilityHint("Wählt \(route.title) als Sendeweg für Textnachrichten.")
+        }
+    }
+
+    private var canSendTextViaSelectedRoute: Bool {
+        guard let route = textSendRoute else { return false }
+        return bluetooth.canSend && bluetooth.activeTransportRoute == route
+    }
+
+    private var textSendHint: String {
+        guard let route = textSendRoute else {
+            return "Wähle Bluetooth oder Netzwerk als Sendeweg. Ecosys entscheidet nicht automatisch."
+        }
+        if bluetooth.canSend && bluetooth.activeTransportRoute == route {
+            return "Sichere Verbindung über \(route.title) aktiv. Nachrichten werden verschlüsselt übertragen. Die Zustellung wird vom Gegenüber bestätigt."
+        }
+        if bluetooth.canSend {
+            return "Die aktive Verbindung nutzt einen anderen Weg. Wähle den passenden Weg oder verbinde dich über \(route.title)."
+        }
+        return "Erst nach erfolgreicher Noise-XX-Authentifizierung über \(route.title) und Freigabe des verschlüsselten Datenkanals möglich."
+    }
+
     private var statusTone: EcosysTone {
         if bluetooth.canSend { return .success }
         if bluetooth.isTransportConnected { return .warning }
@@ -882,7 +1019,7 @@ struct ContentView: View {
     private var statusTitle: String {
         if bluetooth.isNoiseAuthenticated { return "Noise-XX authentifiziert · App-Daten gesperrt" }
         if bluetooth.isTransportConnected { return "Verbunden · sicherer Kanal fehlt" }
-        return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit – WLAN möglich"
+        return bluetooth.isReady ? "Bereit" : "Bluetooth nicht bereit – Netzwerk möglich"
     }
 
     private func tapHaptic() {

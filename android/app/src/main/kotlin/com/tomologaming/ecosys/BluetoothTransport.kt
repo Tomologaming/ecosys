@@ -25,7 +25,7 @@ class BluetoothTransport internal constructor(
     private val requestPairingApproval: (String) -> Boolean,
     private val onMessageReceived: (ByteArray) -> Unit = {},
     private val onPeerAuthenticated: (String) -> Unit = {}
-) {
+) : EcosysTransport {
     companion object {
         val SERVICE_UUID: UUID = UUID.fromString("6e6f4d4f-0001-4d4f-4d4f-45434f595300")
     }
@@ -37,24 +37,26 @@ class BluetoothTransport internal constructor(
     @Volatile private var secureSession: NativeNoise.SecureSession? = null
     private val writeLock = Any()
 
-    @Volatile var peerName: String? = null
+    override val path: TransportPath = TransportPath.BLUETOOTH
+
+    @Volatile override var peerName: String? = null
         private set
 
     /** Noise-bound `noise-...` ID of the authenticated peer; cleared when the session ends. */
-    @Volatile var authenticatedPeerDeviceId: String? = null
+    @Volatile override var authenticatedPeerDeviceId: String? = null
         private set
 
-    val isConnected: Boolean
+    override val isConnected: Boolean
         get() = socket?.isConnected == true
 
-    val securityState: SecureSessionGate.State
+    override val securityState: SecureSessionGate.State
         get() = sessionGate.state
 
-    val canSendSecurePayload: Boolean
+    override val canSendSecurePayload: Boolean
         get() = sessionGate.canExchangeApplicationData && secureSession != null && isConnected
 
     @SuppressLint("MissingPermission")
-    fun startServer() {
+    override fun startServer() {
         if (running) return
         running = true
         thread(name = "ecosys-bt-server", isDaemon = true) {
@@ -117,8 +119,10 @@ class BluetoothTransport internal constructor(
                 val core = checkNotNull(noiseCore) { "Rust Noise core is unavailable." }
                 val identity = checkNotNull(noiseIdentity) { "Protected Noise identity is unavailable." }
                 val store = checkNotNull(identityStore) { "Noise trust storage is unavailable." }
-                val established = NoiseRfcommHandshake.run(
-                    socket = connected,
+                val established = NoiseRfcommHandshake.runStream(
+                    rawInput = connected.inputStream,
+                    rawOutput = connected.outputStream,
+                    closeTransport = { runCatching { connected.close() } },
                     initiator = initiator,
                     core = core,
                     identity = identity,
@@ -199,7 +203,7 @@ class BluetoothTransport internal constructor(
     }
 
     /** Sends one opaque protocol payload through the authorized Rust Noise frame API. */
-    fun sendSecurePayload(payload: ByteArray, outgoingTextId: String? = null): Boolean {
+    override fun sendSecurePayload(payload: ByteArray, outgoingTextId: String?): Boolean {
         if (!sessionGate.canExchangeApplicationData) {
             onState(SecureSessionGate.BLOCKED_REASON)
             return false
@@ -240,7 +244,7 @@ class BluetoothTransport internal constructor(
         secureSession = null
     }
 
-    fun disconnect() {
+    override fun disconnect() {
         sessionGate.onDisconnected()
         closeSession()
         runCatching { socket?.close() }
@@ -250,7 +254,7 @@ class BluetoothTransport internal constructor(
         if (running) onState("Verbindung getrennt")
     }
 
-    fun close() {
+    override fun close() {
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null

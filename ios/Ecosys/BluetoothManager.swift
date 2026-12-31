@@ -4,6 +4,34 @@ import Network
 import UIKit
 import Combine
 
+/// Explicit discovery and send path selected by the user. There is no automatic
+/// fallback between Bluetooth and the local network.
+enum EcosysSearchRoute: String, CaseIterable, Equatable {
+    case bluetooth
+    case network
+
+    var title: String {
+        switch self {
+        case .bluetooth: return "Bluetooth"
+        case .network: return "Netzwerk"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .bluetooth: return "antenna.radiowaves.left.and.right"
+        case .network: return "wifi"
+        }
+    }
+
+    var connectHint: String {
+        switch self {
+        case .bluetooth: return "Baut eine Verbindung per Bluetooth Low Energy auf."
+        case .network: return "Baut eine Verbindung im selben lokalen Netzwerk auf."
+        }
+    }
+}
+
 struct EcosysDevice: Identifiable {
     let id: UUID
     let name: String
@@ -12,6 +40,12 @@ struct EcosysDevice: Identifiable {
     let peripheral: CBPeripheral?
     let lanHost: String?
     let lanPort: UInt16?
+
+    /// Path that discovered this device. Used to keep search results and the
+    /// explicit send path strictly separated.
+    var route: EcosysSearchRoute {
+        lanHost != nil ? .network : .bluetooth
+    }
 
     init(peripheral: CBPeripheral, name: String, detail: String, icon: String) {
         self.id = peripheral.identifier
@@ -65,10 +99,31 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// UserDefaults key holding the encoded history, the same document the other clients keep.
     static let peersKey = "knownPeers"
 
-    @Published var devices: [EcosysDevice] = []
+    @Published private(set) var bluetoothDevices: [EcosysDevice] = []
+    @Published private(set) var networkDevices: [EcosysDevice] = []
     @Published var status = "Bluetooth wird initialisiert…"
     @Published var lastMessage: String?
-    @Published var isScanning = false
+    @Published private(set) var isScanningBluetooth = false
+    @Published private(set) var isScanningNetwork = false
+
+    /// Combined view for status/animations. Search results stay separated in
+    /// `bluetoothDevices` and `networkDevices`.
+    var devices: [EcosysDevice] { bluetoothDevices + networkDevices }
+    var isScanning: Bool { isScanningBluetooth || isScanningNetwork }
+
+    func devices(for route: EcosysSearchRoute) -> [EcosysDevice] {
+        switch route {
+        case .bluetooth: return bluetoothDevices
+        case .network: return networkDevices
+        }
+    }
+
+    func isScanning(_ route: EcosysSearchRoute) -> Bool {
+        switch route {
+        case .bluetooth: return isScanningBluetooth
+        case .network: return isScanningNetwork
+        }
+    }
     @Published private(set) var isReady = false
     @Published private(set) var connectedName: String?
     @Published private(set) var hasPeerSubscriber = false
@@ -147,6 +202,13 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// True while a WLAN/LAN connection is being established or active.
     var isLANTransportActive: Bool {
         transportMode == .lan || lanConnection != nil
+    }
+
+    /// Path of the active transport, or nil when no transport is connected.
+    var activeTransportRoute: EcosysSearchRoute? {
+        if lanConnection != nil || transportMode == .lan { return .network }
+        if isTransportConnected { return .bluetooth }
+        return nil
     }
 
     private let peerStore: KnownPeers
@@ -234,7 +296,8 @@ final class BluetoothManager: NSObject, ObservableObject {
     private var lanWriteInFlight = false
     private var lanConnectTimeout: DispatchWorkItem?
     private let maximumQueuedLANWriteBytes = 512 * 1024
-    private var scanGeneration = 0
+    private var bluetoothScanGeneration = 0
+    private var networkScanGeneration = 0
 
     /// The main app uses state restoration identifiers for background BLE.
     /// The Share Extension runs foreground-only and opts out so both processes
@@ -278,15 +341,14 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     // MARK: - Scanning
 
-    private func beginSearch(serviceFiltered: Bool) {
-        devices.removeAll()
-        isScanning = true
-        scanGeneration += 1
-        let generation = scanGeneration
-        lanListener?.start()
-        status = serviceFiltered ? "Suche nach Ecosys-Geräten in der Nähe…" : "Suche nach Ecosys-Geräten…"
-        // WLAN discovery runs in parallel and also works when Bluetooth is off.
-        scanLAN(generation: generation, allowRetry: true)
+    /// Starts only the Bluetooth (BLE) discovery path. It never searches the
+    /// local network and never clears the network search results.
+    private func beginBluetoothSearch(serviceFiltered: Bool) {
+        bluetoothDevices.removeAll()
+        isScanningBluetooth = true
+        bluetoothScanGeneration += 1
+        let generation = bluetoothScanGeneration
+        status = "Suche per Bluetooth nach Ecosys-Geräten…"
         if central.state == .poweredOn {
             scanUsesServiceFilter = serviceFiltered
             central.stopScan()
@@ -298,74 +360,136 @@ final class BluetoothManager: NSObject, ObservableObject {
             ])
         } else {
             scanUsesServiceFilter = false
-            status = "Bluetooth nicht verfügbar – Suche per WLAN…"
+            isScanningBluetooth = false
+            status = "Bluetooth ist ausgeschaltet oder nicht verfügbar."
+            return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self, self.isScanning, self.scanGeneration == generation else { return }
-            self.stopScan()
+            guard let self, self.isScanningBluetooth, self.bluetoothScanGeneration == generation else { return }
+            self.stopBluetoothSearch()
         }
     }
 
-    /// Probes the local network and lists WLAN entries before Bluetooth entries,
-    /// so a fast local peer is not hidden behind its slow BLE advertisement.
+    /// Starts only the local-network discovery path. It also works while
+    /// Bluetooth is off and never clears the Bluetooth search results.
+    private func beginNetworkSearch() {
+        networkDevices.removeAll()
+        isScanningNetwork = true
+        networkScanGeneration += 1
+        let generation = networkScanGeneration
+        lanListener?.start()
+        status = "Suche im selben Netzwerk nach Ecosys-Geräten…"
+        scanLAN(generation: generation, allowRetry: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
+            self.stopNetworkSearch()
+        }
+    }
+
+    /// Probes the local IPv4 subnet and stores only network results in
+    /// `networkDevices`, so Bluetooth results can never leak into this list.
     private func scanLAN(generation: Int, allowRetry: Bool) {
         LANDiscovery.scan { [weak self] peers in
-            guard let self, self.isScanning, self.scanGeneration == generation else { return }
+            guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
             var added = false
             for peer in peers {
-                if self.devices.contains(where: { $0.lanHost == peer.host && $0.lanPort == peer.port }) {
+                if self.networkDevices.contains(where: { $0.lanHost == peer.host && $0.lanPort == peer.port }) {
                     continue
                 }
-                self.devices.append(EcosysDevice(
+                self.networkDevices.append(EcosysDevice(
                     lanHost: peer.host,
                     lanPort: peer.port,
                     name: peer.name,
-                    detail: "WLAN · schnelles lokales Netz"
+                    detail: "Netzwerk · gleiches lokales Netz"
                 ))
                 added = true
             }
             if added {
-                // Stable partition: WLAN first, Bluetooth entries keep their order.
-                let wlan = self.devices.filter { $0.lanHost != nil }
-                let bluetooth = self.devices.filter { $0.lanHost == nil }
-                self.devices = wlan + bluetooth
-                self.status = "\(self.devices.count) Gerät(e) gefunden"
+                self.status = "\(self.networkDevices.count) Gerät(e) im Netzwerk gefunden"
             }
             // The first scan can coincide with the iOS local-network permission
             // prompt. If nothing was found, probe once more while the search runs.
             if allowRetry && peers.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    guard let self, self.isScanning, self.scanGeneration == generation else { return }
+                    guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
                     self.scanLAN(generation: generation, allowRetry: false)
                 }
             }
         }
     }
 
-    func scan() {
-        beginSearch(serviceFiltered: false)
+    /// Public explicit Bluetooth search (main app).
+    func scanBluetooth() {
+        beginBluetoothSearch(serviceFiltered: false)
     }
 
-    /// Service-filtered BLE scan used while a share-sheet transfer is active,
-    /// with a parallel WLAN/LAN scan for the fast local-network path.
-    func scanForTransfer() {
-        beginSearch(serviceFiltered: true)
+    /// Public explicit network search (main app).
+    func scanNetwork() {
+        beginNetworkSearch()
     }
 
+    func scan(_ route: EcosysSearchRoute) {
+        switch route {
+        case .bluetooth: scanBluetooth()
+        case .network: scanNetwork()
+        }
+    }
+
+    /// Explicit route-bound search used while a transfer/send flow is active.
+    /// Bluetooth uses the service-filtered BLE scan; network uses LAN discovery.
+    func scanForTransfer(_ route: EcosysSearchRoute) {
+        switch route {
+        case .bluetooth: beginBluetoothSearch(serviceFiltered: true)
+        case .network: beginNetworkSearch()
+        }
+    }
+
+    private func stopBluetoothSearch() {
+        if central.state == .poweredOn {
+            central.stopScan()
+        }
+        isScanningBluetooth = false
+        bluetoothScanGeneration += 1
+        finishSearchStatusIfIdle()
+    }
+
+    private func stopNetworkSearch() {
+        isScanningNetwork = false
+        networkScanGeneration += 1
+        finishSearchStatusIfIdle()
+    }
+
+    private func finishSearchStatusIfIdle() {
+        guard !isScanningBluetooth, !isScanningNetwork, connected == nil, lanConnection == nil else { return }
+        if bluetoothDevices.isEmpty && networkDevices.isEmpty {
+            status = "Keine Ecosys-Geräte gefunden"
+        } else if networkDevices.isEmpty {
+            status = "\(bluetoothDevices.count) Gerät(e) per Bluetooth gefunden"
+        } else if bluetoothDevices.isEmpty {
+            status = "\(networkDevices.count) Gerät(e) im Netzwerk gefunden"
+        } else {
+            status = "\(bluetoothDevices.count) per Bluetooth, \(networkDevices.count) im Netzwerk gefunden"
+        }
+    }
+
+    /// Stops both discovery paths. Results already found stay in their lists.
     func stopScan() {
         if central.state == .poweredOn {
             central.stopScan()
         }
-        isScanning = false
-        scanGeneration += 1
-        if connected == nil {
-            status = devices.isEmpty ? "Keine Ecosys-Geräte gefunden" : "\(devices.count) Gerät(e) gefunden"
-        }
+        isScanningBluetooth = false
+        isScanningNetwork = false
+        bluetoothScanGeneration += 1
+        networkScanGeneration += 1
+        finishSearchStatusIfIdle()
     }
 
     // MARK: - Connection
 
     func connect(to device: EcosysDevice) {
+        // Connecting stops both discovery paths; the device's own transport is
+        // selected by its discovered path (LAN host or BLE peripheral).
+        if isScanning { stopScan() }
         if let host = device.lanHost, let port = device.lanPort {
             connectLAN(host: host, port: port, name: device.name)
             return
@@ -471,9 +595,15 @@ final class BluetoothManager: NSObject, ObservableObject {
         }
     }
 
-    func sendText(_ text: String) {
+    /// Sends a text message only over the explicitly chosen route. Sending is
+    /// rejected when the active secure connection uses the other route.
+    func sendText(_ text: String, via route: EcosysSearchRoute) {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        guard activeTransportRoute == route else {
+            status = "Senden über \(route.title) nicht möglich: Die aktive Verbindung nutzt einen anderen Weg."
+            return
+        }
         guard canSend, secureNoiseSession != nil else {
             status = "Sicherer Kanal nicht verfügbar; Nachricht wurde nicht gesendet."
             return
@@ -1001,9 +1131,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             return
         }
         if isScanning {
-            if central.state == .poweredOn { central.stopScan() }
-            isScanning = false
-            scanGeneration += 1
+            stopScan()
         }
         resetNoiseState()
         transportMode = .lan
@@ -1447,10 +1575,10 @@ extension BluetoothManager: CBCentralManagerDelegate {
         switch central.state {
         case .poweredOn:
             isReady = true
-            status = "Bluetooth bereit"
+            if !isScanningNetwork { status = "Bluetooth bereit" }
         case .poweredOff:
             isReady = false
-            status = "Bluetooth ist ausgeschaltet"
+            if !isScanningNetwork { status = "Bluetooth ist ausgeschaltet" }
         case .unauthorized:
             isReady = false
             status = "Bluetooth-Berechtigung fehlt – bitte in Einstellungen erlauben"
@@ -1465,7 +1593,8 @@ extension BluetoothManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard devices.first(where: { $0.id == peripheral.identifier }) == nil else { return }
+        guard isScanningBluetooth else { return }
+        guard bluetoothDevices.first(where: { $0.id == peripheral.identifier }) == nil else { return }
 
         let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
         let hasEcosysService = advertisedServices.contains(Self.serviceUUID)
@@ -1482,7 +1611,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
         // their overflow advertisement may omit the service UUID and local name.
         guard hasEcosysService || hasEcosysName || scanUsesServiceFilter else { return }
 
-        devices.append(EcosysDevice(
+        bluetoothDevices.append(EcosysDevice(
             peripheral: peripheral,
             name: name,
             detail: "Bluetooth Low Energy",
@@ -1550,7 +1679,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
         }
         if let services = dict[CBCentralManagerRestoredStateScanServicesKey] as? [CBUUID] {
             scanUsesServiceFilter = services.contains(Self.serviceUUID)
-            isScanning = !services.isEmpty
+            isScanningBluetooth = !services.isEmpty
         }
     }
 }

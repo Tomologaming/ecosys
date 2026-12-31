@@ -194,7 +194,7 @@ final class ShareViewController: UIViewController {
         statusLabel.numberOfLines = 0
         statusLabel.textAlignment = .center
 
-        hintLabel.text = "Kleine Übertragung direkt im Filesheet per Bluetooth: maximal \(limits.maxItems) Inhalte, \(formatLimit(limits.maxFileBytes)) pro Datei und \(formatLimit(limits.maxTotalBytes)) gesamt. Die Ecosys-App muss nicht geöffnet werden."
+        hintLabel.text = "Kleine Übertragung direkt im Filesheet per Bluetooth oder im selben Netzwerk: maximal \(limits.maxItems) Inhalte, \(formatLimit(limits.maxFileBytes)) pro Datei und \(formatLimit(limits.maxTotalBytes)) gesamt. Die Ecosys-App muss nicht geöffnet werden."
         hintLabel.font = scaledFont(.footnote, size: 12, weight: .medium)
         hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textColor = EcosysTheme.mutedColor
