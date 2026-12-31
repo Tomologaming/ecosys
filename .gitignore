@@ -1,5 +1,9 @@
 # Local agent/tooling scratch space
 .freebuff/
+.webtmp/
+
+# Website browser-module tooling dependencies (install with npm install)
+website/web/tools/node_modules/
 
 # .NET
 bin/
