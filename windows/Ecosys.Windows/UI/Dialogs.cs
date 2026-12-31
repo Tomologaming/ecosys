@@ -873,9 +873,12 @@ internal sealed class SendTargetDialog : EcosysDialog
             ? $"Keine Geräte über {pathLabel} gefunden."
             : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} über {pathLabel} gefunden – wähle eines aus.";
         devicePanel.SuspendLayout();
-        foreach (Control control in devicePanel.Controls)
-            control.Dispose();
+        // Disposing a control removes it from Controls, so iterate over a copy;
+        // otherwise every second control is skipped and never disposed.
+        var previous = devicePanel.Controls.Cast<Control>().ToArray();
         devicePanel.Controls.Clear();
+        foreach (var control in previous)
+            control.Dispose();
 
         if (devices.Count == 0)
         {
