@@ -49,6 +49,7 @@ Web Bluetooth bridge remains local-only.
 ### Design
 
 - [ ] Einheitliches plattformübergreifendes Designsystem
+- [x] iOS-Designupdate passend zum Windows-Client und zur Android-App: gemeinsame Design-Tokens in `ios/Ecosys/EcosysTheme.swift` (dunkles Grün/Mint, Glas-Karten, Mint-Primär- und Teal-Send-Buttons, semantische Warn-/Fehlerfarben, heller und dunkler Modus), Typografie mit Dynamic Type (`EcosysFont`), gemeinsame Komponenten (Abschnitts-Labels, Banner, Icon-Kacheln, Button-Stile), Übergänge und Animationen mit Rücksicht auf „Bewegung reduzieren“, VoiceOver-Labels und Mindest-Touchziele für App, Share Extension und Live Activity (Quellcode umgesetzt; Xcode-/CI-Build und Sichtprüfung ausstehend)
 - [ ] Pairing-, Sicherheits- und Verbindungszustände visuell ausarbeiten
 - [ ] Accessibility, Ladezustände und Fehlermeldungen prüfen
 

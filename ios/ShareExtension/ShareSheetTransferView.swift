@@ -1,19 +1,19 @@
 import SwiftUI
 
 /// Compact transfer view shown inside the Share Extension ("Filesheet").
-/// Adaptive light/dark design, standard materials only (no app-only helpers,
-/// no Live Activity, no App Group). Runs the whole transfer in the foreground:
+/// Adaptive emerald/mint glass design matching the main app, the Windows client
+/// and the Android app. Standard materials only (no app-only helpers, no Live
+/// Activity, no App Group). Runs the whole transfer in the foreground:
 /// device list → SAS (unknown/expired devices) → big „Jetzt teilen“ button →
 /// progress with warning.
 @MainActor
 struct ShareSheetTransferView: View {
     @ObservedObject private var model: ShareSheetTransferModel
     @ObservedObject private var bluetooth: BluetoothManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let ink = EcosysTheme.ink
-    private let blue = EcosysTheme.blue
-    private let green = EcosysTheme.green
-    private let orange = EcosysTheme.orange
+    private let accent = EcosysTheme.accent
 
     init(model: ShareSheetTransferModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -24,17 +24,17 @@ struct ShareSheetTransferView: View {
         ZStack {
             background
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 16) {
                     header
                     filesCard
                     content
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, EcosysTheme.screenPadding)
                 .padding(.top, 16)
                 .padding(.bottom, 28)
             }
         }
-        .tint(blue)
+        .tint(accent)
         .onChange(of: model.phase) { _, newPhase in
             switch newPhase {
             case .completed:
@@ -47,84 +47,123 @@ struct ShareSheetTransferView: View {
                 break
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: model.phase)
     }
 
     // MARK: - Background and header
 
     private var background: some View {
-        LinearGradient(
-            colors: EcosysTheme.backgroundGradient,
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        ZStack {
+            LinearGradient(
+                colors: EcosysTheme.backgroundGradient,
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Circle()
+                .fill(EcosysTheme.accentStrong.opacity(0.18))
+                .frame(width: 260, height: 260)
+                .blur(radius: 70)
+                .offset(x: 140, y: -260)
+            Circle()
+                .fill(EcosysTheme.teal.opacity(0.14))
+                .frame(width: 240, height: 240)
+                .blur(radius: 70)
+                .offset(x: -150, y: 220)
+        }
         .ignoresSafeArea()
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(blue)
-                Text("Ecosys")
-                    .font(.system(size: 25, weight: .bold, design: .rounded))
-                    .foregroundStyle(ink)
-                Spacer(minLength: 0)
-                if case .transferring = model.phase {
-                    Text("\(model.percent) %")
-                        .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(blue)
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "point.3.connected.trianglepath.dotted")
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 46, height: 46)
+                .background(
+                    Color(uiColor: EcosysTheme.accentSurfaceColor),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
                 }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Ecosys")
+                    .font(EcosysFont.title)
+                    .foregroundStyle(ink)
+                Text("PRIVAT. DIREKT. DEINS. · FILESHEET-TRANSFER")
+                    .font(EcosysFont.section)
+                    .tracking(1.2)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("PRIVAT. DIREKT. DEINS. · FILESHEET-TRANSFER")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(ink.opacity(0.58))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if case .transferring = model.phase {
+                Text("\(model.percent) %")
+                    .font(EcosysFont.headline.monospacedDigit())
+                    .foregroundStyle(accent)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Color(uiColor: EcosysTheme.accentSurfaceColor),
+                        in: Capsule()
+                    )
+                    .accessibilityLabel("Fortschritt \(model.percent) Prozent")
+            }
         }
     }
 
     // MARK: - Files overview
 
     private var filesCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(model.manifest.items.count == 1 ? "1 DATEI" : "\(model.manifest.items.count) DATEIEN")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.section)
+                    .tracking(1.2)
+                    .foregroundStyle(EcosysTheme.muted)
                 Spacer(minLength: 0)
                 Text(formatBytes(model.totalBytes))
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.captionStrong.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
             }
             ForEach(Array(model.manifest.items.prefix(4)), id: \.id) { item in
                 HStack(spacing: 8) {
                     Image(systemName: "doc.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(blue)
+                        .font(EcosysFont.captionStrong)
+                        .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                     Text(item.fileName)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(EcosysFont.bodyMedium)
                         .foregroundStyle(ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 0)
                     Text(formatBytes(item.byteCount))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(ink.opacity(0.55))
+                        .font(EcosysFont.caption.monospacedDigit())
+                        .foregroundStyle(EcosysTheme.muted)
                 }
+                .accessibilityElement(children: .combine)
             }
             if model.manifest.items.count > 4 {
                 Text("… und \(model.manifest.items.count - 4) weitere")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.captionMedium)
+                    .foregroundStyle(EcosysTheme.muted)
             }
             if let item = model.manifest.items.first, model.manifest.items.count == 1 {
                 Text("SHA-256 \(item.sha256.prefix(16))…")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(ink.opacity(0.45))
+                    .font(EcosysFont.monoSmall)
+                    .foregroundStyle(EcosysTheme.faint)
+                    .textSelection(.enabled)
             }
         }
-        .padding(13)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 18)
+        .liquidGlass(cornerRadius: 18)
     }
 
     // MARK: - Phases
@@ -146,7 +185,7 @@ struct ShareSheetTransferView: View {
             resultCard(
                 title: "Transfer abgeschlossen",
                 symbol: "checkmark.shield.fill",
-                color: green,
+                tone: .success,
                 message: model.detailText ?? "Alle Dateien wurden verifiziert übertragen.",
                 primaryTitle: "Fertig",
                 primaryAction: { model.requestDone() }
@@ -157,7 +196,7 @@ struct ShareSheetTransferView: View {
             resultCard(
                 title: "Transfer abgebrochen",
                 symbol: "xmark.circle.fill",
-                color: orange,
+                tone: .warning,
                 message: model.detailText ?? "Es wurde keine Datei als erfolgreich übertragen markiert.",
                 primaryTitle: "Schließen",
                 primaryAction: { model.requestDone() }
@@ -166,27 +205,28 @@ struct ShareSheetTransferView: View {
     }
 
     private var scanningCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "wifi")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(blue)
-                    .frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                EcosysIconTile(
+                    symbol: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "wifi",
+                    tone: .accent,
+                    size: 42
+                )
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Gerät auswählen")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(EcosysFont.headline)
                         .foregroundStyle(ink)
                     Text("Wähle das Ecosys-Gerät in der Nähe (WLAN oder Bluetooth) aus. Der Sicherheitscode erscheint nur bei neuen oder länger nicht bestätigten Geräten.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.65))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
             if !bluetooth.status.isEmpty {
                 Text(bluetooth.status)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ink.opacity(0.52))
+                    .font(EcosysFont.monoSmall)
+                    .foregroundStyle(EcosysTheme.faint)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -194,8 +234,8 @@ struct ShareSheetTransferView: View {
                 Text(bluetooth.isScanning
                      ? "Suche nach Ecosys-Geräten im WLAN und per Bluetooth… Öffne Ecosys auf dem anderen Gerät."
                      : (bluetooth.isReady ? "Noch kein Ecosys-Gerät gefunden. Tippe auf „Erneut suchen“." : "Kein Gerät gefunden. Prüfe WLAN, lokalen Netzwerkzugriff und Bluetooth oder tippe auf „Erneut suchen“."))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ink.opacity(0.6))
+                    .font(EcosysFont.footnoteMedium)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 2)
             } else {
@@ -208,43 +248,67 @@ struct ShareSheetTransferView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: device.icon)
                                     .font(.system(size: 17, weight: .medium))
-                                    .foregroundStyle(blue)
-                                    .frame(width: 38, height: 38)
-                                    .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .foregroundStyle(accent)
+                                    .frame(width: 40, height: 40)
+                                    .background(
+                                        Color(uiColor: EcosysTheme.accentSurfaceColor),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(device.name)
-                                        .font(.system(size: 14, weight: .semibold))
+                                        .font(EcosysFont.bodyStrong)
                                         .foregroundStyle(ink)
                                         .lineLimit(1)
                                     Text(device.detail)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(ink.opacity(0.58))
+                                        .font(EcosysFont.caption)
+                                        .foregroundStyle(EcosysTheme.muted)
                                 }
                                 Spacer(minLength: 0)
                                 Text("Auswählen")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .font(EcosysFont.captionStrong)
+                                    .foregroundStyle(EcosysTheme.onAccent)
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .padding(.vertical, 9)
+                                    .background(
+                                        LinearGradient(
+                                            colors: EcosysTheme.primaryButtonGradient,
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    )
                             }
                             .padding(9)
-                            .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .background(
+                                Color(uiColor: EcosysTheme.cardFillColor),
+                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Wählt \(device.name) als Zielgerät aus.")
                     }
                 }
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     EcosysHaptics.tap()
                     model.rescan()
                 } label: {
-                    secondaryLabel("Erneut suchen", symbol: "arrow.clockwise")
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .accessibilityHidden(true)
+                        Text("Erneut suchen")
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(!bluetooth.isScanning ? blue : ink.opacity(0.38))
+                .buttonStyle(EcosysSecondaryButtonStyle(fillsWidth: false))
                 .disabled(bluetooth.isScanning)
 
                 Spacer(minLength: 0)
@@ -253,84 +317,94 @@ struct ShareSheetTransferView: View {
                     EcosysHaptics.tap()
                     model.requestCancel()
                 } label: {
-                    Text("Abbrechen")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.red)
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 4)
+                    HStack(spacing: 6) {
+                        Image(systemName: "xmark.circle.fill")
+                            .accessibilityHidden(true)
+                        Text("Abbrechen")
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysDestructiveButtonStyle(fillsWidth: false))
             }
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private func connectingCard(name: String) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .top, spacing: 11) {
-                ProgressView()
-                    .tint(blue)
-                    .frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                EcosysIconTile(symbol: "lock.rotation", tone: .accent, size: 42)
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Verbinde mit \(name)")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(EcosysFont.headline)
                         .foregroundStyle(ink)
                         .lineLimit(1)
                     Text(model.detailText ?? "Sichere Verbindung wird aufgebaut…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ink.opacity(0.65))
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer(minLength: 0)
+                ProgressView()
+                    .tint(accent)
             }
             if let error = model.errorMessage, !error.isEmpty {
-                infoPill(error, symbol: "exclamationmark.triangle.fill", color: .red)
+                EcosysBanner(text: error, symbol: "exclamationmark.triangle.fill", tone: .danger)
             }
             Button {
                 EcosysHaptics.tap()
                 model.requestCancel()
             } label: {
-                secondaryLabel("Abbrechen", symbol: "xmark.circle.fill")
-                    .foregroundStyle(.red)
+                secondaryActionLabel("Abbrechen", symbol: "xmark.circle.fill")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysDestructiveButtonStyle())
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
+        .accessibilityElement(children: .contain)
     }
 
     private func sasCard(code: String, deviceName: String) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 8) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(orange)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                EcosysIconTile(symbol: "lock.shield.fill", tone: .warning, size: 42)
                 Text("Sicherheitscode vergleichen")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(EcosysFont.headline)
                     .foregroundStyle(ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("Unbekanntes oder länger nicht bestätigtes Gerät. Vergleiche den Code auf beiden Geräten und tippe nur auf „Code stimmt überein“, wenn beide exakt denselben Code anzeigen.")
-                .font(.system(size: 12))
-                .foregroundStyle(ink.opacity(0.68))
+                .font(EcosysFont.footnote)
+                .foregroundStyle(EcosysTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Text(code)
-                .font(.system(size: 32, weight: .bold, design: .monospaced))
+                .font(EcosysFont.code)
                 .tracking(3)
-                .foregroundStyle(blue)
+                .foregroundStyle(accent)
+                .multilineTextAlignment(.center)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.vertical, 14)
+                .background(
+                    Color(uiColor: EcosysTheme.accentSurfaceColor),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                }
                 .accessibilityLabel("Sicherheitscode \(code)")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Gerät: \(deviceName)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ink.opacity(0.6))
+                    .font(EcosysFont.captionStrong)
+                    .foregroundStyle(EcosysTheme.muted)
                     .lineLimit(1)
                 Text("Erst nach der Bestätigung auf beiden Geräten erscheint der Teilen-Knopf.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.55))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -339,39 +413,33 @@ struct ShareSheetTransferView: View {
                     model.rejectSAS()
                 } label: {
                     Text("Ablehnen")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.red)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(EcosysTheme.cardFillStrong, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: 14))
 
                 Button {
                     EcosysHaptics.tap()
                     model.confirmSAS()
                 } label: {
                     Text("Code stimmt überein")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.primaryButtonGradient, cornerRadius: 14))
             }
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private func readyCard(name: String) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            infoPill(
-                "Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, startet die Übertragung.",
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysBanner(
+                text: "Sicher verbunden mit \(name). Erst wenn du auf „Jetzt teilen“ tippst, startet die Übertragung.",
                 symbol: "checkmark.shield.fill",
-                color: green
+                tone: .success
             )
             Button {
                 EcosysHaptics.impact(.medium)
@@ -379,39 +447,27 @@ struct ShareSheetTransferView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "paperplane.fill")
-                        .font(.system(size: 17, weight: .bold))
+                        .accessibilityHidden(true)
                     Text("Jetzt teilen")
-                        .font(.system(size: 18, weight: .bold))
                     Spacer(minLength: 0)
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(EcosysFont.captionStrong)
+                        .accessibilityHidden(true)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 17)
                 .frame(maxWidth: .infinity)
-                .background(
-                    LinearGradient(
-                        colors: EcosysTheme.primaryButtonGradient,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.sendButtonGradient, cornerRadius: 18))
             .disabled(!bluetooth.canSend)
-            .opacity(bluetooth.canSend ? 1 : 0.5)
+            .accessibilityHint("Startet die verschlüsselte Dateiübertragung an das ausgewählte Gerät.")
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     EcosysHaptics.tap()
                     model.changeDevice()
                 } label: {
-                    secondaryLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
+                    secondaryActionLabel("Anderes Gerät wählen", symbol: "arrow.triangle.2.circlepath")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(blue)
+                .buttonStyle(EcosysSecondaryButtonStyle(fillsWidth: false))
 
                 Spacer(minLength: 0)
 
@@ -419,52 +475,59 @@ struct ShareSheetTransferView: View {
                     EcosysHaptics.tap()
                     model.requestCancel()
                 } label: {
-                    Text("Abbrechen")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.red)
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 4)
+                    HStack(spacing: 6) {
+                        Image(systemName: "xmark.circle.fill")
+                            .accessibilityHidden(true)
+                        Text("Abbrechen")
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysDestructiveButtonStyle(fillsWidth: false))
             }
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private var progressCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            warningBanner("Wichtig: Lass das Filesheet geöffnet, wechsle nicht die App und sperre das Gerät nicht. Sonst bricht die Übertragung ab.")
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysBanner(
+                text: "Wichtig: Lass das Filesheet geöffnet, wechsle nicht die App und sperre das Gerät nicht. Sonst bricht die Übertragung ab.",
+                symbol: "exclamationmark.triangle.fill",
+                tone: .warning
+            )
 
             HStack(alignment: .center, spacing: 10) {
                 Text("Datei wird übertragen")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(EcosysFont.headline)
                     .foregroundStyle(ink)
                 Spacer(minLength: 0)
                 Text("\(model.percent) %")
-                    .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(blue)
+                    .font(EcosysFont.headline.monospacedDigit())
+                    .foregroundStyle(accent)
+                    .contentTransition(.numericText())
             }
 
             ProgressView(value: model.overallProgress)
                 .progressViewStyle(.linear)
-                .tint(blue)
+                .tint(accent)
+                .animation(reduceMotion ? nil : .linear(duration: 0.25), value: model.overallProgress)
 
             HStack {
                 Text("\(formatBytes(model.transferredBytes)) von \(formatBytes(model.totalBytes))")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(ink.opacity(0.62))
+                    .font(EcosysFont.captionMedium.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
                 Spacer(minLength: 0)
             }
 
             if !model.currentFileName.isEmpty {
                 HStack(spacing: 7) {
                     Image(systemName: "doc.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(blue)
+                        .font(EcosysFont.captionStrong)
+                        .foregroundStyle(accent)
+                        .accessibilityHidden(true)
                     Text(model.currentFileName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(EcosysFont.bodyStrong)
                         .foregroundStyle(ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -473,8 +536,8 @@ struct ShareSheetTransferView: View {
 
             if let detail = model.detailText, !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ink.opacity(0.6))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -483,46 +546,50 @@ struct ShareSheetTransferView: View {
                     ForEach(model.itemProgress) { item in
                         HStack(spacing: 7) {
                             Image(systemName: itemSymbol(item.state))
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(EcosysFont.captionStrong)
                                 .foregroundStyle(itemColor(item.state))
                                 .frame(width: 16)
+                                .accessibilityHidden(true)
                             Text(item.fileName)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ink.opacity(item.state == .pending ? 0.55 : 0.85))
+                                .font(EcosysFont.captionMedium)
+                                .foregroundStyle(ink.opacity(item.state == .pending ? 0.6 : 0.92))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 0)
                             Text(itemLabel(item.state))
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(EcosysFont.captionStrong)
                                 .foregroundStyle(itemColor(item.state))
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
-                .padding(10)
-                .background(EcosysTheme.cardFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .padding(11)
+                .background(
+                    Color(uiColor: EcosysTheme.cardFillColor),
+                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                )
             }
 
             Button {
                 EcosysHaptics.tap()
                 model.requestCancel()
             } label: {
-                secondaryLabel("Transfer abbrechen", symbol: "xmark.circle.fill")
-                    .foregroundStyle(.red)
+                secondaryActionLabel("Transfer abbrechen", symbol: "xmark.circle.fill")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysDestructiveButtonStyle())
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private func failedCard(message: String) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            infoPill(message, symbol: "exclamationmark.triangle.fill", color: .red)
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
             if let detail = model.detailText, !detail.isEmpty, !message.contains(detail) {
                 Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ink.opacity(0.65))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.canRetry {
@@ -532,115 +599,70 @@ struct ShareSheetTransferView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.clockwise")
+                            .accessibilityHidden(true)
                         Text("Erneut versuchen")
                     }
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.primaryButtonGradient, cornerRadius: 16))
             }
             Button {
                 EcosysHaptics.tap()
                 model.requestDone()
             } label: {
-                secondaryLabel("Schließen", symbol: "checkmark")
-                    .foregroundStyle(ink.opacity(0.75))
+                secondaryActionLabel("Schließen", symbol: "checkmark")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysSecondaryButtonStyle(foreground: EcosysTheme.ink.opacity(0.85)))
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     private func resultCard(
         title: String,
         symbol: String,
-        color: Color,
+        tone: EcosysTone,
         message: String,
         primaryTitle: String,
         primaryAction: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(color)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                EcosysIconTile(symbol: symbol, tone: tone, size: 42)
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(EcosysFont.headline)
                     .foregroundStyle(ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(message)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.opacity(0.72))
+                .font(EcosysFont.footnoteMedium)
+                .foregroundStyle(EcosysTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
                 EcosysHaptics.tap()
                 primaryAction()
             } label: {
                 Text(primaryTitle)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(EcosysTheme.primaryButtonSolid, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.primaryButtonGradient, cornerRadius: 16))
         }
-        .padding(16)
+        .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shareCard(cornerRadius: 22)
+        .liquidGlass(cornerRadius: 22)
     }
 
     // MARK: - Small components
 
-    private func infoPill(_ text: String, symbol: String, color: Color) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(color)
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.opacity(0.78))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-    }
-
-    private func warningBanner(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(orange)
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ink.opacity(0.82))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(orange.opacity(0.32), lineWidth: 1)
-        }
-    }
-
-    private func secondaryLabel(_ title: String, symbol: String) -> some View {
+    private func secondaryActionLabel(_ title: String, symbol: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .accessibilityHidden(true)
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func itemSymbol(_ state: ShareSheetTransferModel.ItemProgress.State) -> String {
@@ -654,10 +676,10 @@ struct ShareSheetTransferView: View {
 
     private func itemColor(_ state: ShareSheetTransferModel.ItemProgress.State) -> Color {
         switch state {
-        case .pending: return ink.opacity(0.45)
-        case .active: return blue
-        case .completed: return green
-        case .failed: return .red
+        case .pending: return EcosysTheme.faint
+        case .active: return accent
+        case .completed: return EcosysTheme.success
+        case .failed: return EcosysTheme.danger
         }
     }
 
@@ -674,16 +696,5 @@ struct ShareSheetTransferView: View {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter.string(fromByteCount: max(0, bytes))
-    }
-}
-
-private extension View {
-    func shareCard(cornerRadius: CGFloat) -> some View {
-        self
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(EcosysTheme.glassStroke, lineWidth: 1)
-            }
     }
 }

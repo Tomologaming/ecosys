@@ -15,6 +15,10 @@ final class ShareViewController: UIViewController {
 
     private let importContainer = UIView()
     private let gradient = CAGradientLayer()
+    private let glowTop = CAGradientLayer()
+    private let glowBottom = CAGradientLayer()
+    private let scrollView = UIScrollView()
+    private let importCard = UIView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let statusLabel = UILabel()
@@ -46,7 +50,21 @@ final class ShareViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        gradient.frame = importContainer.bounds
+        let bounds = importContainer.bounds
+        gradient.frame = bounds
+        let glowSize = max(bounds.width, bounds.height) * 0.85
+        glowTop.frame = CGRect(
+            x: bounds.maxX - glowSize * 0.62,
+            y: -glowSize * 0.42,
+            width: glowSize,
+            height: glowSize
+        )
+        glowBottom.frame = CGRect(
+            x: -glowSize * 0.45,
+            y: bounds.maxY - glowSize * 0.55,
+            width: glowSize,
+            height: glowSize
+        )
     }
 
     private func applyAppearance() {
@@ -57,6 +75,24 @@ final class ShareViewController: UIViewController {
             EcosysTheme.backgroundMiddleColor.resolvedColor(with: traits).cgColor,
             EcosysTheme.backgroundBottomColor.resolvedColor(with: traits).cgColor
         ]
+        let accent = EcosysTheme.accentStrongColor.resolvedColor(with: traits)
+        glowTop.colors = [accent.withAlphaComponent(0.26).cgColor, accent.withAlphaComponent(0).cgColor]
+        let teal = EcosysTheme.tealColor.resolvedColor(with: traits)
+        glowBottom.colors = [teal.withAlphaComponent(0.20).cgColor, teal.withAlphaComponent(0).cgColor]
+
+        titleLabel.textColor = ink
+        subtitleLabel.textColor = EcosysTheme.mutedColor.resolvedColor(with: traits)
+        statusLabel.textColor = hasShownImportError
+            ? EcosysTheme.dangerColor.resolvedColor(with: traits)
+            : EcosysTheme.inkColor.resolvedColor(with: traits).withAlphaComponent(0.9)
+        hintLabel.textColor = EcosysTheme.mutedColor.resolvedColor(with: traits)
+        cancelButton.setTitleColor(EcosysTheme.dangerColor.resolvedColor(with: traits), for: .normal)
+        cancelButton.backgroundColor = EcosysTheme.dangerSurfaceColor.resolvedColor(with: traits)
+        cancelButton.layer.borderColor = EcosysTheme.dangerLineColor.resolvedColor(with: traits).cgColor
+
+        importCard.backgroundColor = EcosysTheme.cardFillColor.resolvedColor(with: traits)
+        importCard.layer.borderColor = EcosysTheme.glassStrokeColor.resolvedColor(with: traits).cgColor
+        importCard.layer.shadowColor = EcosysTheme.shadowColor.resolvedColor(with: traits).cgColor
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -75,6 +111,17 @@ final class ShareViewController: UIViewController {
 
     // MARK: - Import UI
 
+    private func scaledFont(
+        _ style: UIFont.TextStyle,
+        size: CGFloat,
+        weight: UIFont.Weight,
+        design: UIFontDescriptor.SystemDesign = .rounded
+    ) -> UIFont {
+        let base = UIFont.systemFont(ofSize: size, weight: weight)
+        let rounded = base.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? base
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: rounded)
+    }
+
     private func buildImportInterface() {
         importContainer.frame = view.bounds
         importContainer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -83,66 +130,119 @@ final class ShareViewController: UIViewController {
         gradient.startPoint = CGPoint(x: 0, y: 0)
         gradient.endPoint = CGPoint(x: 1, y: 1)
         importContainer.layer.insertSublayer(gradient, at: 0)
-        applyAppearance()
+
+        glowTop.type = .radial
+        glowTop.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glowTop.endPoint = CGPoint(x: 1, y: 1)
+        glowBottom.type = .radial
+        glowBottom.startPoint = CGPoint(x: 0.5, y: 0.5)
+        glowBottom.endPoint = CGPoint(x: 1, y: 1)
+        importContainer.layer.insertSublayer(glowTop, above: gradient)
+        importContainer.layer.insertSublayer(glowBottom, above: glowTop)
+
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        importContainer.addSubview(scrollView)
+
+        importCard.translatesAutoresizingMaskIntoConstraints = false
+        importCard.layer.cornerRadius = 26
+        importCard.layer.cornerCurve = .continuous
+        importCard.layer.borderWidth = 1
+        importCard.layer.shadowRadius = 20
+        importCard.layer.shadowOpacity = 1
+        importCard.layer.shadowOffset = CGSize(width: 0, height: 10)
+        scrollView.addSubview(importCard)
 
         let icon = UIImageView(image: UIImage(systemName: "point.3.connected.trianglepath.dotted"))
         icon.tintColor = blue
         icon.contentMode = .scaleAspectFit
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        icon.isAccessibilityElement = false
 
         titleLabel.text = "Ecosys"
-        titleLabel.font = .systemFont(ofSize: 26, weight: .bold)
+        titleLabel.font = scaledFont(.title1, size: 26, weight: .bold)
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = ink
+        titleLabel.accessibilityTraits = .header
 
         let titleRow = UIStackView(arrangedSubviews: [icon, titleLabel])
-        titleRow.axis = .horizontal
+        titleRow.axis = .vertical
         titleRow.alignment = .center
-        titleRow.spacing = 8
+        titleRow.spacing = 10
 
         subtitleLabel.attributedText = NSAttributedString(
             string: "PRIVAT. DIREKT. DEINS. · FILESHEET-TRANSFER",
             attributes: [.kern: 1.2]
         )
-        subtitleLabel.font = .systemFont(ofSize: 10, weight: .bold)
-        subtitleLabel.textColor = ink.withAlphaComponent(0.6)
+        subtitleLabel.font = scaledFont(.caption2, size: 11, weight: .bold)
+        subtitleLabel.adjustsFontForContentSizeCategory = true
+        subtitleLabel.textColor = EcosysTheme.mutedColor
+        subtitleLabel.numberOfLines = 0
+        subtitleLabel.textAlignment = .center
 
         spinner.color = blue
+        spinner.accessibilityLabel = "Inhalte werden vorbereitet"
         spinner.startAnimating()
 
         statusLabel.text = "Inhalte werden vorbereitet …"
-        statusLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        statusLabel.textColor = ink.withAlphaComponent(0.82)
+        statusLabel.font = scaledFont(.subheadline, size: 15, weight: .semibold)
+        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.textColor = ink.withAlphaComponent(0.9)
         statusLabel.numberOfLines = 0
         statusLabel.textAlignment = .center
 
         hintLabel.text = "Kleine Übertragung direkt im Filesheet per Bluetooth: maximal \(limits.maxItems) Inhalte, \(formatLimit(limits.maxFileBytes)) pro Datei und \(formatLimit(limits.maxTotalBytes)) gesamt. Die Ecosys-App muss nicht geöffnet werden."
-        hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        hintLabel.textColor = ink.withAlphaComponent(0.55)
+        hintLabel.font = scaledFont(.footnote, size: 12, weight: .medium)
+        hintLabel.adjustsFontForContentSizeCategory = true
+        hintLabel.textColor = EcosysTheme.mutedColor
         hintLabel.numberOfLines = 0
         hintLabel.textAlignment = .center
 
         cancelButton.setTitle("Abbrechen", for: .normal)
         cancelButton.setTitleColor(.systemRed, for: .normal)
-        cancelButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
+        cancelButton.titleLabel?.font = scaledFont(.callout, size: 15, weight: .semibold)
+        cancelButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 176).isActive = true
+        cancelButton.layer.cornerRadius = 14
+        cancelButton.layer.cornerCurve = .continuous
+        cancelButton.layer.borderWidth = 1
         cancelButton.addTarget(self, action: #selector(closeWithoutTransfer), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [titleRow, subtitleLabel, spinner, statusLabel, hintLabel, cancelButton])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 12
-        stack.setCustomSpacing(4, after: titleRow)
+        stack.setCustomSpacing(2, after: titleRow)
         stack.setCustomSpacing(18, after: subtitleLabel)
-        stack.setCustomSpacing(8, after: spinner)
+        stack.setCustomSpacing(10, after: spinner)
         stack.setCustomSpacing(22, after: hintLabel)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        importContainer.addSubview(stack)
+        importCard.addSubview(stack)
+        // Centre the card while it fits, and let the scroll view scroll when
+        // Dynamic Type makes the card taller than the sheet.
+        let centerY = importCard.centerYAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerYAnchor)
+        centerY.priority = .defaultLow
         NSLayoutConstraint.activate([
-            stack.centerYAnchor.constraint(equalTo: importContainer.centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: importContainer.leadingAnchor, constant: 28),
-            stack.trailingAnchor.constraint(equalTo: importContainer.trailingAnchor, constant: -28)
+            scrollView.topAnchor.constraint(equalTo: importContainer.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: importContainer.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: importContainer.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: importContainer.bottomAnchor),
+            importCard.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 22),
+            importCard.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -22),
+            importCard.topAnchor.constraint(greaterThanOrEqualTo: scrollView.contentLayoutGuide.topAnchor, constant: 24),
+            importCard.bottomAnchor.constraint(lessThanOrEqualTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            centerY,
+            stack.topAnchor.constraint(equalTo: importCard.topAnchor, constant: 24),
+            stack.leadingAnchor.constraint(equalTo: importCard.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: importCard.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: importCard.bottomAnchor, constant: -22)
         ])
+        applyAppearance()
     }
 
     private func formatLimit(_ bytes: Int64) -> String {
@@ -265,9 +365,10 @@ final class ShareViewController: UIViewController {
         importedItems = []
         totalImportedBytes = 0
         statusLabel.text = error
-        statusLabel.textColor = .systemRed
+        statusLabel.textColor = EcosysTheme.dangerColor.resolvedColor(with: traitCollection)
         cancelButton.setTitle("Schließen", for: .normal)
         hintLabel.text = "Es wurde nichts übertragen. Tippe auf „Schließen“, um zum Filesheet zurückzukehren."
+        UIAccessibility.post(notification: .announcement, argument: error)
     }
 
     // MARK: - Transfer view handoff
