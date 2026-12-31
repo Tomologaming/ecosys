@@ -307,6 +307,28 @@ pub unsafe extern "C" fn ecosys_windows_encode_file_complete(
     }
 }
 
+/// Encode one bounded `video.*` envelope from a local Noise static public key,
+/// a whitelisted video message type and a JSON payload object.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_video_message(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    message_type: *const u8,
+    message_type_len: usize,
+    payload_json: *const u8,
+    payload_json_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_video_message(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            message_type, message_type_len, payload_json, payload_json_len, output,
+        )
+    }
+}
+
 /// Encode a bounded `file.ack` for one received chunk index. iOS senders use
 /// this as the flow-control confirmation for the next chunk.
 #[no_mangle]

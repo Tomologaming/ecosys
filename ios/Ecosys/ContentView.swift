@@ -7,6 +7,7 @@ struct ContentView: View {
     @StateObject private var bluetooth: BluetoothManager
     @StateObject private var transferCoordinator: ShareTransferCoordinator
     @StateObject private var clipboard: ClipboardCoordinator
+    @StateObject private var camera: ContinuityCameraController
     @StateObject private var noiseCore = IOSNoiseCoreStatus()
     @StateObject private var nfc = NfcCoordinator()
     @State private var draftMessage = ""
@@ -26,6 +27,7 @@ struct ContentView: View {
         _bluetooth = StateObject(wrappedValue: manager)
         _transferCoordinator = StateObject(wrappedValue: ShareTransferCoordinator(bluetooth: manager))
         _clipboard = StateObject(wrappedValue: ClipboardCoordinator(bluetooth: manager))
+        _camera = StateObject(wrappedValue: ContinuityCameraController(bluetooth: manager))
     }
 
     private let ink = EcosysTheme.ink
@@ -39,6 +41,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
                     statusCard
+                    ContinuityCameraView(camera: camera)
                     TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
                     fileSendSection
                     clipboardSection
@@ -60,15 +63,32 @@ struct ContentView: View {
         }
         .tint(blue)
         .onAppear {
+            let controller = camera
+            bluetooth.onVideoMessage = { [weak controller] kind, payload in
+                // BluetoothManager delivers authenticated envelopes on the main queue.
+                controller?.handleVideoMessage(kind: kind, payload: payload)
+            }
+            camera.setAppActive(scenePhase == .active)
             transferCoordinator.handleScenePhaseActive()
             clipboard.setActive(true)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                camera.setAppActive(true)
                 transferCoordinator.handleScenePhaseActive()
                 clipboard.setActive(true)
             } else {
+                // Foreground capture only: leaving the app (including the Share
+                // Sheet or lock screen) stops the camera immediately.
+                camera.setAppActive(false)
                 clipboard.setActive(false)
+            }
+        }
+        .onChange(of: bluetooth.authenticatedSessionID) { oldSession, newSession in
+            if newSession == nil {
+                if oldSession != nil { camera.handleSecureSessionLost() }
+            } else if oldSession != nil && oldSession != newSession {
+                camera.handleSecureSessionChanged()
             }
         }
         .onOpenURL(perform: handleOpenURL)
@@ -84,6 +104,8 @@ struct ContentView: View {
             }
         }
         .onDisappear {
+            bluetooth.onVideoMessage = nil
+            camera.setAppActive(false)
             nfc.cancel()
         }
         .overlay { pairingOverlay }

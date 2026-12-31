@@ -152,6 +152,11 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// the main-actor transfer coordinator after the plaintext buffer is wiped.
     var onFileTransferMessage: ((IOSFileTransferWire) -> Void)?
 
+
+    /// Authenticated Continuity-Camera control and frame messages (`video.*`).
+    /// Called synchronously on the main queue with the validated payload object.
+    var onVideoMessage: ((String, [String: Any]) -> Void)?
+
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
@@ -590,6 +595,10 @@ final class BluetoothManager: NSObject, ObservableObject {
                 return
             }
             onFileTransferMessage?(message)
+        case "video.request", "video.start", "video.frame", "video.stop":
+            // Rust validated the video schema and sender binding before this point.
+            // Video messages are best-effort: peers without a camera simply ignore them.
+            onVideoMessage?(kind, payload)
         default:
             break
         }
