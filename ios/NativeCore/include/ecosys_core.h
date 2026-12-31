@@ -134,6 +134,14 @@ int32_t ecosys_ios_encode_file_message(
     const uint8_t *message_type, size_t message_type_len,
     const uint8_t *payload_json, size_t payload_json_len,
     EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_video_message(
+    const uint8_t *local_static_key,
+    const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms,
+    const uint8_t *message_type, size_t message_type_len,
+    const uint8_t *payload_json, size_t payload_json_len,
+    EcosysIOSBuffer *output);
+
 void ecosys_ios_session_close(EcosysIOSSession *handle);
 void ecosys_ios_session_free(EcosysIOSSession *handle);
 

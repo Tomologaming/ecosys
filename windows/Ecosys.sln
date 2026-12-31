@@ -6,6 +6,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ecosys.Windows", "Ecosys.Wi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ecosys.SelfTest", "Ecosys.SelfTest\Ecosys.SelfTest.csproj", "{97280931-22BF-4322-8866-3FE2FEABFBEA}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Ecosys.VirtualCamera.Source", "Ecosys.VirtualCamera.Source\Ecosys.VirtualCamera.Source.csproj", "{921B0160-30BD-49C9-8051-E736FAA59A62}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -16,5 +18,9 @@ Global
 		{97280931-22BF-4322-8866-3FE2FEABFBEA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{97280931-22BF-4322-8866-3FE2FEABFBEA}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{97280931-22BF-4322-8866-3FE2FEABFBEA}.Release|Any CPU.Build.0 = Release|Any CPU
+		{921B0160-30BD-49C9-8051-E736FAA59A62}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{921B0160-30BD-49C9-8051-E736FAA59A62}.Debug|Any CPU.Build.0 = Debug|x64
+		{921B0160-30BD-49C9-8051-E736FAA59A62}.Release|Any CPU.ActiveCfg = Release|x64
+		{921B0160-30BD-49C9-8051-E736FAA59A62}.Release|Any CPU.Build.0 = Release|x64
 	EndGlobalSection
 EndGlobal

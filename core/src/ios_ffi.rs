@@ -19,7 +19,7 @@ use crate::{
         device_id_from_static_key, encode_clipboard_set, encode_clipboard_state,
         encode_delivery_receipt,
         encode_file_accept, encode_file_chunk, encode_file_complete, encode_file_message,
-        encode_file_offer, encode_file_reject, encode_text_message,
+        encode_file_offer, encode_file_reject, encode_text_message, encode_video_message,
     },
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
@@ -819,6 +819,40 @@ pub unsafe extern "C" fn ecosys_ios_encode_file_message(
         let payload: serde_json::Value = serde_json::from_slice(input(payload_json, payload_json_len)?)
             .map_err(|_| INVALID_ARGUMENT)?;
         let encoded = core_status(encode_file_message(kind, id, key, timestamp_ms, payload))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode one bounded `video.*` envelope from a local Noise static public key,
+/// a whitelisted video message type and a JSON payload object.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_video_message(
+    local_static_key: *const u8,
+    message_id: *const u8,
+    message_id_len: usize,
+    timestamp_ms: i64,
+    message_type: *const u8,
+    message_type_len: usize,
+    payload_json: *const u8,
+    payload_json_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() || payload_json_len > 60 * 1024 {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32)
+            .try_into()
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let kind = std::str::from_utf8(input(message_type, message_type_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let payload: serde_json::Value = serde_json::from_slice(input(payload_json, payload_json_len)?)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_video_message(kind, id, key, timestamp_ms, payload))?;
         *output = into_buffer(encoded);
         Ok(())
     })

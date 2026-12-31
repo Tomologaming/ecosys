@@ -710,6 +710,38 @@ enum IOSNoiseMessageEncoder {
 
     /// Derives the protocol `noise-…` device ID from a 32-byte Noise static public key.
     /// The mapping lives in the shared Rust core so Swift never reimplements it.
+    /// Encodes one bounded `video.*` envelope with a Rust-validated JSON payload.
+    static func videoMessage(
+        localPublicKey: Data,
+        messageID: String,
+        timestampMs: Int64,
+        messageType: String,
+        payloadJson: Data
+    ) throws -> Data {
+        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let type = Data(messageType.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            id.withUnsafeBytes { idBytes in
+                type.withUnsafeBytes { typeBytes in
+                    payloadJson.withUnsafeBytes { payloadBytes in
+                        ecosys_ios_encode_video_message(
+                            key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                            timestampMs,
+                            typeBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), typeBytes.count,
+                            payloadBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), payloadBytes.count,
+                            &output
+                        )
+                    }
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
     static func deviceID(fromStaticKey staticKey: Data) throws -> String {
         guard staticKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
         var output = EcosysIOSBuffer(data: nil, len: 0)

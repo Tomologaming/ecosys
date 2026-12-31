@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
+using Ecosys.Windows.Camera;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -19,6 +21,7 @@ internal sealed class EcosysForm : Form
     {
         Dashboard,
         Devices,
+        Camera,
         Files,
         Clipboard,
         Security,
@@ -34,7 +37,8 @@ internal sealed class EcosysForm : Form
         new(PageId.Files, "Dateien", Glyph.Folder, Keys.D3),
         new(PageId.Clipboard, "Zwischenablage", Glyph.Clipboard, Keys.D4),
         new(PageId.Security, "Sicherheit", Glyph.ShieldCheck, Keys.D5),
-        new(PageId.Settings, "Einstellungen", Glyph.Settings, Keys.D6)
+        new(PageId.Camera, "Kamera", Glyph.Camera, Keys.D6),
+        new(PageId.Settings, "Einstellungen", Glyph.Settings, Keys.D7)
     ];
 
     private readonly BluetoothTransport transport = new();
@@ -135,6 +139,24 @@ internal sealed class EcosysForm : Form
     private NoiseIdentityStore? noiseIdentityStore;
     private NoiseIdentityMaterial? noiseIdentity;
     private bool noiseAvailable;
+    // Continuity Camera (iPhone -> encrypted stream -> virtual camera).
+    private readonly ComboBox cameraDeviceCombo = new ThemedComboBox();
+    private readonly RoundedButton cameraConnectButton = RoundedButton.Primary("Verbinden", Glyph.Sync);
+    private readonly RoundedButton cameraScanButton = RoundedButton.Secondary("Geräte suchen", Glyph.Search);
+    private readonly Label cameraConnectionLabel = new();
+    private readonly StatusPill cameraPill = new();
+    private readonly CameraPreviewPanel cameraPreview = new();
+    private readonly Label cameraDetailLabel = new();
+    private readonly Label cameraStatsLabel = new();
+    private readonly RoundedButton cameraToggleButton = RoundedButton.Primary("Übertragung starten", Glyph.Camera);
+    private readonly InfoRow cameraVirtualNameRow = new();
+    private readonly InfoRow cameraVirtualStateRow = new();
+    private readonly Label cameraVirtualHintLabel = new();
+    private readonly System.Windows.Forms.Timer cameraUiTimer = new() { Interval = 500 };
+    private ContinuityCameraController? camera;
+    private IReadOnlyList<BluetoothDeviceInfo> cameraDevices = Array.Empty<BluetoothDeviceInfo>();
+    private string? cameraSelectedDeviceId;
+    private bool cameraPeerAttached;
     private bool bluetoothScanning;
     private bool networkScanning;
     private bool bluetoothScanned;
@@ -176,6 +198,24 @@ internal sealed class EcosysForm : Form
             CanTransferFiles,
             FileTransferManager.DefaultQuarantineDirectory,
             FileTransferManager.DefaultReceivedDirectory);
+        camera = new ContinuityCameraController(
+            (payload, token) => transport.SendSecurePayloadAsync(payload, token),
+            () => transport.CanSendSecurePayload,
+            () => noiseIdentity?.PublicKey);
+        camera.StateChanged += (_, _) =>
+        {
+            if (disposed)
+                return;
+            PostToUi(UpdateCameraUi);
+        };
+        camera.PreviewFrame += (bgra, width, height) =>
+        {
+            if (disposed)
+                return;
+            PostToUi(() => cameraPreview.SetFrame(bgra, width, height));
+        };
+        cameraUiTimer.Tick += (_, _) => UpdateCameraUi();
+        cameraUiTimer.Start();
         BuildUi();
         WireEvents();
         InitializeNoiseIdentity();
@@ -195,6 +235,8 @@ internal sealed class EcosysForm : Form
             lifetime.Cancel();
             try { clipboardTimer.Stop(); clipboardTimer.Dispose(); } catch { }
             try { clipboardToastTimer.Stop(); clipboardToastTimer.Dispose(); } catch { }
+            try { cameraUiTimer.Stop(); cameraUiTimer.Dispose(); } catch { }
+            try { camera?.Dispose(); } catch { }
             try { clipboard?.ClearSensitive(); } catch { }
             try { fileTransfers?.Dispose(); } catch { }
             try { nfcPairingService?.Dispose(); } catch { }
@@ -373,6 +415,7 @@ internal sealed class EcosysForm : Form
     {
         pages[PageId.Dashboard] = BuildDashboardPage();
         pages[PageId.Devices] = BuildDevicesPage();
+        pages[PageId.Camera] = BuildCameraPage();
         pages[PageId.Files] = BuildFilesPage();
         pages[PageId.Clipboard] = BuildClipboardPage();
         pages[PageId.Security] = BuildSecurityPage();
@@ -659,6 +702,253 @@ internal sealed class EcosysForm : Form
         Location = location,
         Size = size
     };
+
+    private ScrollPage BuildCameraPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "CONTINUITY-KAMERA",
+            "iPhone als Webcam.",
+            "Der iPhone-Kamerastream wird verschlüsselt über Noise XX empfangen und als virtuelle Kamera für Zoom, Teams und Browser bereitgestellt. Der SAS-Code bleibt wie gewohnt sichtbar."), 16);
+
+        page.AddItem(BuildCameraDeviceCard(), 16);
+        page.AddItem(BuildCameraStreamCard(), 16);
+        page.AddItem(BuildCameraVirtualCard(), 0);
+        return page;
+    }
+
+    private GlassPanel BuildCameraDeviceCard()
+    {
+        var card = new GlassPanel { Height = 172 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Phone,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var title = NewCardLabel("iPhone auswählen", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "Wähle ein Ecosys-Gerät im selben WLAN und verbinde es sicher. Beim ersten Kontakt vergleichst du den SAS-Code auf beiden Geräten.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(520, 34));
+        subtitle.AutoEllipsis = false;
+
+        cameraDeviceCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+        cameraDeviceCombo.FlatStyle = FlatStyle.Flat;
+        cameraDeviceCombo.BackColor = Theme.Input;
+        cameraDeviceCombo.ForeColor = Theme.Ink;
+        cameraDeviceCombo.Font = Theme.Body;
+        cameraDeviceCombo.AccessibleName = "Ecosys-Gerät auswählen";
+        cameraDeviceCombo.AccessibleDescription = "Liste der gefundenen Ecosys-Geräte. Mit Verbinden wird der sichere Noise-Kanal aufgebaut.";
+        cameraDeviceCombo.SelectedIndexChanged += (_, _) =>
+        {
+            cameraSelectedDeviceId = (cameraDeviceCombo.SelectedItem as CameraDeviceItem)?.Device.Id;
+            UpdateCameraUi();
+        };
+        cameraDeviceCombo.Location = new Point(24, 92);
+        cameraDeviceCombo.Size = new Size(360, 30);
+
+        cameraConnectButton.Size = new Size(150, 38);
+        cameraConnectButton.Location = new Point(394, 88);
+        cameraConnectButton.AccessibleName = "Mit ausgewähltem iPhone verbinden";
+        cameraConnectButton.AccessibleDescription = "Baut eine verschlüsselte Noise-XX-Verbindung zum ausgewählten Gerät auf.";
+        cameraConnectButton.Click += async (_, _) => await ConnectCameraDeviceAsync();
+
+        cameraScanButton.Size = new Size(178, 38);
+        cameraScanButton.Location = new Point(554, 88);
+        cameraScanButton.AccessibleDescription = "Sucht erneut nach Ecosys-Geräten in der Nähe.";
+        cameraScanButton.Click += async (_, _) => await ScanAsync(TransportKind.Network);
+
+        cameraConnectionLabel.Font = Theme.BodySmall;
+        cameraConnectionLabel.ForeColor = Theme.Muted;
+        cameraConnectionLabel.BackColor = Color.Transparent;
+        cameraConnectionLabel.AutoSize = false;
+        cameraConnectionLabel.AutoEllipsis = true;
+        cameraConnectionLabel.UseMnemonic = false;
+        cameraConnectionLabel.Location = new Point(24, 136);
+        cameraConnectionLabel.Size = new Size(700, 20);
+        cameraConnectionLabel.Text = "Nicht verbunden";
+
+        card.Controls.Add(badge);
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(cameraDeviceCombo);
+        card.Controls.Add(cameraConnectButton);
+        card.Controls.Add(cameraScanButton);
+        card.Controls.Add(cameraConnectionLabel);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            var headerWidth = Math.Max(160, width - 80 - 24);
+            title.Width = headerWidth;
+            subtitle.Width = headerWidth;
+            var comboWidth = Math.Max(150, Math.Min(360, width - 48 - cameraConnectButton.Width - cameraScanButton.Width - 28));
+            cameraDeviceCombo.SetBounds(24, 92, comboWidth, 30);
+            cameraConnectButton.Location = new Point(cameraDeviceCombo.Right + 10, 88);
+            cameraScanButton.Location = new Point(cameraConnectButton.Right + 10, 88);
+            cameraConnectionLabel.Width = Math.Max(160, width - 48);
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
+    }
+
+    private GlassPanel BuildCameraStreamCard()
+    {
+        var card = new GlassPanel { Height = 566 };
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Camera,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var title = NewCardLabel("Live-Vorschau", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "H.264 · 1280×720 · 15 fps. Das iPhone muss Ecosys geöffnet haben; erlaube Ecosys in der Windows-Firewall für private Netzwerke.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(520, 34));
+        subtitle.AutoEllipsis = false;
+
+        cameraPill.ShowDot = true;
+        cameraPill.SetState("NICHT VERBUNDEN", StatusTone.Neutral);
+        cameraPill.AccessibleDescription = "Zeigt den Zustand der Continuity-Kamera.";
+
+        cameraPreview.Location = new Point(24, 96);
+        cameraPreview.Size = new Size(600, 300);
+        cameraPreview.AccessibleName = "Live-Vorschau des iPhone-Kamerabilds";
+
+        cameraDetailLabel.Font = Theme.BodySmall;
+        cameraDetailLabel.ForeColor = Theme.Muted;
+        cameraDetailLabel.BackColor = Color.Transparent;
+        cameraDetailLabel.AutoSize = false;
+        cameraDetailLabel.AutoEllipsis = false;
+        cameraDetailLabel.UseMnemonic = false;
+        cameraDetailLabel.Location = new Point(24, 406);
+        cameraDetailLabel.Size = new Size(600, 40);
+        cameraDetailLabel.Text = "Noch keine Verbindung. Verbinde ein iPhone, um die Kamera zu starten.";
+
+        cameraStatsLabel.Font = Theme.MonoSmall;
+        cameraStatsLabel.ForeColor = Theme.Faint;
+        cameraStatsLabel.BackColor = Color.Transparent;
+        cameraStatsLabel.AutoSize = false;
+        cameraStatsLabel.AutoEllipsis = true;
+        cameraStatsLabel.UseMnemonic = false;
+        cameraStatsLabel.Location = new Point(24, 450);
+        cameraStatsLabel.Size = new Size(600, 20);
+        cameraStatsLabel.Text = "Frames: 0 · verworfen: 0";
+
+        cameraToggleButton.Size = new Size(230, 42);
+        cameraToggleButton.Location = new Point(24, 492);
+        cameraToggleButton.Enabled = false;
+        cameraToggleButton.AccessibleDescription = "Startet oder stoppt die verschlüsselte Kameraübertragung vom iPhone.";
+        cameraToggleButton.Click += async (_, _) => await ToggleCameraAsync();
+
+        var note = NewCardLabel(
+            "Bei einem Verbindungsabbruch zeigt die virtuelle Kamera ein schwarzes Bild, bis die Verbindung wieder steht.",
+            Theme.BodySmall, Theme.Faint, new Point(270, 494), new Size(400, 38));
+        note.AutoEllipsis = false;
+
+        card.Controls.Add(badge);
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(cameraPill);
+        card.Controls.Add(cameraPreview);
+        card.Controls.Add(cameraDetailLabel);
+        card.Controls.Add(cameraStatsLabel);
+        card.Controls.Add(cameraToggleButton);
+        card.Controls.Add(note);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            cameraPill.Location = new Point(Math.Max(24, width - 24 - cameraPill.Width), 26);
+            var headerWidth = Math.Max(160, width - 80 - 24 - cameraPill.Width - 16);
+            title.Width = headerWidth;
+            subtitle.Width = headerWidth;
+            var contentWidth = Math.Max(200, width - 48);
+            var previewHeight = Math.Max(180, (int)Math.Round(contentWidth * 9.0 / 16.0));
+            previewHeight = Math.Min(previewHeight, 420);
+            cameraPreview.SetBounds(24, 96, contentWidth, previewHeight);
+            var detailTop = cameraPreview.Bottom + 10;
+            cameraDetailLabel.SetBounds(24, detailTop, contentWidth, 40);
+            cameraStatsLabel.SetBounds(24, cameraDetailLabel.Bottom + 4, contentWidth, 20);
+            var buttonTop = cameraStatsLabel.Bottom + 14;
+            cameraToggleButton.Location = new Point(24, buttonTop);
+            note.Location = new Point(cameraToggleButton.Right + 12, buttonTop + 2);
+            note.Size = new Size(Math.Max(120, width - cameraToggleButton.Right - 12 - 24), 38);
+            card.Height = buttonTop + 64;
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
+    }
+
+    private GlassPanel BuildCameraVirtualCard()
+    {
+        var card = new GlassPanel { Height = 262 };
+
+        var title = NewCardLabel("Virtuelle Kamera", Theme.CardTitle, Theme.Ink, new Point(24, 18), new Size(400, 24));
+        var subtitle = NewCardLabel(
+            "Andere Programme sehen den iPhone-Stream als echte Webcam – ohne Cloud und ohne zusätzliche Software.",
+            Theme.BodySmall, Theme.Muted, new Point(24, 44), new Size(600, 20));
+
+        cameraVirtualNameRow.Location = new Point(24, 76);
+        cameraVirtualNameRow.Size = new Size(600, InfoRow.RowHeight);
+        cameraVirtualNameRow.SetContent(
+            "Kamera-Name",
+            Glyph.Computer,
+            "Sichtbar in Zoom, Teams und im Browser.",
+            camera?.VirtualCameraName ?? VirtualCameraContract.CameraName,
+            StatusTone.Success,
+            false);
+
+        cameraVirtualStateRow.ShowSeparator = false;
+        cameraVirtualStateRow.Location = new Point(24, 76 + InfoRow.RowHeight);
+        cameraVirtualStateRow.Size = new Size(600, InfoRow.RowHeight);
+        cameraVirtualStateRow.SetContent(
+            "Status",
+            Glyph.ShieldCheck,
+            "Wird geprüft …",
+            "Unbekannt",
+            StatusTone.Neutral,
+            false);
+
+        cameraVirtualHintLabel.Font = Theme.BodySmall;
+        cameraVirtualHintLabel.ForeColor = Theme.Faint;
+        cameraVirtualHintLabel.BackColor = Color.Transparent;
+        cameraVirtualHintLabel.AutoSize = false;
+        cameraVirtualHintLabel.AutoEllipsis = false;
+        cameraVirtualHintLabel.UseMnemonic = false;
+        cameraVirtualHintLabel.Location = new Point(24, 76 + InfoRow.RowHeight * 2 + 8);
+        cameraVirtualHintLabel.Size = new Size(600, 40);
+        cameraVirtualHintLabel.Text = string.Empty;
+
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(cameraVirtualNameRow);
+        card.Controls.Add(cameraVirtualStateRow);
+        card.Controls.Add(cameraVirtualHintLabel);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            subtitle.Width = Math.Max(160, width - 48);
+            cameraVirtualNameRow.SetBounds(24, 76, Math.Max(200, width - 48), InfoRow.RowHeight);
+            cameraVirtualStateRow.SetBounds(24, 76 + InfoRow.RowHeight, Math.Max(200, width - 48), InfoRow.RowHeight);
+            cameraVirtualHintLabel.SetBounds(24, 76 + InfoRow.RowHeight * 2 + 8, Math.Max(200, width - 48), 40);
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
+    }
 
     private ScrollPage BuildFilesPage()
     {
@@ -1604,6 +1894,8 @@ internal sealed class EcosysForm : Form
             networkScanned = true;
         else
             bluetoothScanned = true;
+        // The camera streams over the local network, so the camera page lists LAN devices.
+        RefreshCameraDeviceList(networkDevices);
 
         var pathLabel = path == TransportKind.Network ? "im lokalen Netzwerk" : "über Bluetooth";
         var searchHint = path == TransportKind.Network ? "„Netzwerk“" : "„Bluetooth“";
@@ -1975,6 +2267,7 @@ internal sealed class EcosysForm : Form
         }
         SyncClipboardTimer();
         sendButton.Enabled = noiseAvailable;
+        SyncCameraPeer();
 
         UpdateDashboardMetrics();
         UpdateSecurityUi();
@@ -3136,6 +3429,12 @@ internal sealed class EcosysForm : Form
                     connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
                     AddLog($"Sicheres Hello von {name} ({platform})");
                     SetStatus($"{name} ist sicher verbunden");
+                    if (camera is not null && transport.CanSendSecurePayload)
+                    {
+                        cameraPeerAttached = true;
+                        camera.AttachPeer(name, true);
+                        UpdateCameraUi();
+                    }
                     // The sender field is bound to the authenticated Noise key by Rust.
                     clipboard?.AttachPeer(root.GetProperty("sender").GetString());
                     UpdateClipboardUi();
@@ -3243,6 +3542,14 @@ internal sealed class EcosysForm : Form
                     // Flow-control acknowledgement from an iOS receiver. The legacy
                     // Windows sender streams chunks without waiting and ignores it.
                     break;
+                case "video.start":
+                case "video.frame":
+                case "video.stop":
+                    camera?.HandleVideoMessage(kind, payload);
+                    break;
+                case "video.request":
+                    // Windows sends video.request to the iPhone; an inbound request is ignored.
+                    break;
             }
         }
         catch (Exception ex)
@@ -3251,6 +3558,204 @@ internal sealed class EcosysForm : Form
             // and never let a malformed envelope crash the UI thread.
             AddLog($"Authentifizierte Nachricht konnte nicht dargestellt werden ({ex.GetType().Name}).");
             SetStatus("Authentifizierte Nachricht konnte nicht dargestellt werden.");
+        }
+    }
+
+    // ---------------------------------------------------------- continuity camera
+
+    private void RefreshCameraDeviceList(IReadOnlyList<BluetoothDeviceInfo> devices)
+    {
+        cameraDevices = devices;
+        var previousId = cameraSelectedDeviceId ?? (cameraDeviceCombo.SelectedItem as CameraDeviceItem)?.Device.Id;
+        cameraDeviceCombo.BeginUpdate();
+        try
+        {
+            cameraDeviceCombo.Items.Clear();
+            var selectedIndex = -1;
+            for (var index = 0; index < devices.Count; index++)
+            {
+                var device = devices[index];
+                cameraDeviceCombo.Items.Add(new CameraDeviceItem(device));
+                if (previousId is not null && string.Equals(device.Id, previousId, StringComparison.Ordinal))
+                    selectedIndex = index;
+            }
+            if (selectedIndex >= 0)
+                cameraDeviceCombo.SelectedIndex = selectedIndex;
+            else if (cameraDeviceCombo.Items.Count > 0)
+                cameraDeviceCombo.SelectedIndex = 0;
+        }
+        finally
+        {
+            cameraDeviceCombo.EndUpdate();
+        }
+        UpdateCameraUi();
+    }
+
+    private void SyncCameraPeer()
+    {
+        if (camera is null)
+            return;
+        var ready = transport.CanSendSecurePayload;
+        var name = connectedName;
+        if (ready)
+        {
+            cameraPeerAttached = true;
+            camera.AttachPeer(name, true);
+        }
+        else
+        {
+            camera.AttachPeer(name, false);
+            if (cameraPeerAttached)
+            {
+                cameraPeerAttached = false;
+                camera.DetachPeer("Verbindung getrennt – die virtuelle Kamera zeigt ein schwarzes Bild.");
+            }
+        }
+    }
+
+    private async Task ConnectCameraDeviceAsync()
+    {
+        if (!IsUiAlive)
+            return;
+        var device = (cameraDeviceCombo.SelectedItem as CameraDeviceItem)?.Device;
+        if (device is null)
+            return;
+        await ConnectAsync(device);
+    }
+
+    private async Task ToggleCameraAsync()
+    {
+        if (!IsUiAlive || camera is null)
+            return;
+        cameraToggleButton.Enabled = false;
+        try
+        {
+            if (camera.State is ContinuityCameraState.Starting or ContinuityCameraState.Streaming)
+                await camera.StopAsync(lifetime.Token);
+            else
+                await camera.StartAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            // Closing the window ends the stream cleanly.
+        }
+        catch (Exception ex)
+        {
+            AddLog($"Kamera: {ex.Message}");
+        }
+        finally
+        {
+            if (IsUiAlive)
+                UpdateCameraUi();
+        }
+    }
+
+    private void UpdateCameraUi()
+    {
+        if (disposed || !IsUiAlive)
+            return;
+        if (InvokeRequired)
+        {
+            PostToUi(UpdateCameraUi);
+            return;
+        }
+
+        var secure = transport.CanSendSecurePayload;
+        cameraConnectionLabel.Text = secure
+            ? $"Sicher verbunden mit {connectedName ?? "Ecosys-Gerät"}"
+            : transport.IsConnected
+                ? "Verbindung wird aufgebaut … Noise-XX-Authentifizierung läuft."
+                : cameraDevices.Count == 0
+                    ? "Nicht verbunden · noch kein Gerät gefunden."
+                    : "Nicht verbunden";
+
+        var hasSelection = cameraDeviceCombo.SelectedItem is CameraDeviceItem;
+        cameraConnectButton.Enabled = hasSelection && !IsAnyScanning;
+
+        if (camera is null)
+        {
+            cameraToggleButton.Enabled = false;
+            cameraPill.SetState("NICHT VERBUNDEN", StatusTone.Neutral);
+            return;
+        }
+
+        var state = camera.State;
+        string pillText;
+        StatusTone tone;
+        if (!secure)
+        {
+            pillText = state == ContinuityCameraState.Interrupted ? "UNTERBROCHEN" : "NICHT VERBUNDEN";
+            tone = state == ContinuityCameraState.Interrupted ? StatusTone.Warning : StatusTone.Neutral;
+        }
+        else
+        {
+            (pillText, tone) = state switch
+            {
+                ContinuityCameraState.Starting => ("STARTET …", StatusTone.Warning),
+                ContinuityCameraState.Streaming => ("LIVE", StatusTone.Success),
+                ContinuityCameraState.Interrupted => ("UNTERBROCHEN", StatusTone.Warning),
+                ContinuityCameraState.Error => ("FEHLER", StatusTone.Error),
+                _ => ("BEREIT", StatusTone.Success)
+            };
+        }
+        cameraPill.SetState(pillText, tone);
+
+        var detail = camera.StatusDetail;
+        if (!string.IsNullOrWhiteSpace(camera.LastError))
+            detail = string.IsNullOrWhiteSpace(detail) ? camera.LastError! : $"{detail} {camera.LastError}";
+        if (cameraDetailLabel.Text != detail)
+        {
+            cameraDetailLabel.Text = detail;
+            toolTip.SetToolTip(cameraDetailLabel, detail);
+        }
+
+        var info = camera.StreamInfo;
+        cameraStatsLabel.Text = info is null
+            ? $"Frames: {camera.FramesReceived} · verworfen: {camera.FramesDropped}"
+            : $"{info.Width}×{info.Height} · {info.Fps} fps · empfangen: {camera.FramesPerSecond:0} fps · Frames: {camera.FramesReceived} · verworfen: {camera.FramesDropped}";
+
+        var busy = state is ContinuityCameraState.Starting or ContinuityCameraState.Streaming;
+        var toggleText = busy ? "Übertragung stoppen" : "Übertragung starten";
+        if (cameraToggleButton.Text != toggleText)
+            cameraToggleButton.Text = toggleText;
+        cameraToggleButton.Enabled = busy || camera.CanStart;
+
+        cameraPreview.SetPlaceholder(busy
+            ? "Warte auf das Kamerabild vom iPhone …"
+            : "Kein Bild – Übertragung starten");
+
+        string vcamState;
+        string vcamDetail;
+        StatusTone vcamTone;
+        if (!camera.VirtualCameraSupported)
+        {
+            vcamState = "Nicht unterstützt";
+            vcamDetail = "Die virtuelle Kamera benötigt Windows 11 mit Media Foundation Virtual Camera.";
+            vcamTone = StatusTone.Error;
+        }
+        else if (!camera.VirtualCameraRegistered)
+        {
+            vcamState = "Nicht registriert";
+            vcamDetail = "Die Medienquelle ist noch nicht als COM-Server registriert.";
+            vcamTone = StatusTone.Warning;
+        }
+        else if (camera.VirtualCameraActive)
+        {
+            vcamState = "Aktiv";
+            vcamDetail = "Andere Programme können die Ecosys-Kamera jetzt auswählen.";
+            vcamTone = StatusTone.Success;
+        }
+        else
+        {
+            vcamState = "Bereit";
+            vcamDetail = "Registriert. Sie erscheint, sobald die Übertragung gestartet wird.";
+            vcamTone = StatusTone.Neutral;
+        }
+        cameraVirtualStateRow.SetContent("Status", Glyph.ShieldCheck, vcamDetail, vcamState, vcamTone, false);
+        if (cameraVirtualHintLabel.Text != camera.VirtualCameraHint)
+        {
+            cameraVirtualHintLabel.Text = camera.VirtualCameraHint;
+            toolTip.SetToolTip(cameraVirtualHintLabel, camera.VirtualCameraHint);
         }
     }
 
@@ -3567,4 +4072,153 @@ internal sealed class EcosysForm : Form
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}
+
+
+/// <summary>ComboBox item wrapper so the camera page keeps device IDs stable.</summary>
+internal sealed record CameraDeviceItem(BluetoothDeviceInfo Device)
+{
+    public override string ToString() => $"{Device.Name} · {Device.Detail}";
+}
+
+/// <summary>Dark themed drop-down used by the Continuity Camera device picker.</summary>
+internal sealed class ThemedComboBox : ComboBox
+{
+    public ThemedComboBox()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList;
+        FlatStyle = FlatStyle.Flat;
+        DrawMode = DrawMode.OwnerDrawFixed;
+        BackColor = Theme.Input;
+        ForeColor = Theme.Ink;
+        ItemHeight = 28;
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= Items.Count)
+            return;
+        var selected = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+        using var background = new SolidBrush(selected ? Theme.SurfaceHover : Theme.Input);
+        e.Graphics.FillRectangle(background, e.Bounds);
+        var text = GetItemText(Items[e.Index]);
+        TextRenderer.DrawText(
+            e.Graphics,
+            text,
+            Theme.Body,
+            new Rectangle(e.Bounds.X + 8, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 12), e.Bounds.Height),
+            Theme.Ink,
+            TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+    }
+}
+
+/// <summary>Dark preview panel that paints the latest decoded BGRA frame with aspect fit.</summary>
+internal sealed class CameraPreviewPanel : Control
+{
+    private Bitmap? frame;
+    private string placeholder = "Kein Bild – Übertragung starten";
+
+    public CameraPreviewPanel()
+    {
+        SetStyle(
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer |
+            ControlStyles.ResizeRedraw |
+            ControlStyles.SupportsTransparentBackColor,
+            true);
+        BackColor = Theme.Card;
+        TabStop = false;
+        AccessibleRole = AccessibleRole.Graphic;
+    }
+
+    public void SetPlaceholder(string text)
+    {
+        if (string.Equals(placeholder, text, StringComparison.Ordinal))
+            return;
+        placeholder = text;
+        Invalidate();
+    }
+
+    /// <summary>Must be called on the UI thread with top-down BGRA32 pixels.</summary>
+    public void SetFrame(byte[] bgra, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || bgra.Length < width * height * 4)
+            return;
+        Bitmap bitmap;
+        try
+        {
+            bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (var y = 0; y < height; y++)
+                {
+                    Marshal.Copy(bgra, y * width * 4, data.Scan0 + y * data.Stride, width * 4);
+                }
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+        }
+        catch
+        {
+            return;
+        }
+        var old = frame;
+        frame = bitmap;
+        old?.Dispose();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(Theme.Card);
+        var bounds = new RectangleF(0.5f, 0.5f, Math.Max(1, Width - 1f), Math.Max(1, Height - 1f));
+        using (var path = Theme.RoundRect(bounds, Theme.RadiusInner))
+        using (var fill = new SolidBrush(Theme.CardDeep))
+        using (var border = new Pen(Theme.Line))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        var current = frame;
+        if (current is null)
+        {
+            TextRenderer.DrawText(
+                graphics,
+                placeholder,
+                Theme.BodySmall,
+                new Rectangle(12, 0, Math.Max(0, Width - 24), Height),
+                Theme.Faint,
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            return;
+        }
+
+        const int padding = 6;
+        var availableWidth = Math.Max(1, Width - padding * 2);
+        var availableHeight = Math.Max(1, Height - padding * 2);
+        var scale = Math.Min((float)availableWidth / current.Width, (float)availableHeight / current.Height);
+        var drawWidth = Math.Max(1, (int)Math.Round(current.Width * scale));
+        var drawHeight = Math.Max(1, (int)Math.Round(current.Height * scale));
+        var x = (Width - drawWidth) / 2;
+        var y = (Height - drawHeight) / 2;
+        graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.DrawImage(current, new Rectangle(x, y, drawWidth, drawHeight));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            frame?.Dispose();
+            frame = null;
+        }
+        base.Dispose(disposing);
+    }
 }

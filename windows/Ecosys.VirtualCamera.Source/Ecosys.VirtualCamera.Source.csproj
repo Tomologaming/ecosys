@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>Ecosys.VirtualCamera.Source</AssemblyName>
+    <RootNamespace>Ecosys.VirtualCamera.Source</RootNamespace>
+    <Version>0.1.0</Version>
+    <EnableComHosting>true</EnableComHosting>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);SYSLIB1054</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Shared with the Ecosys.Windows app: CLSID, shared-memory name and frame layout. -->
+    <Compile Include="..\Ecosys.Windows\Camera\VirtualCameraContract.cs" Link="VirtualCameraContract.cs" />
+  </ItemGroup>
+</Project>
