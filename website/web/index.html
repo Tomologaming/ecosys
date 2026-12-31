@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#07140f">
-<meta name="description" content="ecosys /web: Dateien lokal vorbereiten und die direkte Geräteverbindung im Browser. Sicherer Dateitransfer im Browser folgt mit der Noise-XX-Sitzung.">
-<title>ecosys /web — Dateien lokal vorbereiten</title>
+<meta name="description" content="ecosys /web: Dateien im Browser per Web Bluetooth verschlüsselt an ein Ecosys-Gerät senden. Noise-XX-Handshake mit SAS-Code, kein Upload, kein Konto.">
+<title>ecosys /web — Dateien verschlüsselt per Bluetooth senden</title>
 <link rel="icon" href="../favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
-<meta property="og:title" content="ecosys /web — Dateien lokal vorbereiten">
-<meta property="og:description" content="Dateien lokal auswählen. Der verschlüsselte Gerätetransfer läuft in den nativen Apps und folgt im Browser mit der Noise-XX-Sitzung.">
+<meta property="og:title" content="ecosys /web — Dateien verschlüsselt per Bluetooth senden">
+<meta property="og:description" content="Dateien im Browser auswählen und nach geprüftem Noise-XX-Handshake mit SAS-Code verschlüsselt an ein Ecosys-Gerät senden.">
 <meta property="og:type" content="website">
 <style>
 :root{
@@ -205,6 +205,18 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
 .dialog-actions{display:flex;justify-content:flex-end;margin-top:18px}
 .browser-banner{display:none;margin:0 0 16px;padding:11px 13px;border-radius:11px;border:1px solid rgba(240,195,106,.28);background:rgba(240,195,106,.07);color:#efd9a6;font-size:12px;line-height:1.55}
 .browser-banner.show{display:block}
+.sas-live{display:flex;flex-direction:column;align-items:center;gap:8px;margin:18px 0 6px;padding:18px 14px;border-radius:14px;border:1px dashed rgba(200,245,106,.42);background:rgba(5,16,12,.5);text-align:center}
+.sas-live .code{font:800 32px/1 var(--mono);letter-spacing:8px;color:var(--lime)}
+.sas-live small{font-size:11px;color:var(--dim)}
+.sas-actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:18px}
+.transfer-status{display:none;margin-top:14px;border-top:1px solid var(--line);padding-top:13px}
+.transfer-status.show{display:block}
+.progress{height:8px;border-radius:999px;background:rgba(147,214,180,.12);overflow:hidden;border:1px solid rgba(147,214,180,.12)}
+.progress i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--mint),var(--lime));transition:width .2s}
+.status-row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:8px;font-size:12px;color:var(--muted)}
+.file-state{font-size:10.5px;color:var(--dim);margin-top:2px}
+.file-state.sent{color:var(--mint)}
+.file-state.error{color:var(--coral)}
 
 @media(max-width:940px){
   .hero{grid-template-columns:1fr}
@@ -259,12 +271,12 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
   <section class="hero" aria-labelledby="heroTitle">
     <div>
       <span class="eyebrow">ecosys /web · Browser-App</span>
-      <h1 id="heroTitle">Dateien vorbereiten.<br><em>Sicher teilen, sobald der Kanal steht.</em></h1>
-      <p>Wähle Dateien auf diesem Gerät aus und verbinde dich per Bluetooth mit einem Ecosys-Gerät. Alles bleibt lokal im Browser. Der verschlüsselte Dateitransfer startet erst, wenn die Noise-XX-Sitzung im Browser integriert ist — in den nativen Apps für Windows, iOS und Android ist er schon aktiv.</p>
+      <h1 id="heroTitle">Dateien auswählen.<br><em>Verschlüsselt senden.</em></h1>
+      <p>Wähle Dateien auf diesem Gerät aus und verbinde dich per Bluetooth mit einem Ecosys-Gerät. Der Browser führt denselben Noise-XX-Handshake wie die Apps aus, zeigt dir den SAS-Code und sendet erst nach deiner Bestätigung verschlüsselte Dateien. Alles bleibt lokal im Browser — kein Upload, kein Konto.</p>
       <div class="hero-points">
         <span class="pill"><i></i>Dateiauswahl lokal</span>
         <span class="pill"><i></i>Kein Upload, kein Konto</span>
-        <span class="pill warn"><i></i>Sicherer Transfer im Browser: in Arbeit</span>
+        <span class="pill"><i></i>Noise XX mit SAS-Code im Browser</span>
       </div>
     </div>
     <div class="flow" aria-hidden="true">
@@ -278,7 +290,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <span class="flow-node" style="left:85%;top:68%;transform:translate(-50%,-50%)"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.4" stroke="currentColor" stroke-width="1.7"/><path d="M10.5 18.5h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>iPhone</span>
       <span class="packet" style="offset-path:path('M60 90 C 130 90, 150 140, 200 140')"></span>
       <span class="packet p2" style="offset-path:path('M200 140 C 250 140, 270 190, 340 190')"></span>
-      <span class="flow-caption"><span>Lokal im Browser</span><span>Transfer wartet auf Noise XX</span></span>
+      <span class="flow-caption"><span>Lokal im Browser</span><span>Noise XX · Ende-zu-Ende verschlüsselt</span></span>
     </div>
   </section>
 
@@ -286,8 +298,8 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
     <section class="panel transfer" aria-labelledby="sendTitle">
       <div class="panel-head">
         <div>
-          <h2 id="sendTitle">Dateien lokal auswählen</h2>
-          <p>Wähle Dateien aus. Sie bleiben auf diesem Gerät, bis ein sicherer, authentifizierter Transfer verfügbar ist.</p>
+          <h2 id="sendTitle">Dateien verschlüsselt senden</h2>
+          <p>Wähle Dateien aus. Sie verlassen dein Gerät nur verschlüsselt über eine bestätigte Noise-XX-Sitzung an das verbundene Ecosys-Gerät.</p>
         </div>
         <div class="badge" aria-live="polite"><b id="queueCount">0 Dateien</b> · <span id="queueSize">0 B</span></div>
       </div>
@@ -321,7 +333,11 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
           </button>
         </div>
       </div>
-      <p id="sendHint" style="margin:10px 0 0;color:var(--dim);font-size:11.5px">Senden ist absichtlich gesperrt, solange im Browser keine authentifizierte Noise-XX-Sitzung existiert. Es gibt keinen Klartext-Fallback.</p>
+      <div class="transfer-status" id="transferStatus">
+        <div class="progress" role="progressbar" aria-label="Übertragungsfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress"><i id="progressBar"></i></div>
+        <div class="status-row"><span id="transferText" aria-live="polite">Bereit.</span><button class="link-btn" id="cancelTransfer" type="button" hidden>Abbrechen</button></div>
+      </div>
+      <p id="sendHint" style="margin:10px 0 0;color:var(--dim);font-size:11.5px">Senden ist nur nach authentifizierter Noise-XX-Sitzung und bestätigtem SAS-Code möglich. Es gibt keinen Klartext-Fallback.</p>
     </section>
 
     <aside class="side" aria-label="Verbindung und Plattformen">
@@ -344,6 +360,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
         <p class="connect-tip" id="connectTip">Braucht <strong>HTTPS</strong>, einen Chromium-Browser mit Web Bluetooth und ein Ecosys-Gerät, das BLE gerade anbietet.</p>
         <div class="divider"></div>
         <div class="device-line"><span>Verbindung</span><span id="connectionName">—</span></div>
+        <div class="device-line" style="margin-top:6px"><span>Sicherer Kanal</span><span id="secureName">—</span></div>
         <div class="chips" aria-label="Plattformen">
           <span class="chip" id="chipWindows">Windows</span>
           <span class="chip" id="chipAndroid">Android</span>
@@ -367,18 +384,18 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <article class="feature">
         <div class="feature-top">
           <span class="feature-ic" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 7.5V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 10v6m0 0-2.4-2.4M12 16l2.4-2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-          <span class="status wip">Im Browser in Arbeit</span>
+          <span class="status now">Im Browser verfügbar</span>
         </div>
         <h3>Dateiübertragung</h3>
-        <p>In den nativen Apps ist der verschlüsselte Transfer schon umgesetzt: Windows ↔ Android über RFCOMM/BLE, iPhone ↔ Windows über BLE, iPhone ↔ iPhone über das Share Sheet und ein WLAN-Schnellweg für Windows und iOS — jeweils mit Zustimmung, Quarantäne und SHA-256-Prüfung. Im Browser fehlt noch die Noise-XX-Sitzung, deshalb bleibt „Senden“ hier gesperrt.</p>
+        <p>Im Browser sendest du Dateien per Web Bluetooth an ein Ecosys-Gerät mit BLE-Empfänger (Windows oder iPhone/iPad). Der Browser führt den Noise-XX-Handshake aus, zeigt den SAS-Code zur Bestätigung auf beiden Seiten und sendet jede Datei in verschlüsselten 32-KiB-Blöcken mit SHA-256-Prüfung. Größe: höchstens 100 MiB pro Datei. Android nutzt RFCOMM und ist per Web Bluetooth nicht erreichbar; Tests auf echten Geräten stehen noch aus.</p>
       </article>
       <article class="feature">
         <div class="feature-top">
           <span class="feature-ic" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><rect x="4" y="6" width="16" height="12" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 12h.01M12 12h.01M16 12h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></span>
-          <span class="status now">In den Apps aktiv</span>
+          <span class="status now">In den Apps und im Browser aktiv</span>
         </div>
         <h3>SAS-Code beim Pairing</h3>
-        <p>Nach dem Noise-XX-Handshake leitet der Rust-Core einen achtstelligen Sicherheitscode (SAS) ab. Beide Geräte zeigen denselben Code an; du vergleichst ihn und bestätigst lokal. Erst danach wird die Sitzung für Nachrichten und Dateien freigegeben. Im Browser erscheint der SAS-Code zusammen mit der Noise-XX-Sitzung.</p>
+        <p>Nach dem Noise-XX-Handshake wird ein achtstelliger Sicherheitscode (SAS) abgeleitet: in den Apps vom gemeinsamen Rust-Core, im Browser mit demselben Verfahren aus dem Handshake-Hash. Beide Geräte zeigen denselben Code; du vergleichst ihn und bestätigst lokal. Erst danach werden verschlüsselte Nachrichten und Dateien freigegeben.</p>
         <div class="sas-demo"><code aria-label="SAS-Beispielcode 48217390">48217390</code><span>Beispielanzeige · kein Live-Code</span></div>
       </article>
       <article class="feature">
@@ -430,13 +447,13 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <button class="icon-btn" id="closeHelp" type="button" aria-label="Dialog schließen">×</button>
     </div>
     <div class="dialog-label">Windows</div>
-    <p>Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen und eine Bluetooth-Verbindung aufbauen. Datei-Nachrichten bleiben gesperrt, bis die authentifizierte Noise-XX-Sitzung im Browser integriert ist.</p>
+    <p>Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen und eine Bluetooth-Verbindung aufbauen. Nach dem Noise-XX-Handshake und dem Vergleich des SAS-Codes auf beiden Geräten sendet der Browser die ausgewählten Dateien verschlüsselt an die Windows-App.</p>
     <div class="dialog-label">Android</div>
     <p>Die Android-App nutzt Bluetooth Classic (RFCOMM). Web Bluetooth spricht BLE und erreicht die Android-App daher nicht. Der sichere Transfer zwischen Android und Windows läuft in den nativen Apps.</p>
     <div class="dialog-label">iPhone / iPad</div>
-    <p>Safari stellt Websites kein Web Bluetooth bereit. Über „Mit iOS teilen“ kannst du ausgewählte Dateien an die Ecosys-App übergeben; die Website kann den Abschluss der App-Übertragung nicht prüfen.</p>
+    <p>Safari stellt Websites kein Web Bluetooth bereit. Ein iPhone oder iPad mit aktiver Ecosys-App kann als BLE-Gerät aber von einem Chromium-Browser auf einem anderen Gerät angesprochen werden. Im Safari selbst bleibt nur „Mit iOS teilen“, um Dateien an die Ecosys-App zu übergeben.</p>
     <div class="dialog-label">Sicherheitsgrenze</div>
-    <p>Die Website kann BLE-Geräte erkennen und verbinden. Dateiübertragung, HELLO und eingehende Nutzdaten sind im Browser deaktiviert, bis die Noise-XX-Sitzung vorhanden ist. Deine Dateiauswahl bleibt lokal; es werden keine Dateien an einen Webserver gesendet.</p>
+    <p>Vor der Freigabe muss der Noise-XX-Handshake abgeschlossen und der SAS-Code auf beiden Seiten gleich sein. Ohne bestätigte Sitzung sendet der Browser nichts; bei Fehlern wird die Verbindung beendet, es gibt keinen Klartext-Fallback. Die Browser-Identität existiert nur im Speicher dieser Verbindung. Deine Dateiauswahl bleibt lokal; es werden keine Dateien an einen Webserver gesendet.</p>
     <div class="dialog-label">Dokumentation</div>
     <p>Die Mintlify-Dokumentation liegt im Repository unter <a href="https://github.com/Tomologaming/ecosys/tree/main/de" rel="noopener">de/</a> und <a href="https://github.com/Tomologaming/ecosys/tree/main/en" rel="noopener">en/</a>. Die öffentliche Mintlify-Adresse ist hier noch nicht hinterlegt.</p>
     <div class="dialog-actions">
@@ -445,310 +462,30 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
   </div>
 </dialog>
 
+<dialog class="help" id="sasDialog" aria-labelledby="sasTitle">
+  <div class="dialog-inner">
+    <div class="dialog-head">
+      <div>
+        <span class="eyebrow">Noise-XX-Pairing</span>
+        <h2 id="sasTitle">Sicherheitscode vergleichen</h2>
+      </div>
+    </div>
+    <p>Prüfe, ob das verbundene Ecosys-Gerät denselben achtstelligen Code anzeigt. Bestätige nur, wenn beide Codes übereinstimmen.</p>
+    <div class="sas-live">
+      <span class="code" id="sasCode" aria-live="assertive">0000 0000</span>
+      <small>Aus dem Noise-XX-Handshake abgeleitet · lokal im Browser berechnet</small>
+    </div>
+    <p>Die Browser-Identität gilt nur für diese Verbindung und wird nicht gespeichert. Erst nach Bestätigung auf beiden Seiten werden verschlüsselte Daten ausgetauscht.</p>
+    <div class="sas-actions">
+      <button class="btn btn-secondary" id="sasReject" type="button">Ablehnen</button>
+      <button class="btn btn-primary" id="sasConfirm" type="button">Code stimmt – bestätigen</button>
+    </div>
+  </div>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script>
-(() => {
-  'use strict';
-
-  // Ecosys BLE UUIDs, identical across the native BLE implementations.
-  const SERVICE = '6e6f4d4f-0002-4d4f-4d4f-45434f595300';
-  const TX = '6e6f4d4f-0003-4d4f-4d4f-45434f595300';
-  const RX = '6e6f4d4f-0004-4d4f-4d4f-45434f595300';
-
-  const queue = [];
-  const state = { device: null, rx: null, toastTimer: null };
-
-  const $ = id => document.getElementById(id);
-  const filePicker = $('filePicker');
-  const dropzone = $('dropzone');
-  const queueNode = $('queue');
-
-  const formatBytes = n => {
-    if (!n) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB'];
-    let i = 0, v = n;
-    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-    return `${v.toLocaleString('de-DE', { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
-  };
-
-  function uid() {
-    if (crypto.randomUUID) return crypto.randomUUID();
-    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  }
-
-  function toast(message, kind = '') {
-    const el = $('toast');
-    el.textContent = message;
-    el.className = `toast show ${kind}`;
-    clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(() => { el.className = 'toast'; }, 4200);
-  }
-
-  function setState(title, text, connected = false) {
-    $('stateTitle').textContent = title;
-    $('stateText').textContent = text;
-    $('connectionName').textContent = connected ? (state.device?.name || 'Ecosys-Gerät') : '—';
-    $('stateIcon').classList.toggle('connected', connected);
-    const label = $('connectButton').querySelector('span');
-    if (label) label.textContent = connected ? 'Verbindung trennen' : 'Bluetooth-Gerät suchen';
-    $('connectButton').classList.toggle('btn-primary', connected);
-    $('connectButton').classList.toggle('btn-secondary', !connected);
-    $('connectButton').disabled = false;
-  }
-
-  function iconFor(file) {
-    const ext = (file.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
-    return ext === 'JPEG' ? 'JPG' : ext;
-  }
-
-  function renderQueue() {
-    queueNode.replaceChildren();
-    const total = queue.reduce((n, x) => n + x.file.size, 0);
-    $('queueCount').textContent = `${queue.length} ${queue.length === 1 ? 'Datei' : 'Dateien'}`;
-    $('queueSize').textContent = formatBytes(total);
-    $('clearQueue').hidden = queue.length === 0;
-    $('sendButton').disabled = true;
-    $('shareButton').hidden = !canShareFiles();
-
-    if (!queue.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-queue';
-      empty.textContent = 'Noch keine Dateien ausgewählt.';
-      queueNode.append(empty);
-      return;
-    }
-
-    queue.forEach(item => {
-      const row = document.createElement('div');
-      row.className = 'file-row';
-
-      const isImage = item.file.type.startsWith('image/');
-      const thumb = document.createElement(isImage ? 'img' : 'div');
-      thumb.className = isImage ? 'thumb' : 'thumb type';
-      if (isImage) {
-        if (!item.url) item.url = URL.createObjectURL(item.file);
-        thumb.src = item.url;
-        thumb.alt = `Vorschau von ${item.file.name}`;
-      } else {
-        thumb.textContent = iconFor(item.file);
-        thumb.setAttribute('aria-hidden', 'true');
-      }
-
-      const meta = document.createElement('div');
-      meta.className = 'file-meta';
-      const name = document.createElement('div');
-      name.className = 'file-name';
-      name.textContent = item.file.name;
-      name.title = item.file.name;
-      const detail = document.createElement('div');
-      detail.className = 'file-detail';
-      detail.textContent = item.file.type || 'Datei';
-      meta.append(name, detail);
-
-      const size = document.createElement('span');
-      size.className = 'file-size';
-      size.textContent = formatBytes(item.file.size);
-
-      const remove = document.createElement('button');
-      remove.className = 'remove';
-      remove.type = 'button';
-      remove.setAttribute('aria-label', `${item.file.name} aus der Auswahl entfernen`);
-      remove.textContent = '×';
-      remove.addEventListener('click', () => removeItem(item.id));
-
-      row.append(thumb, meta, size, remove);
-      queueNode.append(row);
-    });
-  }
-
-  function addFiles(list) {
-    const existing = new Set(queue.map(x => `${x.file.name}|${x.file.size}|${x.file.lastModified}`));
-    let added = 0;
-    for (const file of Array.from(list || [])) {
-      const key = `${file.name}|${file.size}|${file.lastModified}`;
-      if (existing.has(key)) continue;
-      existing.add(key);
-      queue.push({ id: uid(), file, url: null });
-      added++;
-    }
-    renderQueue();
-    if (added) toast(`${added} ${added === 1 ? 'Datei' : 'Dateien'} hinzugefügt.`, 'info');
-  }
-
-  function removeItem(id) {
-    const i = queue.findIndex(x => x.id === id);
-    if (i >= 0) {
-      if (queue[i].url) URL.revokeObjectURL(queue[i].url);
-      queue.splice(i, 1);
-      renderQueue();
-    }
-  }
-
-  function canShareFiles() {
-    try {
-      return !!(navigator.share && navigator.canShare && queue.length &&
-        navigator.canShare({ files: queue.map(x => x.file) }));
-    } catch {
-      return false;
-    }
-  }
-
-  filePicker.addEventListener('change', e => {
-    addFiles(e.target.files);
-    filePicker.value = '';
-  });
-  dropzone.addEventListener('keydown', e => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      filePicker.click();
-    }
-  });
-  ['dragenter', 'dragover'].forEach(type => dropzone.addEventListener(type, e => {
-    e.preventDefault();
-    dropzone.classList.add('is-over');
-  }));
-  ['dragleave', 'drop'].forEach(type => dropzone.addEventListener(type, e => {
-    e.preventDefault();
-    dropzone.classList.remove('is-over');
-  }));
-  dropzone.addEventListener('drop', e => addFiles(e.dataTransfer?.files));
-
-  $('clearQueue').addEventListener('click', () => {
-    queue.forEach(x => { if (x.url) URL.revokeObjectURL(x.url); });
-    queue.splice(0);
-    renderQueue();
-  });
-
-  // Incoming BLE bytes are dropped before any parse until a Noise-XX session exists.
-  function onFrame(event) {
-    if (event?.target?.value?.byteLength) {
-      $('stateText').textContent = 'Eingehende Nutzdaten verworfen: sicherer Noise-XX-Kanal fehlt.';
-    }
-  }
-
-  async function shareFromIOS() {
-    if (!canShareFiles()) return false;
-    try {
-      await navigator.share({ files: queue.map(x => x.file), title: 'Mit Ecosys teilen' });
-      toast('Teilen-Dialog geschlossen. Eine Ecosys-Geräteübertragung aus der Website hat nicht stattgefunden.', 'info');
-      return true;
-    } catch (err) {
-      if (err?.name === 'AbortError') {
-        toast('Teilen abgebrochen. Die Dateien bleiben in deiner Auswahl.', 'info');
-        return true;
-      }
-      toast(`Teilen nicht möglich: ${err?.message || err}`, 'error');
-      return true;
-    }
-  }
-
-  async function connectBluetooth() {
-    if (state.device?.gatt?.connected) {
-      state.device.gatt.disconnect();
-      return;
-    }
-    if (!window.isSecureContext) {
-      toast('Bluetooth im Browser braucht eine sichere HTTPS-Seite.', 'error');
-      return;
-    }
-    if (!navigator.bluetooth) {
-      if (await shareFromIOS()) return;
-      showHelp();
-      return;
-    }
-
-    try {
-      $('connectButton').disabled = true;
-      const label = $('connectButton').querySelector('span');
-      if (label) label.textContent = 'Geräteauswahl öffnen …';
-
-      const device = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [SERVICE] }],
-        optionalServices: [SERVICE]
-      });
-      device.addEventListener('gattserverdisconnected', () => {
-        if (state.rx) state.rx.removeEventListener('characteristicvaluechanged', onFrame);
-        state.rx = null;
-        state.device = null;
-        setState('Verbindung getrennt', 'Das Gerät ist nicht mehr verbunden.');
-        renderQueue();
-        toast('Bluetooth-Verbindung getrennt.', 'info');
-      });
-
-      const server = await device.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE);
-      await service.getCharacteristic(TX);
-      state.device = device;
-
-      try {
-        const rx = await service.getCharacteristic(RX);
-        state.rx = rx;
-        await rx.startNotifications();
-        rx.addEventListener('characteristicvaluechanged', onFrame);
-      } catch (err) {
-        console.info('RX nicht verfügbar', err);
-      }
-
-      setState('Bluetooth verbunden · sicherer Kanal fehlt',
-        'BLE-Verbindung steht. Senden und eingehende Nutzdaten bleiben blockiert, bis Noise XX im Browser verfügbar ist.', true);
-      $('chipWindows').classList.add('active');
-      toast(`Verbunden mit ${device.name || 'Ecosys-Gerät'}.`);
-      renderQueue();
-    } catch (err) {
-      if (err?.name === 'NotFoundError') {
-        toast('Kein Gerät ausgewählt. Aktiviere Ecosys-Bluetooth und versuche es erneut.', 'info');
-      } else {
-        toast(`Bluetooth konnte nicht verbunden werden: ${err?.message || err}`, 'error');
-      }
-    } finally {
-      const label = $('connectButton').querySelector('span');
-      if (label) label.textContent = state.device?.gatt?.connected ? 'Verbindung trennen' : 'Bluetooth-Gerät suchen';
-      $('connectButton').disabled = false;
-    }
-  }
-
-  $('connectButton').addEventListener('click', connectBluetooth);
-  $('shareButton').addEventListener('click', shareFromIOS);
-  $('sendButton').addEventListener('click', () => {
-    toast('Sicherer Kanal fehlt. Dateiübertragung im Browser bleibt bis zur Noise-XX-Integration gesperrt.', 'error');
-  });
-
-  const help = $('helpDialog');
-  function showHelp() { if (!help.open) help.showModal(); }
-  $('helpTop').addEventListener('click', showHelp);
-  $('helpFooter').addEventListener('click', e => { e.preventDefault(); showHelp(); });
-  $('closeHelp').addEventListener('click', () => help.close());
-  $('understood').addEventListener('click', () => help.close());
-  help.addEventListener('click', e => { if (e.target === help) help.close(); });
-
-  function checkPlatform() {
-    const ble = !!navigator.bluetooth;
-    const share = !!(navigator.share && navigator.canShare);
-    if (ble && window.isSecureContext) {
-      $('connectTip').textContent = 'Chromium-Web-Bluetooth erkannt. Wähle ein Gerät mit dem Ecosys-BLE-Dienst; Berechtigungen erteilst du im Browser.';
-      $('chipWindows').classList.add('active');
-      const banner = $('browserBanner');
-      banner.textContent = 'Web Bluetooth ist verfügbar. Das funktioniert nur mit einem gerade aktiven Ecosys-BLE-Empfänger; der Browser fragt dich vor dem Verbinden um Erlaubnis.';
-      banner.classList.add('show');
-      $('platformNote').textContent = 'Chromium kann eine lokale BLE-Verbindung aufbauen. Die Android-App nutzt RFCOMM und ist per Web Bluetooth nicht erreichbar. Der Dateitransfer bleibt bis zur Noise-XX-Sitzung im Browser gesperrt; die nativen Apps übertragen Dateien bereits verschlüsselt.';
-    } else if (share) {
-      $('connectTip').textContent = 'Dieser Browser unterstützt kein Web Bluetooth. Du kannst ausgewählte Dateien über das System-Teilen-Menü an die installierte App übergeben.';
-      $('chipIOS').classList.add('active');
-      const banner = $('browserBanner');
-      banner.textContent = 'Direktes Bluetooth ist in diesem Browser nicht verfügbar. „Mit iOS teilen“ öffnet nur das System-Teilen-Menü; die Website kann den Abschluss der App-Übertragung nicht überprüfen.';
-      banner.classList.add('show');
-      $('platformNote').textContent = 'Web Bluetooth ist in iOS Safari nicht verfügbar. Die Teilen-Schaltfläche übergibt Dateien an die Ecosys-App, falls Ecosys dort erscheint; die Website kann den Abschluss der App-Übertragung nicht überprüfen.';
-    } else {
-      $('connectTip').textContent = 'Für die direkte BLE-Route brauchst du HTTPS und einen Chromium-Browser mit Web Bluetooth.';
-      $('platformNote').textContent = 'Dieser Browser bietet keine direkte Ecosys-BLE-Verbindung und keine Dateiübergabe über das Teilen-Menü. Die Auswahl und Vorschau deiner Dateien funktioniert trotzdem lokal.';
-    }
-  }
-
-  checkPlatform();
-  renderQueue();
-  setState('Noch nicht verbunden', 'Erst suchen, dann Gerät auswählen.');
-})();
-</script>
+<script src="ecosys-noise.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
