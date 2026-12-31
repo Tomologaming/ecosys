@@ -160,10 +160,10 @@ final class ShareViewController: UIViewController {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.widthAnchor.constraint(equalToConstant: 50).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 50).isActive = true
-        icon.accessibilityHidden = true
+        icon.isAccessibilityElement = false
 
         titleLabel.text = "Ecosys"
-        titleLabel.font = scaledFont(.title, size: 26, weight: .bold)
+        titleLabel.font = scaledFont(.title1, size: 26, weight: .bold)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = ink
         titleLabel.accessibilityTraits = .header
