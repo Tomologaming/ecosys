@@ -41,6 +41,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -72,7 +73,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var activityText: TextView
     private lateinit var deviceIdText: TextView
     private lateinit var noiseCoreDetail: TextView
-    private lateinit var scanButton: Button
+    private lateinit var btScanButton: Button
+    private lateinit var lanScanButton: Button
     private lateinit var sendButton: Button
     private lateinit var disconnectButton: Button
     private lateinit var clipboardDetail: TextView
@@ -111,7 +113,17 @@ class MainActivity : ComponentActivity() {
     private var pairingDialogNfcReset: (() -> Unit)? = null
 
     private lateinit var prefs: SharedPreferences
-    private var transport: BluetoothTransport? = null
+    private var activeTransport: EcosysTransport? = null
+    private var btTransport: BluetoothTransport? = null
+    private var lanTransport: LanTransport? = null
+    private val knownLanDevices = LinkedHashMap<String, LanDevice>()
+    private var hasScannedBt = false
+    private var hasScannedLan = false
+    private var btScanning = false
+    private var lanScanning = false
+    private var pendingSendPath: TransportPath? = null
+    private var pendingSendText: String? = null
+    private var pendingSendUri: Uri? = null
     private var identity: DeviceIdentity? = null
     private var nativeNoise: NativeNoise? = null
     private var noiseIdentityStore: NoiseIdentityStore? = null
@@ -120,7 +132,6 @@ class MainActivity : ComponentActivity() {
     private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
     private var receiverRegistered = false
-    private var hasScanned = false
     private var bluetoothReady = false
 
     private val permissionsLauncher =
@@ -139,7 +150,9 @@ class MainActivity : ComponentActivity() {
 
     private val openFileLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri != null) fileTransferManager?.startSend(uri)
+            if (uri != null) {
+                promptSendPath { path -> startSendOverPath(path, uri = uri) }
+            }
         }
 
     private val nfcSendLauncher =
@@ -158,26 +171,27 @@ class MainActivity : ComponentActivity() {
                     if (knownDevices.containsKey(address)) return
                     knownDevices[address] = device
                     rebuildDeviceList()
-                    deviceCountText.text = "${knownDevices.size} Gerät${if (knownDevices.size == 1) "" else "e"} gefunden"
+                    updateDeviceCount()
                 }
 
                 BluetoothAdapter.ACTION_DISCOVERY_STARTED -> {
-                    hasScanned = true
-                    scanButton.isEnabled = false
-                    scanButton.alpha = 0.55f
-                    scanButton.text = "Suche …"
+                    hasScannedBt = true
+                    btScanning = true
+                    updateScanButtons()
+                    updateDeviceCount()
                     scanProgress.visibility = View.VISIBLE
-                    setStatus("Suche nach Geräten in der Nähe …")
+                    setStatus("Suche nach Geräten über Bluetooth …")
                 }
 
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                    scanButton.isEnabled = true
-                    scanButton.alpha = 1f
-                    scanButton.text = "Suchen"
+                    btScanning = false
+                    updateScanButtons()
+                    rebuildDeviceList()
+                    updateDeviceCount()
                     scanProgress.visibility = View.GONE
                     setStatus(
-                        if (knownDevices.isEmpty()) "Keine Geräte gefunden"
-                        else "${knownDevices.size} Gerät${if (knownDevices.size == 1) "" else "e"} gefunden"
+                        if (knownDevices.isEmpty()) "Keine Geräte über Bluetooth gefunden"
+                        else "${knownDevices.size} Gerät${if (knownDevices.size == 1) "" else "e"} über Bluetooth gefunden"
                     )
                 }
 
@@ -210,14 +224,14 @@ class MainActivity : ComponentActivity() {
         noiseCoreDetail.text = when {
             nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
             noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
-            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · RFCOMM-Pairing verfügbar"
+            else -> "Noise XX bereit · Schlüssel im Android Keystore geschützt · Bluetooth- und Netzwerk-Pairing verfügbar"
         }
 
         fileTransferManager = FileTransferManager(
             context = applicationContext,
             nativeNoise = nativeNoise,
             identityProvider = { noiseIdentity },
-            sendPayload = { payload -> transport?.sendSecurePayload(payload) == true },
+            sendPayload = { payload -> activeTransport?.sendSecurePayload(payload) == true },
             listener = object : FileTransferManager.Listener {
                 override fun onStateChanged(
                     incoming: FileTransferManager.IncomingState,
@@ -278,7 +292,7 @@ class MainActivity : ComponentActivity() {
         val allowedClipboardPeers = prefs.getStringSet(CLIPBOARD_PEERS_KEY, emptySet())?.toSet() ?: emptySet()
         clipboardCoordinator = ClipboardCoordinator(
             allowedPeers = allowedClipboardPeers,
-            canSend = { transport?.canSendSecurePayload == true },
+            canSend = { activeTransport?.canSendSecurePayload == true },
             sendState = ::sendClipboardState,
             sendSet = ::sendClipboardSet,
             applyRemote = ::queueRemoteClipboard,
@@ -297,11 +311,14 @@ class MainActivity : ComponentActivity() {
         addLog("Ecosys gestartet")
         handleNfcSendIntent(intent)
 
+        startLanTransport()
         if (hasRequiredPermissions()) {
             startBluetooth()
         } else {
             permissionsLauncher.launch(requiredPermissions())
         }
+        updateScanButtons()
+        updateDeviceCount()
     }
 
     // ---------------------------------------------------------------- UI
@@ -501,7 +518,7 @@ class MainActivity : ComponentActivity() {
         }
         texts.addView(label(Build.MODEL, R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
         texts.addView(
-            label("Android · Ecosys Bluetooth", R.dimen.text_caption, color(R.color.ecosys_muted))
+            label("Android · Ecosys Bluetooth & Netzwerk", R.dimen.text_caption, color(R.color.ecosys_muted))
                 .apply { setPadding(0, 2.dp, 0, 0) }
         )
         row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -553,9 +570,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildNearbyHeader(): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
         val texts = LinearLayout(this).apply {
@@ -565,13 +581,27 @@ class MainActivity : ComponentActivity() {
         deviceCountText = label("Noch nicht gesucht", R.dimen.text_caption, color(R.color.ecosys_muted))
             .apply { setPadding(0, 3.dp, 0, 0) }
         texts.addView(deviceCountText)
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(texts)
 
-        scanButton = actionButton("Suchen", primary = true, iconRes = R.drawable.ic_search)
-        scanButton.contentDescription = getString(R.string.cd_scan_devices)
-        scanButton.setOnClickListener { startDiscovery() }
-        row.addView(scanButton)
-        return row
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        btScanButton = actionButton("Bluetooth", primary = true, iconRes = R.drawable.ic_bluetooth).apply {
+            contentDescription = "Nach Ecosys-Geräten per Bluetooth suchen"
+            setOnClickListener { startDiscovery() }
+        }
+        buttons.addView(btScanButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        lanScanButton = actionButton("Netzwerk", primary = true, iconRes = R.drawable.ic_link).apply {
+            contentDescription = "Nach Ecosys-Geräten im selben Netzwerk suchen"
+            setOnClickListener { startLanDiscovery() }
+        }
+        buttons.addView(lanScanButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = 8.dp
+        })
+        container.addView(buttons, topMargin(10))
+        return container
     }
 
     private fun buildDeviceCard(): View {
@@ -595,10 +625,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp, 0, 0, 0)
         }
-        texts.addView(label("Beide Geräte brauchen Bluetooth", R.dimen.text_small, color(R.color.ecosys_ink), medium = true))
+        texts.addView(label("Beide Geräte brauchen Bluetooth oder dasselbe WLAN", R.dimen.text_small, color(R.color.ecosys_ink), medium = true))
         texts.addView(
             label(
-                "Beim ersten Verbinden kann eine Kopplung bestätigt werden müssen.",
+                "Beim ersten Verbinden zeigen beide Geräte einen Sicherheitscode. Bestätige ihn nur, wenn beide Codes gleich sind.",
                 R.dimen.text_caption,
                 color(R.color.ecosys_muted)
             ).apply {
@@ -771,7 +801,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun armNfcSend(uri: Uri) {
-        if (transport?.canSendSecurePayload != true) {
+        if (activeTransport?.canSendSecurePayload != true) {
             pendingNfcSendUri = uri
             setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
             updateFileUi()
@@ -804,7 +834,7 @@ class MainActivity : ComponentActivity() {
             updateFileUi()
             return
         }
-        if (transport?.canSendSecurePayload != true) {
+        if (activeTransport?.canSendSecurePayload != true) {
             setStatus("NFC bestätigt, aber die sichere Verbindung ist nicht mehr aktiv.")
             updateFileUi()
             return
@@ -833,7 +863,7 @@ class MainActivity : ComponentActivity() {
         val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
         intent.action = null
         pendingNfcSendUri = uri
-        if (transport?.canSendSecurePayload == true) {
+        if (activeTransport?.canSendSecurePayload == true) {
             armNfcSend(uri)
         } else {
             setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
@@ -853,9 +883,9 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp, 0, 0, 0)
         }
-        headerTexts.addView(label("Dateien über Bluetooth", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        headerTexts.addView(label("Dateien sicher senden", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
         fileDetail = label(
-            "Verbinde ein Gerät, um Dateien zu senden.",
+            "Wähle beim Senden ausdrücklich Bluetooth oder Netzwerk.",
             R.dimen.text_caption,
             color(R.color.ecosys_muted)
         ).apply {
@@ -878,7 +908,12 @@ class MainActivity : ComponentActivity() {
         fileSendButton = actionButton("Datei senden", primary = true, iconRes = R.drawable.ic_sync).apply {
             isEnabled = false
             alpha = 0.45f
-            setOnClickListener { openFileLauncher.launch(arrayOf("*/*")) }
+            setOnClickListener {
+                if (activeTransport?.canSendSecurePayload != true) {
+                    setStatus("Wähle beim Senden Bluetooth oder Netzwerk – Datei wird danach ausgewählt")
+                }
+                openFileLauncher.launch(arrayOf("*/*"))
+            }
         }
         card.addView(fileSendButton, topMargin(14))
 
@@ -887,7 +922,7 @@ class MainActivity : ComponentActivity() {
             alpha = 0.45f
             setOnClickListener {
                 when {
-                    transport?.canSendSecurePayload != true ->
+                    activeTransport?.canSendSecurePayload != true ->
                         setStatus("NFC-Senden braucht eine sichere Verbindung – erst Gerät verbinden")
                     nfcCoordinator?.hasHardware != true ->
                         setStatus("Dieses Gerät hat kein NFC")
@@ -900,7 +935,7 @@ class MainActivity : ComponentActivity() {
 
         card.addView(
             label(
-                "Dateien werden erst nach ausdrücklicher Annahme verschlüsselt übertragen, in 32-KiB-Segmenten geprüft und per SHA-256 verifiziert. Protokoll v1 hat keine Zustellbestätigung.",
+                "Dateien werden erst nach ausdrücklicher Annahme verschlüsselt übertragen, in 32-KiB-Segmenten geprüft und per SHA-256 verifiziert. Der Sendeweg (Bluetooth oder Netzwerk) wird immer ausdrücklich gewählt. Protokoll v1 hat keine Zustellbestätigung.",
                 R.dimen.text_caption,
                 color(R.color.ecosys_muted)
             ).apply {
@@ -930,7 +965,7 @@ class MainActivity : ComponentActivity() {
                 lines.add("Gespeichert: ${incoming.savedPath}")
             }
         }
-        fileDetail.text = if (lines.isEmpty()) "Verbinde ein Gerät, um Dateien zu senden." else lines.joinToString("\n")
+        fileDetail.text = if (lines.isEmpty()) "Wähle beim Senden ausdrücklich Bluetooth oder Netzwerk." else lines.joinToString("\n")
         if (incoming.stage != FileTransferManager.Stage.OFFER_PENDING) {
             fileOfferDialog?.dismiss()
             fileOfferDialog = null
@@ -942,13 +977,15 @@ class MainActivity : ComponentActivity() {
         if (!::fileSendButton.isInitialized || !::fileProgress.isInitialized) return
         val outgoing = latestOutgoingFile
         val incoming = latestIncomingFile
-        val ready = transport?.canSendSecurePayload == true
+        val ready = activeTransport?.canSendSecurePayload == true
         val busy = incoming.stage == FileTransferManager.Stage.RECEIVING ||
             incoming.stage == FileTransferManager.Stage.OFFER_PENDING ||
             outgoing.stage == FileTransferManager.Stage.PREPARING ||
             outgoing.stage == FileTransferManager.Stage.WAITING_FOR_ACCEPT ||
             outgoing.stage == FileTransferManager.Stage.SENDING
-        val canSend = ready && !busy
+        // Sending may start from discovered devices: the send dialog asks for the
+        // explicit path (Bluetooth/Netzwerk) and then for a found device.
+        val canSend = !busy
         fileSendButton.isEnabled = canSend
         fileSendButton.alpha = if (canSend) 1f else 0.45f
         fileSendButton.text = when (outgoing.stage) {
@@ -958,7 +995,7 @@ class MainActivity : ComponentActivity() {
             else -> "Datei senden"
         }
         nfcSendButton?.let { button ->
-            val nfcReady = canSend && nfcCoordinator?.hasHardware == true
+            val nfcReady = ready && !busy && nfcCoordinator?.hasHardware == true
             button.isEnabled = nfcReady
             button.alpha = if (nfcReady) 1f else 0.45f
             button.text = if (nfcCoordinator?.isSendArmed == true)
@@ -985,7 +1022,7 @@ class MainActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return
         fileOfferDialog?.dismiss()
         val dialogContext = ContextThemeWrapper(this, R.style.EcosysDialogTheme)
-        val peer = transport?.peerName ?: "Die Gegenstelle"
+        val peer = activeTransport?.peerName ?: "Die Gegenstelle"
         val message = "$peer möchte ${offer.fileName} (${FileTransferRules.formatSize(offer.size)}) senden.\n\n" +
             "Erst nach deiner Annahme werden Daten übertragen und in einem geschützten Bereich zwischengespeichert. Es gibt keine Zustellbestätigung."
         val dialog = AlertDialog.Builder(dialogContext)
@@ -1201,16 +1238,16 @@ class MainActivity : ComponentActivity() {
     private fun rebuildDeviceList() {
         devicesContainer.removeAllViews()
 
-        if (knownDevices.isEmpty()) {
+        if (!hasScannedBt && !hasScannedLan && knownDevices.isEmpty() && knownLanDevices.isEmpty()) {
             val empty = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(12.dp, 14.dp, 12.dp, 14.dp)
             }
-            empty.addView(iconView(R.drawable.ic_bluetooth, 26, color(R.color.ecosys_faint)))
+            empty.addView(iconView(R.drawable.ic_devices, 26, color(R.color.ecosys_faint)))
             empty.addView(
                 label(
-                    if (hasScanned) "Keine Geräte gefunden" else "Noch nicht gesucht – tippe auf „Suchen“.",
+                    "Noch nicht gesucht – tippe auf „Bluetooth“ oder „Netzwerk“.",
                     R.dimen.text_small,
                     color(R.color.ecosys_muted)
                 ).apply {
@@ -1222,19 +1259,68 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        var first = true
-        for (device in knownDevices.values) {
-            if (!first) {
+        fun addSectionHeader(title: String, topGap: Int) {
+            if (topGap > 0) {
                 devicesContainer.addView(divider(), LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     1.dp
-                ).apply {
-                    topMargin = 10.dp
-                    bottomMargin = 10.dp
-                })
+                ).apply { topMargin = topGap.dp })
             }
-            first = false
-            devicesContainer.addView(deviceRow(device))
+            devicesContainer.addView(sectionLabel(title).apply {
+                setPadding(0, 12.dp, 0, 4.dp)
+            })
+        }
+
+        fun addEmptyNote(text: String) {
+            devicesContainer.addView(
+                label(text, R.dimen.text_small, color(R.color.ecosys_muted)).apply {
+                    setPadding(0, 6.dp, 0, 8.dp)
+                }
+            )
+        }
+
+        if (hasScannedBt || knownDevices.isNotEmpty()) {
+            addSectionHeader("BLUETOOTH", 0)
+            if (knownDevices.isEmpty()) {
+                addEmptyNote("Keine Geräte über Bluetooth gefunden")
+            } else {
+                var first = true
+                for (device in knownDevices.values) {
+                    if (!first) {
+                        devicesContainer.addView(divider(), LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1.dp
+                        ).apply {
+                            topMargin = 10.dp
+                            bottomMargin = 10.dp
+                        })
+                    }
+                    first = false
+                    devicesContainer.addView(deviceRow(device))
+                }
+            }
+        }
+
+        if (hasScannedLan || knownLanDevices.isNotEmpty()) {
+            addSectionHeader("NETZWERK", 8)
+            if (knownLanDevices.isEmpty()) {
+                addEmptyNote("Keine Geräte im Netzwerk gefunden")
+            } else {
+                var first = true
+                for (device in knownLanDevices.values) {
+                    if (!first) {
+                        devicesContainer.addView(divider(), LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            1.dp
+                        ).apply {
+                            topMargin = 10.dp
+                            bottomMargin = 10.dp
+                        })
+                    }
+                    first = false
+                    devicesContainer.addView(lanDeviceRow(device))
+                }
+            }
         }
     }
 
@@ -1264,8 +1350,40 @@ class MainActivity : ComponentActivity() {
             contentDescription = "${getString(R.string.cd_connect_device)}: ${device.name ?: "Unbekanntes Gerät"}"
         }
         connect.setOnClickListener {
-            transport?.connect(device)
-            setStatus("Verbinde mit ${device.name ?: "Gerät"} …")
+            clearPendingSend()
+            connectTransport(TransportPath.BLUETOOTH, btDevice = device)
+        }
+        row.addView(connect)
+        return row
+    }
+
+    private fun lanDeviceRow(device: LanDevice): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        row.addView(iconTile(R.drawable.ic_link, 38, color(R.color.ecosys_accent), 19))
+
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 8.dp, 0)
+        }
+        texts.addView(
+            label(device.name, R.dimen.text_body, color(R.color.ecosys_ink), medium = true)
+        )
+        texts.addView(
+            label("Netzwerk · gleiches WLAN · ${device.platform}", R.dimen.text_caption, color(R.color.ecosys_muted))
+                .apply { setPadding(0, 2.dp, 0, 0) }
+        )
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val connect = compactButton("Verbinden", primary = true).apply {
+            contentDescription = "${getString(R.string.cd_connect_device)}: ${device.name}"
+        }
+        connect.setOnClickListener {
+            clearPendingSend()
+            connectTransport(TransportPath.NETWORK, lanDevice = device)
         }
         row.addView(connect)
         return row
@@ -1279,29 +1397,24 @@ class MainActivity : ComponentActivity() {
         if (adapter == null) {
             bluetoothReady = false
             setStatus("Bluetooth wird nicht unterstützt")
+            updateOverview()
             return
         }
         if (!adapter.isEnabled) {
             bluetoothReady = false
             setStatus("Bluetooth ist ausgeschaltet")
+            updateOverview()
             return
         }
         bluetoothReady = true
-        if (transport == null) {
-            transport = BluetoothTransport(
+        if (btTransport == null) {
+            val created = BluetoothTransport(
                 adapter = adapter,
                 onState = { state ->
                     runOnUiThread {
-                        setStatus(state)
-                        addLog(state)
-                        updateSecureSendButton()
-                        if (state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")) {
-                            connectionDetail.text = "Geräte authentifiziert · verschlüsselte Textnachrichten bereit."
-                            val pendingShare = pendingNfcSendUri
-                            if (pendingShare != null) {
-                                pendingNfcSendUri = null
-                                armNfcSend(pendingShare)
-                            }
+                        val current = btTransport
+                        if (activeTransport === current || activeTransport == null) {
+                            handleTransportState(current, state)
                         }
                     }
                 },
@@ -1311,18 +1424,9 @@ class MainActivity : ComponentActivity() {
                     // authenticate its peer without racing a delayed UI reset.
                     clipboardSessionGeneration.incrementAndGet()
                     clipboardCoordinator?.onSessionEnded()
-                    runOnUiThread {
-                        fileTransferManager?.onSessionEnded()
-                        clearPendingRemoteClipboard()
-                        updateConnectionButtons(connected)
-                        val now = transport?.peerName
-                        connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
-                        connectionDetail.text = if (connected)
-                            "Bluetooth verbunden · Noise-XX-Handshake und SAS-Prüfung laufen."
-                        else "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen."
-                        setStatus(if (connected) "Verbunden · prüfe sichere Identität …" else "Bereit für Geräte in der Nähe")
-                        renderKnownPeers()
-                        updateClipboardUi()
+                    val current = btTransport
+                    if (activeTransport === current) {
+                        handleTransportConnected(current, connected)
                     }
                 },
                 noiseCore = nativeNoise,
@@ -1331,10 +1435,216 @@ class MainActivity : ComponentActivity() {
                 requestPairingApproval = ::requestNoisePairingApproval,
                 onMessageReceived = ::handleSecureMessage,
                 onPeerAuthenticated = { peerId -> clipboardCoordinator?.onPeerAuthenticated(peerId) }
-            ).also { it.startServer() }
+            )
+            btTransport = created
+            if (activeTransport == null) activeTransport = created
+            created.startServer()
+            updateOverview()
         } else {
             setStatus("Bereit für Geräte in der Nähe")
         }
+    }
+
+    private fun startLanTransport() {
+        if (lanTransport != null) return
+        val created = LanTransport(
+            onState = { state ->
+                runOnUiThread {
+                    val current = lanTransport
+                    if (activeTransport === current || activeTransport == null) {
+                        handleTransportState(current, state)
+                    }
+                }
+            },
+            onConnected = { connected ->
+                clipboardSessionGeneration.incrementAndGet()
+                clipboardCoordinator?.onSessionEnded()
+                val current = lanTransport
+                if (activeTransport === current) {
+                    handleTransportConnected(current, connected)
+                }
+            },
+            noiseCore = nativeNoise,
+            noiseIdentity = noiseIdentity,
+            identityStore = noiseIdentityStore,
+            requestPairingApproval = ::requestNoisePairingApproval,
+            onMessageReceived = ::handleSecureMessage,
+            onPeerAuthenticated = { peerId -> clipboardCoordinator?.onPeerAuthenticated(peerId) }
+        )
+        lanTransport = created
+        if (activeTransport == null) activeTransport = created
+        created.startServer()
+        updateOverview()
+    }
+
+    private fun handleTransportState(source: EcosysTransport?, state: String) {
+        setStatus(state)
+        addLog(state)
+        updateSecureSendButton()
+        val authenticated = state.startsWith("Noise XX authentifiziert") ||
+            state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")
+        if (authenticated) {
+            connectionDetail.text = "Geräte authentifiziert · verschlüsselte Nachrichten bereit."
+            val path = source?.path
+            if (path != null && pendingSendPath == path) flushPendingSend(path)
+            val pendingShare = pendingNfcSendUri
+            if (pendingShare != null) {
+                pendingNfcSendUri = null
+                armNfcSend(pendingShare)
+            }
+        }
+    }
+
+    private fun handleTransportConnected(source: EcosysTransport?, connected: Boolean) {
+        val pathLabel = source?.path?.label ?: "Bluetooth"
+        runOnUiThread {
+            if (activeTransport !== source) return@runOnUiThread
+            fileTransferManager?.onSessionEnded()
+            clearPendingRemoteClipboard()
+            updateConnectionButtons(connected)
+            val now = source?.peerName
+            connectionTitle.text = if (connected && now != null) now else "Kein Gerät verbunden"
+            connectionDetail.text = if (connected)
+                "$pathLabel verbunden · Noise-XX-Handshake und SAS-Prüfung laufen."
+            else "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen."
+            if (!connected && pendingSendPath != null) clearPendingSend()
+            setStatus(if (connected) "Verbunden über $pathLabel · prüfe sichere Identität …" else "Bereit für Geräte in der Nähe")
+            renderKnownPeers()
+            updateClipboardUi()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectTransport(
+        path: TransportPath,
+        btDevice: BluetoothDevice? = null,
+        lanDevice: LanDevice? = null
+    ) {
+        val target: EcosysTransport = when (path) {
+            TransportPath.BLUETOOTH -> btTransport ?: run {
+                setStatus("Bluetooth ist nicht verfügbar")
+                clearPendingSend()
+                return
+            }
+            TransportPath.NETWORK -> lanTransport ?: run {
+                setStatus("Netzwerk ist nicht verfügbar")
+                clearPendingSend()
+                return
+            }
+        }
+        val other: EcosysTransport? = if (target === btTransport) lanTransport else btTransport
+        activeTransport = target
+        if (other?.isConnected == true) other.disconnect()
+        if (target.canSendSecurePayload) {
+            if (pendingSendPath == path) flushPendingSend(path)
+            return
+        }
+        if (target.isConnected) return
+        when (path) {
+            TransportPath.BLUETOOTH -> {
+                val device = btDevice ?: run {
+                    setStatus("Kein Bluetooth-Gerät ausgewählt")
+                    return
+                }
+                val transport = btTransport ?: return
+                transport.connect(device)
+                setStatus("Verbinde über Bluetooth mit ${device.name ?: "Gerät"} …")
+            }
+            TransportPath.NETWORK -> {
+                val device = lanDevice ?: run {
+                    setStatus("Kein Netzwerk-Gerät ausgewählt")
+                    return
+                }
+                lanTransport?.connect(device)
+            }
+        }
+    }
+
+    private fun promptSendPath(onChosen: (TransportPath) -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val labels = arrayOf(TransportPath.BLUETOOTH.label, TransportPath.NETWORK.label)
+        AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+            .setTitle("Senden über")
+            .setItems(labels) { _, which ->
+                onChosen(if (which == 0) TransportPath.BLUETOOTH else TransportPath.NETWORK)
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun startSendOverPath(path: TransportPath, uri: Uri? = null, text: String? = null) {
+        clearPendingSend()
+        pendingSendPath = path
+        pendingSendText = text
+        pendingSendUri = uri
+        val current = activeTransport
+        if (current?.path == path && current.canSendSecurePayload) {
+            flushPendingSend(path)
+            return
+        }
+        if (current?.path == path && current.isConnected) {
+            setStatus("Warte auf die sichere Verbindung über ${path.label} …")
+            return
+        }
+        showDevicePickerForSend(path)
+    }
+
+    private fun showDevicePickerForSend(path: TransportPath) {
+        if (isFinishing || isDestroyed) return
+        if (path == TransportPath.BLUETOOTH) {
+            val devices = knownDevices.values.toList()
+            if (devices.isEmpty()) {
+                clearPendingSend()
+                setStatus("Keine Geräte über Bluetooth gefunden – starte zuerst die Bluetooth-Suche")
+                return
+            }
+            val labels = devices.map { it.name ?: "Unbekanntes Gerät" }.toTypedArray()
+            AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+                .setTitle("Gerät auswählen · Bluetooth")
+                .setItems(labels) { _, which ->
+                    connectTransport(TransportPath.BLUETOOTH, btDevice = devices[which])
+                }
+                .setNegativeButton("Abbrechen") { _, _ -> clearPendingSend() }
+                .setOnCancelListener { clearPendingSend() }
+                .show()
+        } else {
+            val devices = knownLanDevices.values.toList()
+            if (devices.isEmpty()) {
+                clearPendingSend()
+                setStatus("Keine Geräte im Netzwerk gefunden – starte zuerst die Netzwerk-Suche")
+                return
+            }
+            val labels = devices.map { it.name }.toTypedArray()
+            AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+                .setTitle("Gerät auswählen · Netzwerk")
+                .setItems(labels) { _, which ->
+                    connectTransport(TransportPath.NETWORK, lanDevice = devices[which])
+                }
+                .setNegativeButton("Abbrechen") { _, _ -> clearPendingSend() }
+                .setOnCancelListener { clearPendingSend() }
+                .show()
+        }
+    }
+
+    private fun flushPendingSend(path: TransportPath) {
+        if (pendingSendPath != path) return
+        val text = pendingSendText
+        val uri = pendingSendUri
+        clearPendingSend()
+        when {
+            text != null -> sendTextMessage(text)
+            uri != null -> {
+                setStatus("Sichere Verbindung über ${path.label} · Datei wird gesendet")
+                fileTransferManager?.startSend(uri)
+            }
+        }
+        updateFileUi()
+    }
+
+    private fun clearPendingSend() {
+        pendingSendPath = null
+        pendingSendText = null
+        pendingSendUri = null
     }
 
     /**
@@ -1456,14 +1766,67 @@ class MainActivity : ComponentActivity() {
         }
 
         knownDevices.clear()
-        hasScanned = true
+        hasScannedBt = true
+        btScanning = true
         rebuildDeviceList()
-        deviceCountText.text = "Suche läuft …"
+        updateScanButtons()
+        updateDeviceCount()
         if (adapter.isDiscovering) adapter.cancelDiscovery()
         val started = adapter.startDiscovery()
         if (!started) {
+            btScanning = false
+            updateScanButtons()
+            updateDeviceCount()
             scanProgress.visibility = View.GONE
-            setStatus("Suche konnte nicht gestartet werden")
+            setStatus("Bluetooth-Suche konnte nicht gestartet werden")
+        }
+    }
+
+    private fun startLanDiscovery() {
+        if (lanScanning) return
+        lanScanning = true
+        hasScannedLan = true
+        knownLanDevices.clear()
+        updateScanButtons()
+        updateDeviceCount()
+        rebuildDeviceList()
+        setStatus("Suche nach Geräten im Netzwerk …")
+        LanDiscovery.scan { devices ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                lanScanning = false
+                knownLanDevices.clear()
+                for (device in devices) knownLanDevices[device.id] = device
+                updateScanButtons()
+                rebuildDeviceList()
+                updateDeviceCount()
+                setStatus(
+                    if (knownLanDevices.isEmpty()) "Keine Geräte im Netzwerk gefunden"
+                    else "${knownLanDevices.size} Gerät${if (knownLanDevices.size == 1) "" else "e"} im Netzwerk gefunden"
+                )
+                addLog("Netzwerk-Suche: ${knownLanDevices.size} Gerät(e)")
+                updateOverview()
+            }
+        }
+    }
+
+    private fun updateScanButtons() {
+        if (!::btScanButton.isInitialized || !::lanScanButton.isInitialized) return
+        btScanButton.isEnabled = !btScanning
+        btScanButton.alpha = if (btScanning) 0.55f else 1f
+        btScanButton.text = if (btScanning) "Suche …" else "Bluetooth"
+        lanScanButton.isEnabled = !lanScanning
+        lanScanButton.alpha = if (lanScanning) 0.55f else 1f
+        lanScanButton.text = if (lanScanning) "Suche …" else "Netzwerk"
+    }
+
+    private fun updateDeviceCount() {
+        if (!::deviceCountText.isInitialized) return
+        deviceCountText.text = when {
+            btScanning -> "Bluetooth-Suche läuft …"
+            lanScanning -> "Netzwerk-Suche läuft …"
+            !hasScannedBt && !hasScannedLan -> "Noch nicht gesucht"
+            else -> "${knownDevices.size} über Bluetooth · ${knownLanDevices.size} über Netzwerk gefunden"
         }
     }
 
@@ -1489,7 +1852,7 @@ class MainActivity : ComponentActivity() {
         val payload = envelope.optJSONObject("payload") ?: return
         // Rust has already bound this validated sender to the authenticated Noise static key.
         val sender = envelope.optString("sender")
-        val authenticatedPeer = transport?.authenticatedPeerDeviceId
+        val authenticatedPeer = activeTransport?.authenticatedPeerDeviceId
         if (sender.isNotEmpty() && (authenticatedPeer == null || authenticatedPeer == sender)) {
             clipboardCoordinator?.onPeerAuthenticated(sender)
         }
@@ -1571,9 +1934,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun promptTextMessage() {
-        if (transport?.canSendSecurePayload != true) {
-            setStatus(SecureSessionGate.BLOCKED_REASON)
-            return
+        if (activeTransport?.canSendSecurePayload != true) {
+            setStatus("Wähle beim Senden Bluetooth oder Netzwerk – die Geräteauswahl folgt danach")
         }
         val dialogContext = ContextThemeWrapper(this, R.style.EcosysDialogTheme)
         val container = LinearLayout(this).apply {
@@ -1631,7 +1993,7 @@ class MainActivity : ComponentActivity() {
                     errorText.visibility = View.VISIBLE
                 } else {
                     dialog.dismiss()
-                    sendTextMessage(body)
+                    promptSendPath { path -> startSendOverPath(path, text = body) }
                 }
             }
             editor.requestFocus()
@@ -1643,13 +2005,17 @@ class MainActivity : ComponentActivity() {
     private fun sendTextMessage(text: String) {
         val body = text.trim()
         if (body.isEmpty()) return
+        if (activeTransport?.canSendSecurePayload != true) {
+            setStatus(SecureSessionGate.BLOCKED_REASON)
+            return
+        }
         val core = nativeNoise ?: return
         val identity = noiseIdentity ?: return
         val messageId = UUID.randomUUID().toString().replace("-", "")
         var envelope: ByteArray? = null
         try {
             envelope = core.encodeTextMessage(identity.publicKey, messageId, System.currentTimeMillis(), body)
-            if (transport?.sendSecurePayload(envelope, messageId) == true) {
+            if (activeTransport?.sendSecurePayload(envelope, messageId) == true) {
                 addLog("Sichere Nachricht gesendet · warte auf Zustellbestätigung")
                 setStatus("Textnachricht verschlüsselt gesendet")
             }
@@ -1665,12 +2031,12 @@ class MainActivity : ComponentActivity() {
     private fun sendDeliveryReceipt(receivedId: String) {
         val core = nativeNoise ?: return
         val identity = noiseIdentity ?: return
-        if (receivedId.isBlank() || transport?.canSendSecurePayload != true) return
+        if (receivedId.isBlank() || activeTransport?.canSendSecurePayload != true) return
         var envelope: ByteArray? = null
         try {
             val receiptId = UUID.randomUUID().toString().replace("-", "")
             envelope = core.encodeDeliveryReceipt(identity.publicKey, receiptId, System.currentTimeMillis(), receivedId)
-            if (transport?.sendSecurePayload(envelope) != true) runOnUiThread { addLog("Zustellbestätigung konnte nicht gesendet werden") }
+            if (activeTransport?.sendSecurePayload(envelope) != true) runOnUiThread { addLog("Zustellbestätigung konnte nicht gesendet werden") }
         } catch (error: Throwable) {
             runOnUiThread { addLog("Zustellbestätigung fehlgeschlagen: " + (error.message ?: error.javaClass.simpleName)) }
         } finally {
@@ -1679,7 +2045,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun disconnect() {
-        transport?.disconnect()
+        clearPendingSend()
+        activeTransport?.disconnect()
+        activeTransport = null
         clipboardSessionGeneration.incrementAndGet()
         clearPendingRemoteClipboard()
         clipboardCoordinator?.onSessionEnded()
@@ -1694,14 +2062,14 @@ class MainActivity : ComponentActivity() {
     private fun sendClipboardState(enabled: Boolean, maxChars: Int): Boolean {
         val core = nativeNoise ?: return false
         val identity = noiseIdentity ?: return false
-        if (transport?.canSendSecurePayload != true) return false
+        if (activeTransport?.canSendSecurePayload != true) return false
         var envelope: ByteArray? = null
         return try {
             val messageId = UUID.randomUUID().toString().replace("-", "")
             envelope = core.encodeClipboardState(
                 identity.publicKey, messageId, System.currentTimeMillis(), enabled, maxChars
             ) ?: return false
-            transport?.sendSecurePayload(envelope) == true
+            activeTransport?.sendSecurePayload(envelope) == true
         } catch (_: Throwable) {
             false
         } finally {
@@ -1713,14 +2081,14 @@ class MainActivity : ComponentActivity() {
     private fun sendClipboardSet(update: ClipboardUpdate): Boolean {
         val core = nativeNoise ?: return false
         val identity = noiseIdentity ?: return false
-        if (transport?.canSendSecurePayload != true) return false
+        if (activeTransport?.canSendSecurePayload != true) return false
         var envelope: ByteArray? = null
         return try {
             val messageId = UUID.randomUUID().toString().replace("-", "")
             envelope = core.encodeClipboardSet(
                 identity.publicKey, messageId, System.currentTimeMillis(), update.text
             ) ?: return false
-            transport?.sendSecurePayload(envelope) == true
+            activeTransport?.sendSecurePayload(envelope) == true
         } catch (_: Throwable) {
             false
         } finally {
@@ -1759,6 +2127,10 @@ class MainActivity : ComponentActivity() {
         val manager = clipboardManager ?: return
         // The label is a constant; the clipboard text is never logged or persisted by Ecosys.
         manager.setPrimaryClip(ClipData.newPlainText("Ecosys", text))
+        // Short notice without content, only when a remote value was actually applied.
+        runCatching {
+            Toast.makeText(this, getString(R.string.clipboard_received_notice), Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Reads only plain text and only while the activity is resumed (Android 10+ restriction). */
@@ -1805,7 +2177,7 @@ class MainActivity : ComponentActivity() {
 
     private fun shareLocalClipboard(force: Boolean = false) {
         val coordinator = clipboardCoordinator ?: return
-        if (transport?.canSendSecurePayload != true) {
+        if (activeTransport?.canSendSecurePayload != true) {
             if (force) {
                 setStatus(SecureSessionGate.BLOCKED_REASON)
                 updateClipboardUi()
@@ -1842,7 +2214,7 @@ class MainActivity : ComponentActivity() {
         val enabled = coordinator.toggleSharing()
         if (enabled == null) {
             setStatus(
-                if (transport?.canSendSecurePayload == true) "Warte auf die authentifizierte Geräte-ID."
+                if (activeTransport?.canSendSecurePayload == true) "Warte auf die authentifizierte Geräte-ID."
                 else SecureSessionGate.BLOCKED_REASON
             )
         } else if (enabled) {
@@ -1858,7 +2230,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateClipboardUi() {
         if (!::clipboardDetail.isInitialized || !::clipboardToggle.isInitialized || !::clipboardSendButton.isInitialized) return
-        val connected = transport?.isConnected == true
+        val connected = activeTransport?.isConnected == true
         val snap = clipboardCoordinator?.snapshot()
         val ready = snap?.sessionReady == true
         val peerKnown = snap?.peerId != null
@@ -1876,7 +2248,7 @@ class MainActivity : ComponentActivity() {
         clipboardSendButton.isEnabled = canSendNow
         clipboardSendButton.alpha = if (canSendNow) 1f else 0.45f
 
-        val peer = transport?.peerName ?: "das andere Gerät"
+        val peer = activeTransport?.peerName ?: "das andere Gerät"
         clipboardDetail.text = when {
             !connected -> "Verbinde zuerst ein Gerät."
             !ready -> StatusMessage.friendly(SecureSessionGate.BLOCKED_REASON)
@@ -1936,21 +2308,22 @@ class MainActivity : ComponentActivity() {
 
     private fun updateSecureSendButton() {
         if (!::sendButton.isInitialized) return
-        val ready = transport?.canSendSecurePayload == true
-        sendButton.isEnabled = ready
-        sendButton.alpha = if (ready) 1f else 0.45f
+        // Text sending starts by choosing Bluetooth or Netzwerk and then a device
+        // found by that search path; sending itself still requires a secure session.
+        sendButton.isEnabled = true
+        sendButton.alpha = 1f
         updateFileUi()
     }
 
     private fun updateOverview() {
         if (!::overviewConnectionValue.isInitialized) return
-        val connected = transport?.isConnected == true
-        val secureReady = transport?.canSendSecurePayload == true
+        val connected = activeTransport?.isConnected == true
+        val secureReady = activeTransport?.canSendSecurePayload == true
         val noiseAvailable = nativeNoise != null && noiseIdentity != null
 
         overviewConnectionValue.text = when {
             connected -> "Verbunden"
-            bluetoothReady -> "Bereit"
+            bluetoothReady || lanTransport != null -> "Bereit"
             else -> "Inaktiv"
         }
         overviewDevicesValue.text = knownPeers.list().size.toString()
@@ -2189,8 +2562,11 @@ class MainActivity : ComponentActivity() {
         fileOfferDialog = null
         fileTransferManager?.close()
         fileTransferManager = null
-        transport?.close()
-        transport = null
+        btTransport?.close()
+        btTransport = null
+        lanTransport?.close()
+        lanTransport = null
+        activeTransport = null
         noiseIdentity?.close()
         noiseIdentity = null
         super.onDestroy()

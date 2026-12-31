@@ -1,0 +1,1090 @@
+// ecosys /web app logic: local file selection, Web Bluetooth GATT transport,
+// Noise-XX handshake + SAS confirmation and authenticated file sending.
+(() => {
+  'use strict';
+
+  const E = window.EcosysNoise;
+
+  // Ecosys BLE UUIDs, identical across the native BLE implementations.
+  const SERVICE = '6e6f4d4f-0002-4d4f-4d4f-45434f595300';
+  const TX = '6e6f4d4f-0003-4d4f-4d4f-45434f595300';
+  const RX = '6e6f4d4f-0004-4d4f-4d4f-45434f595300';
+  const FILE_CHUNK = 32 * 1024;
+  const MIN_PACKET = 20;
+  const MAX_WRITE_PACKET = 512;
+  const HANDSHAKE_TIMEOUT_MS = 45000;
+  const PAIRING_TIMEOUT_MS = 90000;
+  const ACCEPT_TIMEOUT_MS = 120000;
+  const TRANSFER_STEP_TIMEOUT_MS = 90000;
+  const MAX_ATTEMPTS = 3;
+
+  const queue = [];
+
+  const state = {
+    device: null,
+    tx: null,
+    rx: null,
+    reassembler: null,
+    maxPacket: MIN_PACKET,
+    identity: null,
+    handshake: null,
+    pending: null,
+    session: null,
+    phase: 'disconnected',
+    localConfirmed: false,
+    remoteConfirmed: false,
+    peerName: null,
+    transfer: null,
+    sendQueue: [],
+    sending: false,
+    stopSending: false,
+    connecting: false,
+    timers: { handshake: null, pairing: null, transfer: null },
+    writeChain: Promise.resolve(),
+    messageChain: Promise.resolve(),
+    toastTimer: null,
+  };
+
+  const $ = id => document.getElementById(id);
+  const filePicker = $('filePicker');
+  const dropzone = $('dropzone');
+  const queueNode = $('queue');
+  const sasDialog = $('sasDialog');
+  const help = $('helpDialog');
+
+  const formatBytes = n => {
+    if (!n) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0, v = n;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return `${v.toLocaleString('de-DE', { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
+  };
+
+  function uid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  function toast(message, kind = '') {
+    const el = $('toast');
+    el.textContent = message;
+    el.className = `toast show ${kind}`;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { el.className = 'toast'; }, 4600);
+  }
+
+  function setState(title, text, connected = false) {
+    $('stateTitle').textContent = title;
+    $('stateText').textContent = text;
+    $('connectionName').textContent = connected ? (state.device?.name || 'Ecosys-Gerät') : '—';
+    $('stateIcon').classList.toggle('connected', connected);
+    const label = $('connectButton').querySelector('span');
+    if (label) label.textContent = connected || state.phase !== 'disconnected' ? 'Verbindung trennen' : 'Bluetooth-Gerät suchen';
+    $('connectButton').classList.toggle('btn-primary', connected);
+    $('connectButton').classList.toggle('btn-secondary', !connected);
+    updateSecureLine();
+    updateSendControls();
+  }
+
+  function updateSecureLine() {
+    const el = $('secureName');
+    if (!el) return;
+    if (state.phase === 'secure' && state.session?.isActive()) el.textContent = 'Noise XX · SAS bestätigt';
+    else if (state.phase === 'pairing') el.textContent = 'SAS-Code wird geprüft';
+    else if (state.phase === 'handshaking') el.textContent = 'Handshake läuft';
+    else el.textContent = '—';
+  }
+
+  function iconFor(file) {
+    const ext = (file.name.split('.').pop() || 'FILE').toUpperCase().slice(0, 4);
+    return ext === 'JPEG' ? 'JPG' : ext;
+  }
+
+  function canShareFiles() {
+    try {
+      return !!(navigator.share && navigator.canShare && queue.length &&
+        navigator.canShare({ files: queue.map(x => x.file) }));
+    } catch {
+      return false;
+    }
+  }
+
+  function updateSendControls() {
+    const sendButton = $('sendButton');
+    const sendLabel = $('sendLabel');
+    const ready = queue.filter(x => x.state === 'ready' || x.state === 'error' || !x.state).length;
+    const secure = state.phase === 'secure' && !!state.session && state.session.isActive();
+    const busy = !!state.transfer || state.sending;
+    const live = secure && ready > 0 && !busy;
+
+    sendButton.disabled = !live;
+    if (state.phase === 'disconnected') {
+      sendLabel.textContent = 'Sicherer Kanal fehlt';
+      $('sendHint').textContent = 'Senden ist nur nach authentifizierter Noise-XX-Sitzung und bestätigtem SAS-Code möglich. Es gibt keinen Klartext-Fallback.';
+    } else if (state.phase === 'handshaking') {
+      sendLabel.textContent = 'Noise-XX-Handshake läuft';
+      $('sendHint').textContent = 'Der verschlüsselte Kanal wird aufgebaut. Senden bleibt bis zur Bestätigung gesperrt.';
+    } else if (state.phase === 'pairing') {
+      sendLabel.textContent = 'SAS-Code bestätigen';
+      $('sendHint').textContent = 'Vergleiche den SAS-Code auf beiden Geräten und bestätige ihn. Erst danach wird gesendet.';
+    } else if (busy) {
+      sendLabel.textContent = 'Übertragung läuft …';
+      $('sendHint').textContent = 'Dateien werden einzeln verschlüsselt übertragen und vom Gerät bestätigt.';
+    } else if (ready === 0) {
+      sendLabel.textContent = 'Dateien auswählen';
+      $('sendHint').textContent = 'Sicherer Kanal steht. Wähle Dateien aus, um sie verschlüsselt zu senden.';
+    } else {
+      sendLabel.textContent = `Senden (${ready})`;
+      $('sendHint').textContent = 'Dateien werden als verschlüsselte Noise-XX-Frames gesendet. Das Gerät muss jedes Angebot zuerst annehmen.';
+    }
+    $('shareButton').hidden = !canShareFiles();
+    $('clearQueue').hidden = queue.length === 0 || busy;
+  }
+
+  function renderQueue() {
+    queueNode.replaceChildren();
+    const total = queue.reduce((n, x) => n + x.file.size, 0);
+    $('queueCount').textContent = `${queue.length} ${queue.length === 1 ? 'Datei' : 'Dateien'}`;
+    $('queueSize').textContent = formatBytes(total);
+    updateSendControls();
+
+    if (!queue.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-queue';
+      empty.textContent = 'Noch keine Dateien ausgewählt.';
+      queueNode.append(empty);
+      return;
+    }
+
+    queue.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+
+      const isImage = item.file.type.startsWith('image/');
+      const thumb = document.createElement(isImage ? 'img' : 'div');
+      thumb.className = isImage ? 'thumb' : 'thumb type';
+      if (isImage) {
+        if (!item.url) item.url = URL.createObjectURL(item.file);
+        thumb.src = item.url;
+        thumb.alt = `Vorschau von ${item.file.name}`;
+      } else {
+        thumb.textContent = iconFor(item.file);
+        thumb.setAttribute('aria-hidden', 'true');
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+      const name = document.createElement('div');
+      name.className = 'file-name';
+      name.textContent = item.file.name;
+      name.title = item.file.name;
+      const detail = document.createElement('div');
+      detail.className = 'file-detail';
+      detail.textContent = item.file.type || 'Datei';
+      meta.append(name, detail);
+      if (item.state && item.state !== 'ready') {
+        const status = document.createElement('div');
+        status.className = `file-state ${item.state}`;
+        status.textContent = item.note || (item.state === 'sending' ? 'Wird gesendet …' : item.state === 'sent' ? 'Gesendet' : 'Fehler');
+        meta.append(status);
+      }
+
+      const size = document.createElement('span');
+      size.className = 'file-size';
+      size.textContent = formatBytes(item.file.size);
+
+      const remove = document.createElement('button');
+      remove.className = 'remove';
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `${item.file.name} aus der Auswahl entfernen`);
+      remove.textContent = '×';
+      remove.disabled = item.state === 'sending';
+      remove.addEventListener('click', () => removeItem(item.id));
+
+      row.append(thumb, meta, size, remove);
+      queueNode.append(row);
+    });
+  }
+
+  function addFiles(list) {
+    const existing = new Set(queue.map(x => `${x.file.name}|${x.file.size}|${x.file.lastModified}`));
+    let added = 0;
+    for (const file of Array.from(list || [])) {
+      const key = `${file.name}|${file.size}|${file.lastModified}`;
+      if (existing.has(key)) continue;
+      existing.add(key);
+      queue.push({ id: uid(), file, url: null, state: 'ready', note: '' });
+      added++;
+    }
+    renderQueue();
+    if (added) toast(`${added} ${added === 1 ? 'Datei' : 'Dateien'} hinzugefügt.`, 'info');
+  }
+
+  function removeItem(id) {
+    const i = queue.findIndex(x => x.id === id);
+    if (i < 0) return;
+    if (queue[i].state === 'sending') return;
+    if (queue[i].url) URL.revokeObjectURL(queue[i].url);
+    queue.splice(i, 1);
+    renderQueue();
+  }
+
+  filePicker.addEventListener('change', e => {
+    addFiles(e.target.files);
+    filePicker.value = '';
+  });
+  dropzone.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      filePicker.click();
+    }
+  });
+  ['dragenter', 'dragover'].forEach(type => dropzone.addEventListener(type, e => {
+    e.preventDefault();
+    dropzone.classList.add('is-over');
+  }));
+  ['dragleave', 'drop'].forEach(type => dropzone.addEventListener(type, e => {
+    e.preventDefault();
+    dropzone.classList.remove('is-over');
+  }));
+  dropzone.addEventListener('drop', e => addFiles(e.dataTransfer?.files));
+
+  $('clearQueue').addEventListener('click', () => {
+    if (state.transfer || state.sending) return;
+    queue.forEach(x => { if (x.url) URL.revokeObjectURL(x.url); });
+    queue.splice(0);
+    renderQueue();
+    $('transferStatus').classList.remove('show');
+  });
+
+  // ---------------------------------------------------------------------
+  // Progress UI
+  // ---------------------------------------------------------------------
+
+  function setProgress(pct, text, showCancel = false) {
+    const clamped = Math.max(0, Math.min(100, pct));
+    $('transferStatus').classList.add('show');
+    $('progressBar').style.width = `${clamped}%`;
+    $('progress').setAttribute('aria-valuenow', String(Math.round(clamped)));
+    $('transferText').textContent = text;
+    $('cancelTransfer').hidden = !showCancel;
+    $('cancelTransfer').disabled = false;
+  }
+
+  // ---------------------------------------------------------------------
+  // BLE transport + Noise-XX session
+  // ---------------------------------------------------------------------
+
+  function setTimer(name, ms, fn) {
+    clearTimer(name);
+    state.timers[name] = setTimeout(() => {
+      state.timers[name] = null;
+      fn();
+    }, ms);
+  }
+
+  function clearTimer(name) {
+    if (state.timers[name]) {
+      clearTimeout(state.timers[name]);
+      state.timers[name] = null;
+    }
+  }
+
+  function clearAllTimers() {
+    for (const name of Object.keys(state.timers)) clearTimer(name);
+  }
+
+  async function writePacket(packet) {
+    const tx = state.tx;
+    if (!tx) throw new Error('Keine aktive Bluetooth-Verbindung.');
+    const label = 'GATT operation already in progress';
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        if (tx.properties?.writeWithoutResponse && typeof tx.writeValueWithoutResponse === 'function') {
+          await tx.writeValueWithoutResponse(packet);
+        } else if (typeof tx.writeValueWithResponse === 'function') {
+          await tx.writeValueWithResponse(packet);
+        } else {
+          await tx.writeValue(packet);
+        }
+        return;
+      } catch (err) {
+        if (attempt < 5 && String(err?.message || err).includes(label)) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  function sendBle(message) {
+    if (!state.tx) return Promise.reject(new Error('Keine aktive Bluetooth-Verbindung.'));
+    if (!(message instanceof Uint8Array) || message.length < 3) {
+      return Promise.reject(new Error('Ungültige Nachricht zum Senden.'));
+    }
+    const writer = new E.BleFrameWriter(message);
+    const packets = [];
+    while (!writer.isDone()) packets.push(writer.nextPacket(state.maxPacket));
+
+    const run = async () => {
+      for (const packet of packets) {
+        if (!state.tx || !state.device?.gatt?.connected) {
+          throw new Error('Bluetooth-Verbindung getrennt.');
+        }
+        await writePacket(packet);
+      }
+    };
+    const operation = state.writeChain.then(run, run);
+    state.writeChain = operation.catch(() => {});
+    return operation;
+  }
+
+  async function sendEnvelope(bytes) {
+    if (!state.session || !state.session.isActive()) {
+      throw new Error('Keine authentifizierte Noise-XX-Sitzung.');
+    }
+    const frame = state.session.encryptFrame(bytes);
+    await sendBle(frame);
+  }
+
+  function onNotification(event) {
+    const value = event?.target?.value;
+    if (!value) return;
+    const packet = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (!packet.length || !state.reassembler) return;
+    // The native periphery fragments outgoing notifications to its negotiated
+    // ATT payload size. Use the observed notification size as our conservative
+    // upper bound for writes (capped at the Web Bluetooth 512-byte write limit).
+    state.maxPacket = Math.max(MIN_PACKET, Math.min(MAX_WRITE_PACKET, Math.max(state.maxPacket, packet.length)));
+
+    let message;
+    try {
+      message = state.reassembler.push(packet);
+    } catch {
+      failSession('Ungültiges BLE-Fragment empfangen. Verbindung wurde getrennt.');
+      return;
+    }
+    if (!message) return;
+    state.messageChain = state.messageChain
+      .then(() => handleIncomingMessage(message))
+      .catch(err => failSession(describeNoiseError(err)));
+  }
+
+  function describeNoiseError(err) {
+    if (err?.code === 'pairing_rejected') return 'Das Gerät hat die SAS-Bestätigung abgelehnt. Verbindung wurde getrennt.';
+    if (err?.code === 'invalid_handshake') return 'Noise-XX-Handshake ungültig. Verbindung wurde getrennt.';
+    if (err?.code === 'decrypt_failed') return 'Verschlüsselter Frame konnte nicht authentifiziert werden. Verbindung wurde getrennt.';
+    if (err?.code === 'invalid_message') return 'Ungültige oder nicht authentische Nachricht verworfen. Verbindung wurde getrennt.';
+    return `Sicherheitsfehler: ${err?.message || err}. Verbindung wurde getrennt.`;
+  }
+
+  async function handleIncomingMessage(message) {
+    if (state.phase === 'handshaking' && state.handshake) {
+      state.handshake.readMessage(message);
+      const finalMessage = state.handshake.writeMessage();
+      await sendBle(finalMessage);
+      const pending = state.handshake.finish();
+      state.handshake = null;
+      state.pending = pending;
+      state.phase = 'pairing';
+      state.localConfirmed = false;
+      state.remoteConfirmed = false;
+      clearTimer('handshake');
+      setTimer('pairing', PAIRING_TIMEOUT_MS, async () => {
+        try {
+          if (state.pending && state.tx) await sendBle(state.pending.sendPairRejection());
+        } catch {}
+        failSession('SAS-Bestätigung abgelaufen. Verbindung wurde getrennt.');
+      });
+      showSasDialog(pending.pairingCode);
+      setState('SAS-Code vergleichen', 'Vergleiche den achtstelligen Code mit der Anzeige auf dem Ecosys-Gerät.', true);
+      return;
+    }
+
+    if (state.phase === 'pairing' && state.pending) {
+      state.pending.receivePairConfirmation(message);
+      state.remoteConfirmed = true;
+      if (!state.localConfirmed) {
+        setState('SAS auf dem Gerät bestätigt', 'Bestätige den Code jetzt auch im Browser, falls noch nicht geschehen.', true);
+      }
+      await maybeAuthorize();
+      return;
+    }
+
+    if ((state.phase === 'secure' || state.phase === 'sending') && state.session) {
+      const plaintext = state.session.decryptFrame(message);
+      const envelope = state.session.validateEnvelope(plaintext);
+      await handleEnvelope(envelope);
+      return;
+    }
+
+    throw new E.NoiseError('Unerwartete Daten ohne aktive Noise-XX-Sitzung verworfen.', 'invalid_state');
+  }
+
+  function showSasDialog(code) {
+    $('sasCode').textContent = code;
+    $('sasConfirm').disabled = false;
+    $('sasReject').disabled = false;
+    if (!sasDialog.open) sasDialog.showModal();
+  }
+
+  function closeSasDialog() {
+    if (sasDialog.open) sasDialog.close();
+  }
+
+  async function confirmSas() {
+    if (!state.pending || state.localConfirmed || state.phase !== 'pairing') return;
+    $('sasConfirm').disabled = true;
+    $('sasReject').disabled = true;
+    try {
+      state.localConfirmed = true;
+      const confirmation = state.pending.sendPairConfirmation();
+      await sendBle(confirmation);
+      closeSasDialog();
+      if (!state.session) {
+        setState('SAS bestätigt', 'Warte auf die verschlüsselte Gegenbestätigung des Geräts …', true);
+      }
+      await maybeAuthorize();
+    } catch (err) {
+      failSession(describeNoiseError(err));
+    }
+  }
+
+  async function rejectSas() {
+    const pending = state.pending;
+    if (!pending) return;
+    try {
+      if (!pending.localRejected && !pending.remoteRejected && state.tx) {
+        await sendBle(pending.sendPairRejection());
+      }
+    } catch {}
+    closeSasDialog();
+    failSession('SAS-Code abgelehnt. Verbindung wurde getrennt.');
+  }
+
+  async function maybeAuthorize() {
+    if (!state.pending || !state.localConfirmed || !state.remoteConfirmed) return;
+    const session = state.pending.authorize();
+    state.pending = null;
+    state.session = session;
+    state.phase = 'secure';
+    clearTimer('pairing');
+    closeSasDialog();
+    updateSecureLine();
+    setState('Sicher verbunden', 'Noise XX authentifiziert. Verschlüsselte Dateiübertragung ist bereit.', true);
+    const hello = E.encodeHello(state.identity.publicKey, {
+      deviceName: 'ecosys web',
+      platform: 'web',
+      capabilities: ['hello', 'file.offer', 'file.ack', 'file.finish'],
+    });
+    await sendEnvelope(hello);
+  }
+
+  async function connectBluetooth() {
+    if (state.device?.gatt?.connected || state.phase !== 'disconnected') {
+      disconnectDevice();
+      return;
+    }
+    if (!window.isSecureContext) {
+      toast('Bluetooth und Verschlüsselung im Browser brauchen eine sichere HTTPS-Seite.', 'error');
+      return;
+    }
+    if (!navigator.bluetooth) {
+      if (await shareFromIOS()) return;
+      showHelp();
+      return;
+    }
+    if (!E || typeof crypto?.subtle?.digest !== 'function') {
+      toast('Verschlüsselung im Browser ist nicht verfügbar (ecosys-noise.js oder WebCrypto fehlt).', 'error');
+      return;
+    }
+
+    state.connecting = true;
+    $('connectButton').disabled = true;
+    const label = $('connectButton').querySelector('span');
+    if (label) label.textContent = 'Geräteauswahl öffnen …';
+    try {
+      const device = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE] }],
+        optionalServices: [SERVICE],
+      });
+      device.addEventListener('gattserverdisconnected', onGattDisconnected);
+
+      const server = await device.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE);
+      const tx = await service.getCharacteristic(TX);
+      const rx = await service.getCharacteristic(RX);
+      await rx.startNotifications();
+
+      state.device = device;
+      state.tx = tx;
+      state.rx = rx;
+      state.reassembler = new E.BleFrameReassembler();
+      state.maxPacket = MIN_PACKET;
+      state.writeChain = Promise.resolve();
+      state.messageChain = Promise.resolve();
+      state.session = null;
+      state.pending = null;
+      state.handshake = null;
+      state.localConfirmed = false;
+      state.remoteConfirmed = false;
+      state.peerName = null;
+      state.stopSending = false;
+
+      // Fresh in-memory identity per connection. It is never persisted, so each
+      // connection is a first-time pairing with an explicit SAS comparison.
+      state.identity = E.generateStaticKeypair();
+      state.handshake = new E.NoiseHandshake('initiator', state.identity.privateKey);
+      state.phase = 'handshaking';
+
+      rx.addEventListener('characteristicvaluechanged', onNotification);
+      setState(`${device.name || 'Ecosys-Gerät'} · Noise XX läuft`, 'Sende ersten Handshake-Schritt …', true);
+      setTimer('handshake', HANDSHAKE_TIMEOUT_MS, () => failSession('Noise-XX-Handshake abgelaufen. Bitte erneut verbinden.'));
+
+      const first = state.handshake.writeMessage();
+      await sendBle(first);
+      setState(`${device.name || 'Ecosys-Gerät'} · Noise XX läuft`, 'Warte auf Antwort des Ecosys-Geräts …', true);
+      toast(`Verbunden mit ${device.name || 'Ecosys-Gerät'}. Verschlüsselter Kanal wird aufgebaut.`, 'info');
+    } catch (err) {
+      detachGatt();
+      cleanupSession();
+      if (err?.name === 'NotFoundError') {
+        toast('Kein Gerät ausgewählt. Aktiviere Ecosys-Bluetooth und versuche es erneut.', 'info');
+      } else {
+        toast(`Bluetooth konnte nicht verbunden werden: ${err?.message || err}`, 'error');
+      }
+      setState('Noch nicht verbunden', 'Erst suchen, dann Gerät auswählen.');
+    } finally {
+      state.connecting = false;
+      $('connectButton').disabled = false;
+      updateSendControls();
+    }
+  }
+
+  function detachGatt() {
+    if (state.rx) {
+      try { state.rx.removeEventListener('characteristicvaluechanged', onNotification); } catch {}
+    }
+    if (state.device) {
+      try { state.device.removeEventListener('gattserverdisconnected', onGattDisconnected); } catch {}
+    }
+  }
+
+  function onGattDisconnected() {
+    detachGatt();
+    cleanupSession();
+    setState('Verbindung getrennt', 'Das Gerät ist nicht mehr verbunden.');
+    hideProgressOnDisconnect();
+    toast('Bluetooth-Verbindung getrennt.', 'info');
+  }
+
+  function disconnectDevice() {
+    const device = state.device;
+    detachGatt();
+    cleanupSession();
+    try { device?.gatt?.disconnect(); } catch {}
+    setState('Verbindung getrennt', 'Das Gerät ist nicht mehr verbunden.');
+    hideProgressOnDisconnect();
+    toast('Bluetooth-Verbindung getrennt.', 'info');
+  }
+
+  function hideProgressOnDisconnect() {
+    if (!state.transfer) $('transferStatus').classList.remove('show');
+  }
+
+  function cleanupSession() {
+    clearAllTimers();
+    closeSasDialog();
+    if (state.pending) {
+      try { state.pending.close(); } catch {}
+      state.pending = null;
+    }
+    if (state.session) {
+      try { state.session.close(); } catch {}
+      state.session = null;
+    }
+    if (state.handshake) {
+      try { state.handshake.close(); } catch {}
+      state.handshake = null;
+    }
+    if (state.identity) {
+      try { state.identity.privateKey.fill(0); } catch {}
+      state.identity = null;
+    }
+    if (state.transfer) {
+      const transfer = state.transfer;
+      state.transfer = null;
+      clearTimer('transfer');
+      if (transfer.item) {
+        if (transfer.item.state === 'sending') {
+          transfer.item.state = 'error';
+          transfer.item.note = 'Verbindung getrennt';
+        }
+      }
+      if (transfer.resolve) transfer.resolve(false);
+    }
+    for (const item of state.sendQueue) {
+      if (item.state === 'queued') item.state = 'ready';
+    }
+    state.sendQueue = [];
+    state.sending = false;
+    state.stopSending = false;
+    state.localConfirmed = false;
+    state.remoteConfirmed = false;
+    state.peerName = null;
+    state.phase = 'disconnected';
+    if (state.reassembler) state.reassembler.reset();
+    state.reassembler = null;
+    state.identity = null;
+    state.maxPacket = MIN_PACKET;
+    state.messageChain = Promise.resolve();
+    state.writeChain = Promise.resolve();
+    state.device = null;
+    state.tx = null;
+    state.rx = null;
+    updateSecureLine();
+    renderQueue();
+  }
+
+  function failSession(message) {
+    if (state.phase === 'disconnected' && !state.session && !state.pending && !state.handshake) return;
+    toast(message, 'error');
+    const device = state.device;
+    detachGatt();
+    cleanupSession();
+    try { device?.gatt?.disconnect(); } catch {}
+    setState('Sicherheitsfehler', message);
+    hideProgressOnDisconnect();
+  }
+
+  // ---------------------------------------------------------------------
+  // Authenticated envelopes + file sending
+  // ---------------------------------------------------------------------
+
+  async function handleEnvelope(envelope) {
+    const payload = envelope.payload;
+    switch (envelope.type) {
+      case 'hello':
+        state.peerName = payload.deviceName;
+        toast(`${payload.deviceName} (${payload.platform}) ist Noise-authentifiziert.`, 'info');
+        break;
+      case 'file.accept':
+        if (state.transfer && state.transfer.transferId === payload.transferId && state.transfer.stage === 'awaiting-accept') {
+          clearTimer('transfer');
+          state.transfer.stage = 'sending';
+          await sendNextChunk();
+        }
+        break;
+      case 'file.reject':
+        if (state.transfer && state.transfer.transferId === payload.transferId) {
+          failTransfer('Das Gerät hat die Datei abgelehnt.', 'declined', false);
+        }
+        break;
+      case 'file.ack':
+        if (state.transfer && state.transfer.transferId === payload.transferId) {
+          await handleChunkAck(payload.index);
+        }
+        break;
+      case 'file.complete':
+        if (state.transfer && state.transfer.transferId === payload.transferId) {
+          if (payload.sha256 !== state.transfer.sha256) {
+            failTransfer('Das Gerät meldet eine andere Prüfsumme. Datei gilt als nicht gesendet.', 'hash_mismatch', true);
+          } else if (state.transfer.stage === 'awaiting-complete') {
+            finishTransferSuccess();
+          }
+        }
+        break;
+      case 'file.cancel':
+        if (state.transfer && state.transfer.transferId === payload.transferId) {
+          failTransfer('Das Gerät hat die Übertragung abgebrochen.', 'cancelled', false);
+        }
+        break;
+      case 'file.error':
+        if (state.transfer && state.transfer.transferId === payload.transferId) {
+          failTransfer(`Das Gerät meldet einen Fehler: ${payload.code}${payload.message ? ` (${payload.message})` : ''}.`, payload.code, false);
+        }
+        break;
+      case 'file.offer':
+      case 'file.start':
+        // /web is a sender only. Decline incoming offers explicitly.
+        try {
+          await sendEnvelope(E.encodeFileControl('file.reject', state.identity.publicKey, payload.transferId));
+          toast('Eingehendes Dateiangebot abgelehnt: Die Web-App sendet nur.', 'info');
+        } catch (err) {
+          throw err;
+        }
+        break;
+      default:
+        // hello.ack, ping, pong, text, receipt, clipboard.* and unexpected file
+        // control messages are validated by the session but not used by /web.
+        break;
+    }
+  }
+
+  async function sha256Hex(buffer) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
+    let out = '';
+    for (const byte of digest) out += byte.toString(16).padStart(2, '0');
+    return out;
+  }
+
+  function updateTransferProgress(transfer) {
+    const done = Math.min(transfer.size, transfer.index * FILE_CHUNK);
+    const pct = transfer.size === 0 ? 100 : (done / transfer.size) * 100;
+    setProgress(pct,
+      `Sende ${transfer.fileName} · ${formatBytes(done)} von ${formatBytes(transfer.size)} (${Math.round(pct)} %)`,
+      true);
+  }
+
+  async function startSending() {
+    if (!state.session || !state.session.isActive() || state.phase !== 'secure' || state.transfer || state.sending) {
+      return;
+    }
+    const items = queue.filter(item => item.state === 'ready' || item.state === 'error' || !item.state);
+    if (!items.length) return;
+
+    for (const item of items) { item.state = 'queued'; item.note = ''; }
+    state.sendQueue = items;
+    state.sending = true;
+    state.stopSending = false;
+    renderQueue();
+
+    for (const item of state.sendQueue) {
+      if (state.stopSending || !state.session?.isActive()) {
+        if (item.state === 'queued') item.state = 'ready';
+        continue;
+      }
+      const ok = await sendOneFile(item);
+      if (!ok) {
+        state.stopSending = true;
+      }
+    }
+    for (const item of state.sendQueue) {
+      if (item.state === 'queued') { item.state = 'ready'; item.note = ''; }
+    }
+    state.sendQueue = [];
+    state.sending = false;
+    state.stopSending = false;
+    renderQueue();
+  }
+
+  async function sendOneFile(item) {
+    const file = item.file;
+    if (!E.isValidFileName(file.name)) {
+      item.state = 'error';
+      item.note = 'Dateiname ist für die Übertragung nicht erlaubt.';
+      renderQueue();
+      toast(`„${file.name}“ kann wegen des Dateinamens nicht gesendet werden.`, 'error');
+      return false;
+    }
+    if (file.size > E.MAX_FILE_BYTES) {
+      item.state = 'error';
+      item.note = 'Datei ist größer als 100 MiB.';
+      renderQueue();
+      toast(`„${file.name}“ ist größer als 100 MiB und kann nicht gesendet werden.`, 'error');
+      return false;
+    }
+
+    item.state = 'sending';
+    item.note = 'Prüfsumme wird berechnet …';
+    renderQueue();
+    setProgress(0, `${file.name} wird vorbereitet (SHA-256) …`, true);
+
+    let sha256;
+    try {
+      sha256 = await sha256Hex(await file.arrayBuffer());
+    } catch (err) {
+      item.state = 'error';
+      item.note = 'Datei konnte nicht gelesen werden.';
+      renderQueue();
+      toast(`Datei konnte nicht gelesen werden: ${err?.message || err}`, 'error');
+      return false;
+    }
+    if (state.stopSending || !state.session?.isActive()) {
+      item.state = 'ready';
+      item.note = '';
+      renderQueue();
+      return false;
+    }
+
+    const chunks = Math.ceil(file.size / FILE_CHUNK);
+    const transferId = E.randomId('t');
+    const transfer = {
+      item,
+      file,
+      fileName: file.name,
+      size: file.size,
+      chunks,
+      sha256,
+      transferId,
+      index: 0,
+      attempts: 0,
+      stage: 'awaiting-accept',
+      currentChunk: null,
+      resolve: null,
+    };
+
+    return new Promise(async resolve => {
+      transfer.resolve = resolve;
+      state.transfer = transfer;
+      item.note = 'Warte auf Annahme durch das Gerät …';
+      renderQueue();
+      setProgress(0, `Sende ${file.name} · warte auf Annahme durch das Gerät …`, true);
+
+      try {
+        const offer = E.encodeFileOffer(state.identity.publicKey, {
+          transferId,
+          fileName: file.name,
+          size: file.size,
+          chunks,
+          sha256,
+        });
+        await sendEnvelope(offer);
+        setTimer('transfer', ACCEPT_TIMEOUT_MS, () => {
+          failTransfer('Zeitüberschreitung: Das Gerät hat das Dateiangebot nicht angenommen.', 'timeout', true);
+        });
+      } catch (err) {
+        failTransfer(`Senden fehlgeschlagen: ${err?.message || err}`, 'io_failure', false);
+      }
+    });
+  }
+
+  async function sendNextChunk() {
+    const transfer = state.transfer;
+    if (!transfer || !state.session?.isActive()) return;
+    if (transfer.index >= transfer.chunks) {
+      await sendFileFinish();
+      return;
+    }
+    const start = transfer.index * FILE_CHUNK;
+    const end = Math.min(transfer.size, start + FILE_CHUNK);
+    try {
+      const bytes = new Uint8Array(await transfer.file.slice(start, end).arrayBuffer());
+      if (bytes.length !== end - start) throw new Error('Datei hat sich während des Sendens verändert.');
+      transfer.currentChunk = bytes;
+      transfer.attempts = 1;
+      transfer.stage = 'awaiting-ack';
+      await transmitCurrentChunk();
+    } catch (err) {
+      failTransfer(`Senden fehlgeschlagen: ${err?.message || err}`, 'io_failure', true);
+    }
+  }
+
+  async function transmitCurrentChunk() {
+    const transfer = state.transfer;
+    if (!transfer || !state.session?.isActive()) return;
+    const envelope = E.encodeFileChunk(state.identity.publicKey, transfer.transferId, transfer.index, transfer.currentChunk);
+    updateTransferProgress(transfer);
+    transfer.item.note = `Block ${transfer.index + 1}/${transfer.chunks} wird gesendet …`;
+    renderQueue();
+    await sendEnvelope(envelope);
+    setTimer('transfer', TRANSFER_STEP_TIMEOUT_MS, () => retryChunkOrFail());
+  }
+
+  async function retryChunkOrFail() {
+    const transfer = state.transfer;
+    if (!transfer || transfer.stage !== 'awaiting-ack' || !state.session?.isActive()) return;
+    if (transfer.attempts >= MAX_ATTEMPTS) {
+      failTransfer(`Zeitüberschreitung bei Block ${transfer.index + 1}.`, 'timeout', true);
+      return;
+    }
+    transfer.attempts += 1;
+    try {
+      await transmitCurrentChunk();
+    } catch (err) {
+      failTransfer(`Senden fehlgeschlagen: ${err?.message || err}`, 'io_failure', true);
+    }
+  }
+
+  async function handleChunkAck(index) {
+    const transfer = state.transfer;
+    if (!transfer) return;
+    if (index < transfer.index) return; // stale duplicate ack
+    if (transfer.stage !== 'awaiting-ack' || index !== transfer.index) {
+      failTransfer('Protokollfehler: unerwartete Blockbestätigung.', 'protocol_error', true);
+      return;
+    }
+    clearTimer('transfer');
+    transfer.index += 1;
+    if (transfer.currentChunk) {
+      transfer.currentChunk.fill(0);
+      transfer.currentChunk = null;
+    }
+    if (transfer.index >= transfer.chunks) {
+      await sendFileFinish();
+    } else {
+      await sendNextChunk();
+    }
+  }
+
+  async function sendFileFinish() {
+    const transfer = state.transfer;
+    if (!transfer || !state.session?.isActive()) return;
+    transfer.stage = 'awaiting-complete';
+    transfer.attempts = 1;
+    try {
+      await transmitFinish();
+    } catch (err) {
+      failTransfer(`Senden fehlgeschlagen: ${err?.message || err}`, 'io_failure', true);
+    }
+  }
+
+  async function transmitFinish() {
+    const transfer = state.transfer;
+    if (!transfer || !state.session?.isActive()) return;
+    const envelope = E.encodeFileFinish(state.identity.publicKey, transfer.transferId, transfer.sha256);
+    setProgress(100, `Sende ${transfer.fileName} · warte auf Abschlussbestätigung des Geräts …`, true);
+    transfer.item.note = 'Warte auf Abschlussbestätigung …';
+    renderQueue();
+    await sendEnvelope(envelope);
+    setTimer('transfer', TRANSFER_STEP_TIMEOUT_MS, () => retryFinishOrFail());
+  }
+
+  async function retryFinishOrFail() {
+    const transfer = state.transfer;
+    if (!transfer || transfer.stage !== 'awaiting-complete' || !state.session?.isActive()) return;
+    if (transfer.attempts >= MAX_ATTEMPTS) {
+      failTransfer('Zeitüberschreitung bei der Abschlussbestätigung.', 'timeout', true);
+      return;
+    }
+    transfer.attempts += 1;
+    try {
+      await transmitFinish();
+    } catch (err) {
+      failTransfer(`Senden fehlgeschlagen: ${err?.message || err}`, 'io_failure', true);
+    }
+  }
+
+  function finishTransferSuccess() {
+    const transfer = state.transfer;
+    if (!transfer) return;
+    clearTimer('transfer');
+    state.transfer = null;
+    if (transfer.currentChunk) transfer.currentChunk.fill(0);
+    transfer.item.state = 'sent';
+    transfer.item.note = 'Gesendet · vom Gerät per SHA-256 bestätigt';
+    setProgress(100, `${transfer.fileName} wurde verschlüsselt gesendet und vom Gerät bestätigt.`, false);
+    renderQueue();
+    toast(`„${transfer.fileName}“ wurde verschlüsselt gesendet und bestätigt.`);
+    if (transfer.resolve) transfer.resolve(true);
+  }
+
+  async function failTransfer(reason, code, sendCancel) {
+    const transfer = state.transfer;
+    if (!transfer) return;
+    clearTimer('transfer');
+    state.transfer = null;
+    if (transfer.currentChunk) transfer.currentChunk.fill(0);
+    transfer.item.state = 'error';
+    transfer.item.note = reason;
+    setProgress(0, reason, false);
+    renderQueue();
+    toast(reason, 'error');
+    if (sendCancel && state.session?.isActive() && state.identity) {
+      try {
+        const envelope = code === 'cancelled'
+          ? E.encodeFileControl('file.cancel', state.identity.publicKey, transfer.transferId)
+          : E.encodeFileError(state.identity.publicKey, transfer.transferId, E.FILE_ERROR_CODES.includes(code) ? code : 'protocol_error', undefined);
+        await sendEnvelope(envelope);
+      } catch {}
+    }
+    if (transfer.resolve) transfer.resolve(false);
+  }
+
+  async function cancelActiveTransfer() {
+    const transfer = state.transfer;
+    state.stopSending = true;
+    for (const item of state.sendQueue) {
+      if (item.state === 'queued') { item.state = 'ready'; item.note = ''; }
+    }
+    if (!transfer) {
+      // Cancel while the next file is still being hashed/prepared.
+      if ($('transferStatus')) $('transferStatus').classList.remove('show');
+      renderQueue();
+      return;
+    }
+    const reason = 'Übertragung wurde abgebrochen.';
+    const transferId = transfer.transferId;
+    clearTimer('transfer');
+    state.transfer = null;
+    if (transfer.currentChunk) transfer.currentChunk.fill(0);
+    transfer.item.state = 'ready';
+    transfer.item.note = '';
+    setProgress(0, reason, false);
+    renderQueue();
+    toast(reason, 'info');
+    if (state.session?.isActive() && state.identity) {
+      try {
+        await sendEnvelope(E.encodeFileControl('file.cancel', state.identity.publicKey, transferId));
+      } catch {}
+    }
+    if (transfer.resolve) transfer.resolve(false);
+  }
+
+  // ---------------------------------------------------------------------
+  // Share sheet (iOS fallback) + events
+  // ---------------------------------------------------------------------
+
+  async function shareFromIOS() {
+    if (!canShareFiles()) return false;
+    try {
+      await navigator.share({ files: queue.map(x => x.file), title: 'Mit Ecosys teilen' });
+      toast('Teilen-Dialog geschlossen. Eine Ecosys-Geräteübertragung aus der Website hat nicht stattgefunden.', 'info');
+      return true;
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        toast('Teilen abgebrochen. Die Dateien bleiben in deiner Auswahl.', 'info');
+        return true;
+      }
+      toast(`Teilen nicht möglich: ${err?.message || err}`, 'error');
+      return true;
+    }
+  }
+
+  $('connectButton').addEventListener('click', connectBluetooth);
+  $('shareButton').addEventListener('click', shareFromIOS);
+  $('sendButton').addEventListener('click', () => { startSending(); });
+  $('cancelTransfer').addEventListener('click', () => { cancelActiveTransfer(); });
+  $('sasConfirm').addEventListener('click', () => { confirmSas(); });
+  $('sasReject').addEventListener('click', () => { rejectSas(); });
+  sasDialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    rejectSas();
+  });
+
+  function showHelp() { if (!help.open) help.showModal(); }
+  $('helpTop').addEventListener('click', showHelp);
+  $('helpFooter').addEventListener('click', e => { e.preventDefault(); showHelp(); });
+  $('closeHelp').addEventListener('click', () => help.close());
+  $('understood').addEventListener('click', () => help.close());
+  help.addEventListener('click', e => { if (e.target === help) help.close(); });
+
+  function checkPlatform() {
+    const ble = !!navigator.bluetooth;
+    const share = !!(navigator.share && navigator.canShare);
+    if (ble && window.isSecureContext) {
+      $('connectTip').textContent = 'Chromium-Web-Bluetooth erkannt. Wähle ein Ecosys-Gerät mit BLE-Empfänger (Windows oder iPhone/iPad mit aktiver App). Der SAS-Code muss auf beiden Seiten übereinstimmen.';
+      $('chipWindows').classList.add('active');
+      $('chipIOS').classList.add('active');
+      const banner = $('browserBanner');
+      banner.textContent = 'Web Bluetooth ist verfügbar. Der Browser baut eine verschlüsselte Noise-XX-Sitzung auf und fragt vor dem Verbinden um Erlaubnis. Ein SAS-Code wird nur bei echtem Ecosys-BLE-Gegenüber angezeigt.';
+      banner.classList.add('show');
+      $('platformNote').textContent = 'Chromium kann eine lokale BLE-Verbindung zu Windows und iOS (mit aktiver Ecosys-App) aufbauen. Die Android-App nutzt RFCOMM und ist per Web Bluetooth nicht erreichbar. Der Browser sendet nur verschlüsselt und nur an Geräte mit bestätigtem SAS-Code.';
+    } else if (share) {
+      $('connectTip').textContent = 'Dieser Browser unterstützt kein Web Bluetooth. Du kannst ausgewählte Dateien über das System-Teilen-Menü an die installierte App übergeben.';
+      $('chipIOS').classList.add('active');
+      const banner = $('browserBanner');
+      banner.textContent = 'Direktes Bluetooth ist in diesem Browser nicht verfügbar. „Mit iOS teilen“ öffnet nur das System-Teilen-Menü; die Website kann den Abschluss der App-Übertragung nicht überprüfen.';
+      banner.classList.add('show');
+      $('platformNote').textContent = 'Web Bluetooth ist in iOS Safari nicht verfügbar. Die Teilen-Schaltfläche übergibt Dateien an die Ecosys-App, falls Ecosys dort erscheint; die Website kann den Abschluss der App-Übertragung nicht überprüfen.';
+    } else {
+      $('connectTip').textContent = 'Für die verschlüsselte Direktverbindung brauchst du HTTPS und einen Chromium-Browser mit Web Bluetooth.';
+      $('platformNote').textContent = 'Dieser Browser bietet keine direkte Ecosys-BLE-Verbindung und keine Dateiübergabe über das Teilen-Menü. Die Auswahl und Vorschau deiner Dateien funktioniert trotzdem lokal.';
+    }
+  }
+
+  checkPlatform();
+  renderQueue();
+  setState('Noch nicht verbunden', 'Erst suchen, dann Gerät auswählen.');
+})();

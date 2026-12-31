@@ -65,7 +65,7 @@ public sealed class BluetoothTransport : ITransport
     public event EventHandler<string>? MessageReceived;
     /// <summary>Authenticated plaintext; consume synchronously and never retain the memory.</summary>
     public event Action<ReadOnlyMemory<byte>>? SecurePayloadReceived;
-    public event EventHandler<IReadOnlyList<BluetoothDeviceInfo>>? DevicesChanged;
+    public event EventHandler<DeviceScanResult>? DevicesChanged;
 
     public bool IsConnected =>
         gattTx is not null ||
@@ -983,13 +983,34 @@ public sealed class BluetoothTransport : ITransport
         return hosts;
     }
 
-    public async Task<IReadOnlyList<BluetoothDeviceInfo>> ScanAsync(CancellationToken cancellationToken = default)
+    /// <summary>Scans exactly one path. Bluetooth and network results are never mixed.</summary>
+    public Task<IReadOnlyList<BluetoothDeviceInfo>> ScanAsync(TransportKind path, CancellationToken cancellationToken = default) =>
+        path == TransportKind.Network
+            ? ScanLanAsync(cancellationToken)
+            : ScanBluetoothAsync(cancellationToken);
+
+    private async Task<IReadOnlyList<BluetoothDeviceInfo>> ScanLanAsync(CancellationToken cancellationToken)
+    {
+        running = true;
+        await EnsureLanListenerAsync();
+        ReportStatus("Suche nach Ecosys-Geräten im lokalen Netzwerk …");
+        var result = await DiscoverLanDevicesAsync(TimeSpan.FromMilliseconds(450), cancellationToken)
+            .ConfigureAwait(false);
+        DevicesChanged?.Invoke(this, new DeviceScanResult(TransportKind.Network, result));
+        ReportStatus(result.Count == 0
+            ? "Keine Ecosys-Geräte im lokalen Netzwerk gefunden"
+            : $"{result.Count} Ecosys-Gerät{(result.Count == 1 ? "" : "e")} im lokalen Netzwerk gefunden");
+        return result;
+    }
+
+    private async Task<IReadOnlyList<BluetoothDeviceInfo>> ScanBluetoothAsync(CancellationToken cancellationToken)
     {
         running = true;
         await EnsureGattServerAsync();
+        // Keep the LAN listener available for inbound connections, but only
+        // return devices found through Bluetooth in this scan.
         await EnsureLanListenerAsync();
-        ReportStatus("Ecosys-Geräte werden über Bluetooth und WLAN gesucht …");
-        var lanTask = DiscoverLanDevicesAsync(TimeSpan.FromMilliseconds(450), cancellationToken);
+        ReportStatus("Suche nach Ecosys-Geräten über Bluetooth …");
 
         var classicSelector = RfcommDeviceService.GetDeviceSelector(
             RfcommServiceId.FromUuid(BluetoothTransportUuids.ServiceUuid));
@@ -1027,17 +1048,14 @@ public sealed class BluetoothTransport : ITransport
                     "ble:" + pair.Key.ToString("X12", CultureInfo.InvariantCulture),
                     pair.Value,
                     "Bluetooth Low Energy · in der Nähe")))
-            .Concat(await lanTask.ConfigureAwait(false))
             .GroupBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
-            // List WLAN devices first so the fast path is picked before BLE.
-            .OrderBy(device => device.Id.StartsWith("lan:", StringComparison.Ordinal) ? 0 : 1)
             .ToList();
 
-        DevicesChanged?.Invoke(this, result);
+        DevicesChanged?.Invoke(this, new DeviceScanResult(TransportKind.Bluetooth, result));
         ReportStatus(result.Count == 0
-            ? "Keine Ecosys-Geräte gefunden"
-            : $"{result.Count} Ecosys-Gerät{(result.Count == 1 ? "" : "e")} gefunden");
+            ? "Keine Ecosys-Geräte über Bluetooth gefunden"
+            : $"{result.Count} Ecosys-Gerät{(result.Count == 1 ? "" : "e")} über Bluetooth gefunden");
 
         return result;
     }

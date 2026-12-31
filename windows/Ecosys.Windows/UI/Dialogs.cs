@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms.Automation;
 using Ecosys.Windows.Nfc;
 using Ecosys.Windows.Sync;
+using Ecosys.Windows.Transport;
 
 namespace Ecosys.Windows.UI;
 
@@ -747,5 +748,197 @@ internal sealed class FileOfferDialog : EcosysDialog
         Controls.Add(reject);
         Controls.Add(accept);
         Shown += (_, _) => reject.Focus();
+    }
+}
+
+/// <summary>
+/// Explicit send path chooser. The user must choose Bluetooth or local network
+/// first, then a device that was found through exactly that path.
+/// </summary>
+internal sealed class SendTargetDialog : EcosysDialog
+{
+    private readonly IReadOnlyList<BluetoothDeviceInfo> bluetoothDevices;
+    private readonly IReadOnlyList<BluetoothDeviceInfo> networkDevices;
+    private readonly string? connectedDeviceId;
+    private readonly RoundedButton bluetoothRoute;
+    private readonly RoundedButton networkRoute;
+    private readonly Label pathHint = new();
+    private readonly FlowLayoutPanel devicePanel = new();
+
+    public TransportKind? SelectedPath { get; private set; }
+    public BluetoothDeviceInfo? SelectedDevice { get; private set; }
+
+    public SendTargetDialog(
+        IReadOnlyList<BluetoothDeviceInfo> bluetoothDevices,
+        IReadOnlyList<BluetoothDeviceInfo> networkDevices,
+        string? connectedDeviceId)
+        : base("Senden über", new Size(560, 520))
+    {
+        this.bluetoothDevices = bluetoothDevices;
+        this.networkDevices = networkDevices;
+        this.connectedDeviceId = connectedDeviceId;
+
+        var heading = new Label
+        {
+            Text = "Weg für das Senden wählen",
+            Font = Theme.Heading,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(28, 64),
+            Size = new Size(504, 30)
+        };
+        var body = new Label
+        {
+            Text = "Ecosys entscheidet nicht automatisch. Wähle ausdrücklich Bluetooth oder das lokale Netzwerk und danach ein Gerät, das über diesen Weg gefunden wurde.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(28, 96),
+            Size = new Size(504, 40)
+        };
+
+        bluetoothRoute = RoundedButton.Primary("Bluetooth", Glyph.Bluetooth);
+        bluetoothRoute.Size = new Size(220, 42);
+        bluetoothRoute.Location = new Point(28, 146);
+        bluetoothRoute.AccessibleName = "Senden über Bluetooth";
+        bluetoothRoute.AccessibleDescription = "Wählt Bluetooth als Sendeweg und zeigt nur per Bluetooth gefundene Geräte.";
+        bluetoothRoute.Click += (_, _) => SelectPath(TransportKind.Bluetooth);
+
+        networkRoute = RoundedButton.Secondary("Netzwerk", Glyph.Wlan);
+        networkRoute.Size = new Size(220, 42);
+        networkRoute.Location = new Point(bluetoothRoute.Right + 12, 146);
+        networkRoute.AccessibleName = "Senden über Netzwerk";
+        networkRoute.AccessibleDescription = "Wählt das lokale Netzwerk als Sendeweg und zeigt nur im Netzwerk gefundene Geräte.";
+        networkRoute.Click += (_, _) => SelectPath(TransportKind.Network);
+
+        pathHint.Text = "Noch kein Weg gewählt.";
+        pathHint.Font = Theme.BodySmall;
+        pathHint.ForeColor = Theme.Muted;
+        pathHint.BackColor = Color.Transparent;
+        pathHint.AutoSize = false;
+        pathHint.AutoEllipsis = true;
+        pathHint.Location = new Point(28, 198);
+        pathHint.Size = new Size(504, 20);
+
+        devicePanel.FlowDirection = FlowDirection.TopDown;
+        devicePanel.WrapContents = false;
+        devicePanel.AutoScroll = true;
+        devicePanel.BackColor = Color.Transparent;
+        devicePanel.Location = new Point(28, 226);
+        devicePanel.Size = new Size(504, 216);
+
+        var cancel = RoundedButton.Secondary("Abbrechen");
+        cancel.Size = new Size(120, 42);
+        cancel.Location = new Point(ClientSize.Width - 28 - cancel.Width, 460);
+        cancel.DialogResult = DialogResult.Cancel;
+        cancel.AccessibleName = "Senden abbrechen";
+        CancelButton = cancel;
+
+        Controls.Add(heading);
+        Controls.Add(body);
+        Controls.Add(bluetoothRoute);
+        Controls.Add(networkRoute);
+        Controls.Add(pathHint);
+        Controls.Add(devicePanel);
+        Controls.Add(cancel);
+
+        // No path is preselected: the user must choose the send path explicitly.
+        ApplyRouteStyle(bluetoothRoute, false);
+        ApplyRouteStyle(networkRoute, false);
+        pathHint.Text = "Noch kein Weg gewählt.";
+        var initialHint = new Label
+        {
+            Text = "Wähle zuerst Bluetooth oder Netzwerk. Danach werden nur die über diesen Weg gefundenen Geräte angezeigt.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Size = new Size(468, 48)
+        };
+        devicePanel.Controls.Add(initialHint);
+    }
+
+    private void SelectPath(TransportKind path)
+    {
+        SelectedPath = path;
+        SelectedDevice = null;
+        ApplyRouteStyle(bluetoothRoute, path == TransportKind.Bluetooth);
+        ApplyRouteStyle(networkRoute, path == TransportKind.Network);
+        var devices = path == TransportKind.Network ? networkDevices : bluetoothDevices;
+        var pathLabel = path == TransportKind.Network ? "Netzwerk" : "Bluetooth";
+        pathHint.Text = devices.Count == 0
+            ? $"Keine Geräte über {pathLabel} gefunden."
+            : $"{devices.Count} Gerät{(devices.Count == 1 ? "" : "e")} über {pathLabel} gefunden – wähle eines aus.";
+        devicePanel.SuspendLayout();
+        // Disposing a control removes it from Controls, so iterate over a copy;
+        // otherwise every second control is skipped and never disposed.
+        var previous = devicePanel.Controls.Cast<Control>().ToArray();
+        devicePanel.Controls.Clear();
+        foreach (var control in previous)
+            control.Dispose();
+
+        if (devices.Count == 0)
+        {
+            var empty = new Label
+            {
+                Text = $"Suche zuerst in der Geräteübersicht über „{pathLabel}“ und starte das Senden danach erneut.",
+                Font = Theme.BodySmall,
+                ForeColor = Theme.Muted,
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                Size = new Size(468, 48)
+            };
+            devicePanel.Controls.Add(empty);
+        }
+        else
+        {
+            foreach (var device in devices)
+            {
+                var isConnected = connectedDeviceId is not null &&
+                    string.Equals(device.Id, connectedDeviceId, StringComparison.Ordinal);
+                var button = RoundedButton.Quiet(device.Name, Glyph.ArrowRight);
+                button.Size = new Size(468, 44);
+                button.Margin = new Padding(0, 0, 0, 8);
+                button.Text = $"{device.Name} · {device.Detail}{(isConnected ? " · verbunden" : "")}";
+                button.AccessibleName = $"{device.Name} für das Senden über {pathLabel} auswählen";
+                button.AccessibleDescription = $"Wählt {device.Name} ({device.Detail}) als Ziel. Verbindet zuerst sicher, falls nötig.";
+                var chosen = device;
+                button.Click += (_, _) =>
+                {
+                    SelectedPath = path;
+                    SelectedDevice = chosen;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                };
+                devicePanel.Controls.Add(button);
+            }
+        }
+        devicePanel.ResumeLayout(true);
+    }
+
+    private static void ApplyRouteStyle(RoundedButton button, bool selected)
+    {
+        if (selected)
+        {
+            button.FillColor = Theme.Accent;
+            button.HoverColor = Theme.AccentHover;
+            button.PressedColor = Theme.AccentPressed;
+            button.TextColor = Theme.AccentText;
+            button.HoverTextColor = Theme.AccentText;
+            button.OutlineColor = Color.Transparent;
+        }
+        else
+        {
+            button.FillColor = Theme.SurfaceRaised;
+            button.HoverColor = Theme.SurfaceHover;
+            button.PressedColor = Theme.Surface;
+            button.TextColor = Theme.Ink;
+            button.HoverTextColor = Theme.Ink;
+            button.OutlineColor = Theme.LineStrong;
+        }
+        button.Invalidate();
     }
 }

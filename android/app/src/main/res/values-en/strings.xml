@@ -1,0 +1,3 @@
+<resources>
+    <string name="clipboard_received_notice">Text received from clipboard</string>
+</resources>

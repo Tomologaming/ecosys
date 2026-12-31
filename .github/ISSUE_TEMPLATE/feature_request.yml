@@ -1,0 +1,71 @@
+name: Feature request
+description: Suggest an improvement or a new feature for Ecosys.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing an idea. Ecosys is a direct device-to-device app with
+        no cloud, account or relay server, and every feature must fit its
+        security model. Please describe the problem and the benefit clearly.
+
+        **Do not report security vulnerabilities here.** Use the private advisory
+        link in the Security section instead.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Which platform should this affect?
+      options:
+        - All platforms
+        - Windows client
+        - Android app
+        - iOS / iPadOS app
+        - Web app (/web)
+        - Shared Rust core
+        - Website
+        - Documentation / tooling
+        - Other (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve? Who benefits from it?
+      placeholder: "When I ..., I cannot ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you want, including user flows on each platform when relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other solutions, workarounds or existing tools you tried.
+    validations:
+      required: false
+  - type: textarea
+    id: impact
+    attributes:
+      label: Security, privacy and platform impact
+      description: Does the feature need new permissions, keys, network access or protocol messages? Does it work without a cloud, account or plaintext fallback? Mention platform limits.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: My proposal respects the local-only, encrypted design of Ecosys.
+          required: true
+        - label: This is not a security vulnerability (I will report those privately via SECURITY.md).
+          required: true

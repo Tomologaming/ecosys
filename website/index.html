@@ -439,9 +439,9 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
       <article class="feature">
         <span class="card-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M13 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9.5l-6-6Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13 3.5v6h6" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></span>
         <div>
-          <h3>Dateien senden <span class="chip chip-live">In den Apps</span></h3>
+          <h3>Dateien senden <span class="chip chip-live">In den Apps + /web</span></h3>
           <p>Windows ↔ Android per Bluetooth, iPhone ↔ Windows per Bluetooth, iPhone ↔ iPhone über das Teilen-Menü und ein schneller WLAN-Weg zwischen Windows und iOS. Jede Datei braucht deine Zustimmung, wird geprüft (SHA-256) und erst danach gespeichert.</p>
-          <p class="feature-note">Android ↔ iOS geht derzeit nicht, weil beiden Geräten ein gemeinsamer Funkweg fehlt. Der WLAN-Weg ist im Code fertig, Tests auf echten Geräten stehen noch aus.</p>
+          <p class="feature-note">Android ↔ iOS geht derzeit nicht, weil beiden Geräten ein gemeinsamer Funkweg fehlt. Der WLAN-Weg ist im Code fertig, Tests auf echten Geräten stehen noch aus. Die Web-App unter /web kann Dateien nach Noise-XX-Pairing und SAS-Bestätigung per Web Bluetooth an Windows- und iOS-Geräte senden; die physische Prüfung mit echten Geräten steht dort noch aus.</p>
         </div>
       </article>
       <article class="feature">
@@ -449,7 +449,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
         <div>
           <h3>Sicherer Start mit SAS-Code <span class="chip chip-live">Verfügbar</span></h3>
           <p>Beim ersten Pairing zeigt jedes Gerät einen aus dem Handshake abgeleiteten achtstelligen Code. Stimmen beide überein, bestätigst du auf beiden Seiten. Bekannte Geräte werden an ihrem gespeicherten Schlüssel wiedererkannt.</p>
-          <p class="feature-note">Schlüssel liegen sicher auf dem Gerät: Android Keystore, Apple Keychain (nur Gerät) und Windows DPAPI. Bei unerwartetem Schlüsselwechsel wird neu gefragt.</p>
+          <p class="feature-note">Schlüssel liegen sicher auf dem Gerät: Android Keystore, Apple Keychain (nur Gerät) und Windows DPAPI. Bei unerwartetem Schlüsselwechsel wird neu gefragt. Im Browser wird der SAS-Code ebenfalls angezeigt; die Browser-Identität gilt nur für die aktuelle Verbindung und wird nicht gespeichert.</p>
         </div>
       </article>
       <article class="feature">
@@ -522,9 +522,9 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
     <div class="web-teaser reveal">
       <div>
         <span class="eyebrow">ecosys /web</span>
-        <h2 id="web-title">Dateien im Browser vorbereiten.</h2>
-        <p style="color:var(--muted);font-size:16px;margin:0 0 18px">Die Web-App öffnet sich direkt im Browser, ganz ohne Installation. Du wählst Dateien aus, siehst eine Vorschau und kannst dich mit einem Ecosys-Gerät in der Nähe per Bluetooth verbinden.</p>
-        <p style="color:var(--muted);font-size:15px;margin:0 0 22px">Der sichere Dateitransfer im Browser ist noch in Arbeit – er kommt, sobald die verschlüsselte Noise-XX-Sitzung im Browser läuft. Bis dahin bleiben deine Dateien lokal auf deinem Gerät.</p>
+        <h2 id="web-title">Dateien direkt aus dem Browser senden.</h2>
+        <p style="color:var(--muted);font-size:16px;margin:0 0 18px">Die Web-App öffnet sich direkt im Browser, ganz ohne Installation. Du wählst Dateien aus, siehst eine Vorschau und verbindest dich per Web Bluetooth mit einem Ecosys-Gerät in der Nähe (Windows oder iPhone/iPad).</p>
+        <p style="color:var(--muted);font-size:15px;margin:0 0 22px">Der Browser baut eine verschlüsselte Noise-XX-Sitzung auf. Beide Geräte zeigen denselben achtstelligen Sicherheitscode (SAS); erst nach deiner Bestätigung werden die Dateien Ende-zu-Ende verschlüsselt übertragen – ohne Upload und ohne Klartext-Fallback. Web Bluetooth braucht einen Chromium-Browser mit HTTPS; die Android-App und Safari sind nicht erreichbar, und die physische Prüfung mit echten Geräten steht noch aus.</p>
         <a class="btn btn-primary" href="web/">Web-App öffnen
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m0 0-5.5-5.5M19 12l-5.5 5.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </a>
@@ -536,8 +536,8 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
           <div class="row"><span class="ok">✓</span><span>3 Dateien lokal bereit – nichts wird hochgeladen</span></div>
           <div class="row"><span class="k">$</span><span>Bluetooth-Gerät suchen</span></div>
           <div class="row"><span class="ok">✓</span><span>Ecosys-Gerät verbunden</span></div>
-          <div class="row"><span class="wait">…</span><span>Verschlüsselte Sitzung im Browser</span></div>
-          <div class="row"><span class="wait">…</span><span>Dateitransfer im Browser</span></div>
+          <div class="row"><span class="ok">✓</span><span>Noise-XX-Sitzung aufgebaut · SAS vergleichen und bestätigen</span></div>
+          <div class="row"><span class="ok">✓</span><span>Datei verschlüsselt gesendet · SHA-256 geprüft</span></div>
           <div class="row"><span class="dim">#</span><span class="dim">native Apps: Transfer bereits verfügbar</span></div>
         </div>
       </div>

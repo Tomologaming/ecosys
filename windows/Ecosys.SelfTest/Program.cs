@@ -16,6 +16,12 @@ using Ecosys.Windows.UI;
 
 var failures = 0;
 
+// --------------------------------------------------------------- entry point
+var windowsEntryPoint = typeof(EcosysForm).Assembly.EntryPoint;
+Check("Windows entry point is STA (file dialogs and clipboard need a single-threaded apartment)",
+    windowsEntryPoint is not null &&
+    windowsEntryPoint.IsDefined(typeof(STAThreadAttribute), false));
+
 // ---------------------------------------------------------- design tokens
 Check("primary text meets AA contrast on the page",
     Theme.ContrastRatio(Theme.Ink, Theme.Page) >= 4.5);

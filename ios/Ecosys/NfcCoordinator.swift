@@ -92,8 +92,8 @@ final class NfcCoordinator: NSObject, ObservableObject {
         guard !isScanning else { return }
         errorMessage = nil
         statusMessage = nil
-        guard NFCTagReaderSession.readingAvailable else {
-            failBeforeStart("NFC ist auf diesem Gerät nicht verfügbar (nur iPhone 7 oder neuer, kein Simulator).")
+        if let unavailability = Self.currentUnavailability() {
+            failBeforeStart(unavailability.message)
             return
         }
         guard NfcToken.isLowerHex(localFingerprint, length: 16) else {
@@ -114,7 +114,7 @@ final class NfcCoordinator: NSObject, ObservableObject {
         finished = false
 
         guard let reader = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: .main) else {
-            failBeforeStart("NFC-Sitzung konnte nicht gestartet werden.")
+            failBeforeStart(NfcUnavailability.sessionCreationFailed.message)
             return
         }
         reader.alertMessage = kind == .pair
@@ -196,6 +196,48 @@ final class NfcCoordinator: NSObject, ObservableObject {
             return "NFC-Antwort wurde bereits verwendet (Replay erkannt)."
         }
         return nil
+    }
+}
+
+// MARK: - Availability diagnostics
+
+extension NfcCoordinator {
+    /// Checks the runtime prerequisites for Core NFC that are readable with
+    /// public API (Info.plist keys) so a missing key is reported as such
+    /// instead of blaming the device model. The signed entitlement cannot be
+    /// read with public iOS API; it is part of the build and signing setup.
+    /// Returns nil when NFC can be started.
+    static func currentUnavailability() -> NfcUnavailability? {
+        #if targetEnvironment(simulator)
+        let isSimulator = true
+        #else
+        let isSimulator = false
+        #endif
+        return NfcAvailabilityDiagnosis.classify(
+            isSimulator: isSimulator,
+            readingAvailable: NFCTagReaderSession.readingAvailable,
+            hasUsageDescription: hasNFCUsageDescription(),
+            hasSelectIdentifiers: hasNFCAIDSelection()
+        )
+    }
+
+    private static func hasNFCUsageDescription() -> Bool {
+        guard let value = Bundle.main.object(
+            forInfoDictionaryKey: NfcAvailabilityDiagnosis.usageDescriptionKey
+        ) as? String else {
+            return false
+        }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func hasNFCAIDSelection() -> Bool {
+        guard let value = Bundle.main.object(
+            forInfoDictionaryKey: NfcAvailabilityDiagnosis.selectIdentifiersKey
+        ) as? [String] else {
+            return false
+        }
+        let aid = NfcApdu.aidHex.uppercased()
+        return value.contains { $0.uppercased() == aid }
     }
 }
 

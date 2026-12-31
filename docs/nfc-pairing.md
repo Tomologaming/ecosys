@@ -33,7 +33,7 @@ out (60 seconds).
 | Platform | NFC role | Pairing (SAS) | Transfer trigger | Notes |
 |---|---|---|---|---|
 | Android | ISO-DEP **reader** (reader mode) and **card emulation** (Host Card Emulation) | Yes, with Android HCE as peer | Yes, app button and share-sheet entry "Mit NFC senden" | Exchange is bidirectional in one tap (reader token goes in the APDU, HCE token comes back). |
-| iOS / iPadOS | ISO 7816 **reader only** (Core NFC) | Yes, against an Android HCE phone | Yes, against an armed Android phone (app only) | Core NFC needs a physical iPhone 7+ (iOS 13+), the `NFCReaderUsageDescription` key and the `com.apple.developer.nfc.readersession.formats` entitlement (`TAG`, `NDEF`). Simulator has no NFC. **No card emulation**: another phone/writer cannot read an iPhone. |
+| iOS / iPadOS | ISO 7816 **reader only** (Core NFC) | Yes, against an Android HCE phone | Yes, against an armed Android phone (app only) | Core NFC needs a physical iPhone 7+ (iOS 13+), the `NFCReaderUsageDescription` key in `Info.plist`, the ISO 7816 select identifier in `Info.plist` and the `com.apple.developer.nfc.readersession.formats` entitlement (`TAG`, `NDEF`). Both Debug and Release build configurations must reference `Ecosys/Ecosys.entitlements`. Simulator has no NFC. **No card emulation**: another phone/writer cannot read an iPhone. |
 | Windows | **Reader only** via PC/SC (`winscard.dll`) | Yes, against an Android HCE phone | Yes, against an armed Android phone | Needs a PC/SC NFC reader (e.g. ACR122U, PN532-based reader) with a vendor driver. Most PCs have no NFC hardware. No card emulation on Windows. |
 
 Resulting peer combinations for NFC:
@@ -151,9 +151,10 @@ before any confirmation happens.
   `NfcShareActivity.kt`, `res/xml/nfc_hce_service.xml`, entry points in
   `AndroidManifest.xml` and `MainActivity.kt`; tests in
   `android/app/src/test/kotlin/com/tomologaming/ecosys/NfcTokenTest.kt`.
-- iOS: `ios/Ecosys/NfcToken.swift`, `ios/Ecosys/NfcCoordinator.swift`, entry
-  points in `ContentView.swift`, `BluetoothManager.swift`, `Info.plist`,
-  `Ecosys.entitlements`, `ios/Ecosys.xcodeproj/project.pbxproj`; tests in
+- iOS: `ios/Ecosys/NfcToken.swift`, `ios/Ecosys/NfcAvailability.swift`,
+  `ios/Ecosys/NfcCoordinator.swift`, entry points in `ContentView.swift`,
+  `BluetoothManager.swift`, `Info.plist`, `Ecosys.entitlements`,
+  `ios/Ecosys.xcodeproj/project.pbxproj`; tests in
   `ios/EcosysTests/NfcTokenTests.swift`.
 - Windows: `windows/Ecosys.Windows/Nfc/NfcToken.cs`,
   `windows/Ecosys.Windows/Nfc/NfcPcscReader.cs`,
@@ -178,6 +179,19 @@ before any confirmation happens.
 - Not tested anywhere: real NFC hardware (Android ↔ Android, Android ↔ iPhone,
   Android ↔ Windows PC/SC reader), GUI runtime of the NFC buttons on Windows and
   iOS, and iOS NFC signing with the `TAG` entitlement.
+- iOS availability diagnostics (31 December 2026): the app target's Release
+  build configuration was missing `CODE_SIGN_ENTITLEMENTS`, so the shipped
+  Release IPA had no NFC entitlement and `NFCTagReaderSession.readingAvailable`
+  returned false even on a current iPhone. Release now uses the same
+  `Ecosys/Ecosys.entitlements` as Debug. Before blaming the device, the app now
+  checks simulator, `NFCReaderUsageDescription` and the ISO 7816 select
+  identifier in the app bundle, and names the concrete cause. iOS public API
+  cannot read the signed entitlement at runtime (the private `SecTask` calls
+  failed to compile in CI), so `NFCTagReaderSession.readingAvailable == false`
+  reports both remaining causes in one message: missing NFC entitlement in the
+  signing profile or NFC restricted on the device. The provisioning profile used
+  to sideload the unsigned CI IPA must still have the NFC Tag Reading capability
+  enabled; free personal profiles may not include it.
 
 ## Limits and verification
 

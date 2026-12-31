@@ -208,7 +208,7 @@ struct ShareSheetTransferView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 EcosysIconTile(
-                    symbol: bluetooth.isScanning ? "dot.radiowaves.left.and.right" : "wifi",
+                    symbol: model.selectedRoute?.symbol ?? "point.3.connected.trianglepath.dotted",
                     tone: .accent,
                     size: 42
                 )
@@ -216,85 +216,106 @@ struct ShareSheetTransferView: View {
                     Text("Gerät auswählen")
                         .font(EcosysFont.headline)
                         .foregroundStyle(ink)
-                    Text("Wähle das Ecosys-Gerät in der Nähe (WLAN oder Bluetooth) aus. Der Sicherheitscode erscheint nur bei neuen oder länger nicht bestätigten Geräten.")
+                    Text("Wähle zuerst den Weg: Bluetooth oder Netzwerk. Ecosys sucht nur über den gewählten Weg und zeigt nur die darüber gefundenen Geräte. Der Sicherheitscode erscheint nur bei neuen oder länger nicht bestätigten Geräten.")
                         .font(EcosysFont.footnote)
                         .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            if !bluetooth.status.isEmpty {
-                Text(bluetooth.status)
-                    .font(EcosysFont.monoSmall)
-                    .foregroundStyle(EcosysTheme.faint)
-                    .fixedSize(horizontal: false, vertical: true)
+            // Explicit, side-by-side path buttons. Each starts only its own
+            // search and filters the device list to that path.
+            HStack(spacing: 10) {
+                routeButton(.bluetooth)
+                routeButton(.network)
             }
 
-            if bluetooth.devices.isEmpty {
-                Text(bluetooth.isScanning
-                     ? "Suche nach Ecosys-Geräten im WLAN und per Bluetooth… Öffne Ecosys auf dem anderen Gerät."
-                     : (bluetooth.isReady ? "Noch kein Ecosys-Gerät gefunden. Tippe auf „Erneut suchen“." : "Kein Gerät gefunden. Prüfe WLAN, lokalen Netzwerkzugriff und Bluetooth oder tippe auf „Erneut suchen“."))
+            if let route = model.selectedRoute {
+                if !bluetooth.status.isEmpty {
+                    Text(bluetooth.status)
+                        .font(EcosysFont.monoSmall)
+                        .foregroundStyle(EcosysTheme.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                let routeDevices = bluetooth.devices(for: route)
+                if routeDevices.isEmpty {
+                    Text(bluetooth.isScanning(route)
+                         ? "Suche über \(route.title) nach Ecosys-Geräten… Öffne Ecosys auf dem anderen Gerät."
+                         : (route == .bluetooth
+                            ? "Noch kein Ecosys-Gerät über Bluetooth gefunden. Prüfe Bluetooth und tippe auf „Erneut suchen“."
+                            : "Noch kein Ecosys-Gerät im Netzwerk gefunden. Prüfe WLAN, lokalen Netzwerkzugriff und tippe auf „Erneut suchen“."))
+                        .font(EcosysFont.footnoteMedium)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 2)
+                } else {
+                    Text("Über \(route.title) gefunden")
+                        .font(EcosysFont.section)
+                        .tracking(1.0)
+                        .foregroundStyle(EcosysTheme.muted)
+                    VStack(spacing: 8) {
+                        ForEach(routeDevices) { device in
+                            Button {
+                                EcosysHaptics.tap()
+                                model.selectDevice(device)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: device.icon)
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundStyle(accent)
+                                        .frame(width: 40, height: 40)
+                                        .background(
+                                            Color(uiColor: EcosysTheme.accentSurfaceColor),
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(device.name)
+                                            .font(EcosysFont.bodyStrong)
+                                            .foregroundStyle(ink)
+                                            .lineLimit(1)
+                                        Text(device.detail)
+                                            .font(EcosysFont.caption)
+                                            .foregroundStyle(EcosysTheme.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Text("Auswählen")
+                                        .font(EcosysFont.captionStrong)
+                                        .foregroundStyle(EcosysTheme.onAccent)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            LinearGradient(
+                                                colors: EcosysTheme.primaryButtonGradient,
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            ),
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                }
+                                .padding(9)
+                                .background(
+                                    Color(uiColor: EcosysTheme.cardFillColor),
+                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                        .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityHint("Wählt \(device.name) als Zielgerät über \(route.title) aus.")
+                        }
+                    }
+                }
+            } else {
+                Text("Tippe auf „Bluetooth“ oder „Netzwerk“, um die Suche über genau diesen Weg zu starten.")
                     .font(EcosysFont.footnoteMedium)
                     .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 2)
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(bluetooth.devices) { device in
-                        Button {
-                            EcosysHaptics.tap()
-                            model.selectDevice(device)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: device.icon)
-                                    .font(.system(size: 17, weight: .medium))
-                                    .foregroundStyle(accent)
-                                    .frame(width: 40, height: 40)
-                                    .background(
-                                        Color(uiColor: EcosysTheme.accentSurfaceColor),
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    )
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(device.name)
-                                        .font(EcosysFont.bodyStrong)
-                                        .foregroundStyle(ink)
-                                        .lineLimit(1)
-                                    Text(device.detail)
-                                        .font(EcosysFont.caption)
-                                        .foregroundStyle(EcosysTheme.muted)
-                                }
-                                Spacer(minLength: 0)
-                                Text("Auswählen")
-                                    .font(EcosysFont.captionStrong)
-                                    .foregroundStyle(EcosysTheme.onAccent)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
-                                    .background(
-                                        LinearGradient(
-                                            colors: EcosysTheme.primaryButtonGradient,
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        ),
-                                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    )
-                            }
-                            .padding(9)
-                            .background(
-                                Color(uiColor: EcosysTheme.cardFillColor),
-                                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            )
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                    .strokeBorder(EcosysTheme.line, lineWidth: 1)
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityHint("Wählt \(device.name) als Zielgerät aus.")
-                    }
-                }
             }
 
             HStack(spacing: 10) {
@@ -309,7 +330,7 @@ struct ShareSheetTransferView: View {
                     }
                 }
                 .buttonStyle(EcosysSecondaryButtonStyle(fillsWidth: false))
-                .disabled(bluetooth.isScanning)
+                .disabled(model.selectedRoute.map { bluetooth.isScanning($0) } ?? true)
 
                 Spacer(minLength: 0)
 
@@ -329,6 +350,43 @@ struct ShareSheetTransferView: View {
         .padding(EcosysTheme.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlass(cornerRadius: 22)
+    }
+
+    @ViewBuilder
+    private func routeButton(_ route: EcosysSearchRoute) -> some View {
+        let selected = model.selectedRoute == route
+        let scanning = bluetooth.isScanning(route)
+        if selected {
+            Button {
+                EcosysHaptics.tap()
+                model.chooseRoute(route)
+            } label: {
+                routeButtonLabel(route, scanning: scanning)
+            }
+            .buttonStyle(EcosysPrimaryButtonStyle(gradient: EcosysTheme.primaryButtonGradient, cornerRadius: 14))
+            .accessibilityLabel("Senden über \(route.title), ausgewählt")
+            .accessibilityHint("Sucht nur über \(route.title) nach Geräten.")
+        } else {
+            Button {
+                EcosysHaptics.tap()
+                model.chooseRoute(route)
+            } label: {
+                routeButtonLabel(route, scanning: scanning)
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 14, foreground: accent))
+            .accessibilityLabel("Senden über \(route.title)")
+            .accessibilityHint("Wählt \(route.title) als Sendeweg und sucht nur darüber nach Geräten.")
+        }
+    }
+
+    private func routeButtonLabel(_ route: EcosysSearchRoute, scanning: Bool) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: scanning ? "dot.radiowaves.left.and.right" : route.symbol)
+                .accessibilityHidden(true)
+            Text(route.title)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func connectingCard(name: String) -> some View {

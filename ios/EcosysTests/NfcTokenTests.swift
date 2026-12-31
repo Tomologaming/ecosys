@@ -194,6 +194,42 @@ final class NfcTokenTests: XCTestCase {
         XCTAssertEqual(emptyResponse?.sw1, 0x69)
     }
 
+    func testAvailabilityDiagnosisNamesConcreteCause() {
+        XCTAssertNil(NfcAvailabilityDiagnosis.classify(
+            isSimulator: false,
+            readingAvailable: true,
+            hasUsageDescription: true,
+            hasSelectIdentifiers: true
+        ))
+        XCTAssertEqual(NfcAvailabilityDiagnosis.classify(
+            isSimulator: true,
+            readingAvailable: false,
+            hasUsageDescription: true,
+            hasSelectIdentifiers: true
+        ), .simulator)
+        XCTAssertEqual(NfcAvailabilityDiagnosis.classify(
+            isSimulator: false,
+            readingAvailable: false,
+            hasUsageDescription: false,
+            hasSelectIdentifiers: true
+        ), .missingNFCReaderUsageDescription)
+        XCTAssertEqual(NfcAvailabilityDiagnosis.classify(
+            isSimulator: false,
+            readingAvailable: false,
+            hasUsageDescription: true,
+            hasSelectIdentifiers: false
+        ), .missingISO7816SelectIdentifiers)
+        XCTAssertEqual(NfcAvailabilityDiagnosis.classify(
+            isSimulator: false,
+            readingAvailable: false,
+            hasUsageDescription: true,
+            hasSelectIdentifiers: true
+        ), .notAvailable)
+        XCTAssertTrue(NfcUnavailability.notAvailable.message.contains("com.apple.developer.nfc.readersession.formats"))
+        XCTAssertTrue(NfcUnavailability.notAvailable.message.contains("NFC-Berechtigung"))
+        XCTAssertTrue(NfcUnavailability.notAvailable.message.contains("NFC Tag Reading"))
+    }
+
     func testMACMatchesKnownVectorIndependently() {
         let key = SymmetricKey(data: Data("ecosys-nfc/1|mac|12345678|0011223344556677".utf8))
         let message = Data("ecosys-nfc/1|pair|0011223344556677|12345678|000102030405060708090a0b0c0d0e0f".utf8)
