@@ -102,13 +102,13 @@ enum EcosysTheme {
 
     static var surfaceColor: UIColor { dynamic(light: (0.957, 0.980, 0.969), dark: (0.071, 0.141, 0.114)) }
     static var surfaceRaisedColor: UIColor { dynamic(light: (1.0, 1.0, 1.0), dark: (0.102, 0.196, 0.153)) }
-    static var lineColor: UIColor { dynamic(light: (0.0, 0.0, 0.0, 0.08), dark: (1.0, 1.0, 1.0, 0.10)) }
+    static var lineColor: UIColor { dynamicAlpha(light: (0.0, 0.0, 0.0, 0.08), dark: (1.0, 1.0, 1.0, 0.10)) }
 
-    static var cardFillColor: UIColor { dynamic(light: (1.0, 1.0, 1.0, 0.72), dark: (1.0, 1.0, 1.0, 0.06)) }
-    static var cardFillStrongColor: UIColor { dynamic(light: (1.0, 1.0, 1.0, 0.92), dark: (1.0, 1.0, 1.0, 0.12)) }
-    static var glassStrokeColor: UIColor { dynamic(light: (1.0, 1.0, 1.0, 0.80), dark: (1.0, 1.0, 1.0, 0.12)) }
-    static var glassStrokeStrongColor: UIColor { dynamic(light: (0.0, 0.0, 0.0, 0.08), dark: (1.0, 1.0, 1.0, 0.24)) }
-    static var shadowColor: UIColor { dynamic(light: (0.02, 0.12, 0.09, 0.10), dark: (0.0, 0.0, 0.0, 0.38)) }
+    static var cardFillColor: UIColor { dynamicAlpha(light: (1.0, 1.0, 1.0, 0.72), dark: (1.0, 1.0, 1.0, 0.06)) }
+    static var cardFillStrongColor: UIColor { dynamicAlpha(light: (1.0, 1.0, 1.0, 0.92), dark: (1.0, 1.0, 1.0, 0.12)) }
+    static var glassStrokeColor: UIColor { dynamicAlpha(light: (1.0, 1.0, 1.0, 0.80), dark: (1.0, 1.0, 1.0, 0.12)) }
+    static var glassStrokeStrongColor: UIColor { dynamicAlpha(light: (0.0, 0.0, 0.0, 0.08), dark: (1.0, 1.0, 1.0, 0.24)) }
+    static var shadowColor: UIColor { dynamicAlpha(light: (0.02, 0.12, 0.09, 0.10), dark: (0.0, 0.0, 0.0, 0.38)) }
 
     static var backgroundTopColor: UIColor { dynamic(light: (0.918, 0.961, 0.937), dark: (0.024, 0.059, 0.047)) }
     static var backgroundMiddleColor: UIColor { dynamic(light: (0.949, 0.976, 0.957), dark: (0.031, 0.086, 0.067)) }
@@ -117,8 +117,8 @@ enum EcosysTheme {
 
     static var heroTopColor: UIColor { dynamic(light: (0.863, 0.945, 0.902), dark: (0.122, 0.329, 0.251)) }
     static var heroBottomColor: UIColor { dynamic(light: (0.941, 0.973, 0.953), dark: (0.039, 0.125, 0.098)) }
-    static var cardTopColor: UIColor { dynamic(light: (1.0, 1.0, 1.0, 0.88), dark: (0.094, 0.204, 0.165)) }
-    static var cardBottomColor: UIColor { dynamic(light: (1.0, 1.0, 1.0, 0.64), dark: (0.051, 0.122, 0.098)) }
+    static var cardTopColor: UIColor { dynamicAlpha(light: (1.0, 1.0, 1.0, 0.88), dark: (0.094, 0.204, 0.165, 1.0)) }
+    static var cardBottomColor: UIColor { dynamicAlpha(light: (1.0, 1.0, 1.0, 0.64), dark: (0.051, 0.122, 0.098, 1.0)) }
 
     static var disabledTopColor: UIColor { dynamic(light: (0.776, 0.871, 0.827), dark: (0.243, 0.361, 0.314)) }
     static var disabledBottomColor: UIColor { dynamic(light: (0.698, 0.820, 0.761), dark: (0.208, 0.314, 0.275)) }
@@ -137,10 +137,10 @@ enum EcosysTheme {
         light: (CGFloat, CGFloat, CGFloat),
         dark: (CGFloat, CGFloat, CGFloat)
     ) -> UIColor {
-        dynamic(light: (light.0, light.1, light.2, 1), dark: (dark.0, dark.1, dark.2, 1))
+        dynamicAlpha(light: (light.0, light.1, light.2, 1), dark: (dark.0, dark.1, dark.2, 1))
     }
 
-    private static func dynamic(
+    private static func dynamicAlpha(
         light: (CGFloat, CGFloat, CGFloat, CGFloat),
         dark: (CGFloat, CGFloat, CGFloat, CGFloat)
     ) -> UIColor {
