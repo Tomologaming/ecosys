@@ -25,6 +25,12 @@ pub const MAX_RECENT_MESSAGE_IDS: usize = 4096;
 pub const MAX_CLIPBOARD_CHARS: usize = 65_536;
 pub const MAX_CLIPBOARD_FORMAT_BYTES: usize = 32;
 pub const CLIPBOARD_FORMAT_TEXT_PLAIN: &str = "text/plain";
+pub const MAX_VIDEO_CHUNK_BYTES: usize = 24 * 1024;
+pub const MAX_VIDEO_FRAME_CHUNKS: u32 = 64;
+pub const MAX_VIDEO_DIMENSION: u32 = 3840;
+pub const MAX_VIDEO_FPS: u32 = 60;
+pub const VIDEO_CODEC_H264: &str = "h264";
+pub const VIDEO_CODEC_HEVC: &str = "hevc";
 
 type Blake2b256 = Blake2b<U32>;
 
@@ -61,6 +67,10 @@ pub enum MessageKind {
     FileComplete,
     FileCancel,
     FileError,
+    VideoRequest,
+    VideoStart,
+    VideoFrame,
+    VideoStop,
 }
 
 impl MessageKind {
@@ -85,6 +95,10 @@ impl MessageKind {
             "file.complete" => Ok(Self::FileComplete),
             "file.cancel" => Ok(Self::FileCancel),
             "file.error" => Ok(Self::FileError),
+            "video.request" => Ok(Self::VideoRequest),
+            "video.start" => Ok(Self::VideoStart),
+            "video.frame" => Ok(Self::VideoFrame),
+            "video.stop" => Ok(Self::VideoStop),
             _ => Err(CoreError::InvalidMessage),
         }
     }
@@ -414,8 +428,85 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
                 }
             }
         }
+        MessageKind::VideoRequest => {
+            if payload.get("active").and_then(Value::as_bool).is_none() {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::VideoStart => {
+            valid_video_stream_id(payload)?;
+            let codec = required_string(payload, "codec", 8)?;
+            if codec != VIDEO_CODEC_H264 && codec != VIDEO_CODEC_HEVC {
+                return Err(CoreError::InvalidMessage);
+            }
+            let width = payload.get("width").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let height = payload.get("height").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let fps = payload.get("fps").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            if !(160..=MAX_VIDEO_DIMENSION as u64).contains(&width)
+                || !(120..=MAX_VIDEO_DIMENSION as u64).contains(&height)
+                || !(1..=MAX_VIDEO_FPS as u64).contains(&fps)
+            {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::VideoFrame => {
+            valid_video_stream_id(payload)?;
+            let frame_id = payload.get("frameId").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let chunk_index = payload.get("chunkIndex").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let chunk_count = payload.get("chunkCount").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            let timestamp = payload.get("timestampMs").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
+            if frame_id > u32::MAX as u64
+                || chunk_count == 0
+                || chunk_count > MAX_VIDEO_FRAME_CHUNKS as u64
+                || chunk_index >= chunk_count
+                || timestamp > 24 * 60 * 60 * 1000
+            {
+                return Err(CoreError::InvalidMessage);
+            }
+            if payload.get("keyframe").and_then(Value::as_bool).is_none() {
+                return Err(CoreError::InvalidMessage);
+            }
+            let data = required_string(payload, "data", 32 * 1024 + 64)?;
+            if data.len() > 32 * 1024 + 64
+                || data.len() % 4 != 0
+                || !data.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return Err(CoreError::InvalidMessage);
+            }
+        }
+        MessageKind::VideoStop => {
+            valid_video_stream_id(payload)?;
+        }
     }
     Ok(())
+}
+
+fn valid_video_stream_id(payload: &Value) -> Result<(), CoreError> {
+    let stream_id = required_string(payload, "streamId", MAX_IDENTIFIER_BYTES)?;
+    if !valid_identifier(stream_id) {
+        return Err(CoreError::InvalidMessage);
+    }
+    Ok(())
+}
+
+/// Serialize one bounded `video.*` envelope for an authenticated sender. The
+/// payload is validated with the same rules as inbound video messages before
+/// it can be encrypted; the sender ID is derived from the local Noise key.
+pub fn encode_video_message(
+    message_type: &str,
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    payload: Value,
+) -> Result<Vec<u8>, CoreError> {
+    if !matches!(
+        message_type,
+        "video.request" | "video.start" | "video.frame" | "video.stop"
+    ) {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(message_type, message_id, &sender, timestamp, payload)
 }
 
 /// Serialize a bounded ecosys/1 text envelope for an authenticated sender.
@@ -1105,4 +1196,39 @@ mod tests {
         assert!(encode_file_message("file.error", "f-4", &local_key, 1, serde_json::json!({"transferId": "transfer-1", "code": "nope"})).is_err());
         assert!(encode_text_message("f-5", &local_key, 1, &"x".repeat(MAX_TEXT_BYTES + 1)).is_err());
     }
+    #[test]
+    fn validates_bounded_video_messages() {
+        let request = br#"{"protocol":"ecosys/1","type":"video.request","messageId":"m","sender":"d","timestamp":1,"payload":{"active":true}}"#;
+        assert_eq!(ValidatedMessage::parse(request).unwrap().kind, MessageKind::VideoRequest);
+        let start = br#"{"protocol":"ecosys/1","type":"video.start","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1","codec":"h264","width":1280,"height":720,"fps":15}}"#;
+        assert_eq!(ValidatedMessage::parse(start).unwrap().kind, MessageKind::VideoStart);
+        let frame = br#"{"protocol":"ecosys/1","type":"video.frame","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1","frameId":0,"chunkIndex":0,"chunkCount":1,"keyframe":true,"timestampMs":10,"data":"AQID"}}"#;
+        assert_eq!(ValidatedMessage::parse(frame).unwrap().kind, MessageKind::VideoFrame);
+        let stop = br#"{"protocol":"ecosys/1","type":"video.stop","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1"}}"#;
+        assert_eq!(ValidatedMessage::parse(stop).unwrap().kind, MessageKind::VideoStop);
+
+        let bad_codec = br#"{"protocol":"ecosys/1","type":"video.start","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1","codec":"vp9","width":1280,"height":720,"fps":15}}"#;
+        assert!(ValidatedMessage::parse(bad_codec).is_err());
+        let bad_chunk = br#"{"protocol":"ecosys/1","type":"video.frame","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1","frameId":0,"chunkIndex":1,"chunkCount":1,"keyframe":false,"timestampMs":10,"data":"AQID"}}"#;
+        assert!(ValidatedMessage::parse(bad_chunk).is_err());
+        let bad_data = br#"{"protocol":"ecosys/1","type":"video.frame","messageId":"m","sender":"d","timestamp":1,"payload":{"streamId":"v-1","frameId":0,"chunkIndex":0,"chunkCount":1,"keyframe":false,"timestampMs":10,"data":"not base64!"}}"#;
+        assert!(ValidatedMessage::parse(bad_data).is_err());
+    }
+
+    #[test]
+    fn encodes_video_messages_with_peer_bound_sender() {
+        let key = [9u8; 32];
+        let encoded = encode_video_message(
+            "video.request",
+            "m-v1",
+            &key,
+            1,
+            serde_json::json!({ "active": true }),
+        )
+        .unwrap();
+        let parsed = ValidatedMessage::parse_for_peer(&encoded, &key).unwrap();
+        assert_eq!(parsed.kind, MessageKind::VideoRequest);
+        assert!(encode_video_message("video.bad", "m", &key, 1, serde_json::json!({})).is_err());
+    }
+
 }

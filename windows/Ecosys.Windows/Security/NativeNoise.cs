@@ -143,6 +143,12 @@ public sealed class NativeNoise
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_session_validate_message", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SessionValidateMessage(IntPtr handle, [In] byte[] message, nuint messageLength);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_video_message", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeVideoMessage(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] messageType, nuint messageTypeLength,
+            [In] byte[] payloadJson, nuint payloadJsonLength, out NativeBuffer output);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_text_message", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeTextMessage([In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs, [In] byte[] text, nuint textLength, out NativeBuffer output);
 
@@ -502,6 +508,18 @@ public sealed class NativeNoise
         }
 
         ~NoisePendingSession() => Dispose();
+    }
+
+    /// <summary>Encodes one bounded `video.*` envelope with a Rust-validated payload.</summary>
+    public static byte[] EncodeVideoMessage(byte[] localPublicKey, string messageId, long timestampMs, string messageType, string payloadJson)
+    {
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var type = Encoding.UTF8.GetBytes(messageType);
+        var payload = Encoding.UTF8.GetBytes(payloadJson);
+        var status = NativeMethods.EncodeVideoMessage(
+            localPublicKey, id, (nuint)id.Length, timestampMs,
+            type, (nuint)type.Length, payload, (nuint)payload.Length, out var output);
+        return ConsumeBuffer(status, output, "video message encoding");
     }
 
     public static byte[] EncodeTextMessage(byte[] localPublicKey, string messageId, long timestampMs, string text)

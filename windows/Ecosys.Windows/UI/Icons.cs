@@ -32,7 +32,8 @@ internal enum Glyph
     Trash,
     Message,
     Activity,
-    Sparkle
+    Sparkle,
+    Camera
 }
 
 internal static class LogoArt
@@ -335,6 +336,16 @@ internal static class IconPainter
                     new PointF(3f, 12.5f), new PointF(7.2f, 12.5f), new PointF(9.7f, 7.4f),
                     new PointF(13f, 17f), new PointF(15.4f, 12.5f), new PointF(21f, 12.5f)
                 });
+                break;
+
+            case Glyph.Camera:
+                RoundRect(graphics, pen, 2.6f, 6.6f, 18.8f, 12.8f, 3f);
+                graphics.DrawLines(pen, new[]
+                {
+                    new PointF(7.6f, 6.6f), new PointF(9.2f, 4.2f), new PointF(14.8f, 4.2f), new PointF(16.4f, 6.6f)
+                });
+                graphics.DrawEllipse(pen, 8.6f, 9.6f, 6.8f, 6.8f);
+                graphics.FillEllipse(brush, 11.2f, 12.2f, 1.6f, 1.6f);
                 break;
 
             case Glyph.Sparkle:

@@ -66,6 +66,14 @@ int32_t ecosys_windows_encode_delivery_receipt(
     const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
     EcosysWindowsBuffer *output);
+int32_t ecosys_windows_encode_video_message(
+    const uint8_t *local_static_key,
+    const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms,
+    const uint8_t *message_type, size_t message_type_len,
+    const uint8_t *payload_json, size_t payload_json_len,
+    EcosysWindowsBuffer *output);
+
 int32_t ecosys_windows_session_track_outgoing_text(
     EcosysWindowsSession *handle, const uint8_t *message_id, size_t message_id_len);
 int32_t ecosys_windows_session_validate_message(

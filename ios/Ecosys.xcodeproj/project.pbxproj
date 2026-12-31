@@ -71,6 +71,11 @@
  100000000000000000000061 /* ClipboardSync.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000042 /* ClipboardSync.swift */; };
  100000000000000000000062 /* ClipboardSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000043 /* ClipboardSyncTests.swift */; };
  100000000000000000000063 /* ClipboardCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000044 /* ClipboardCoordinator.swift */; };
+ 100000000000000000000064 /* ContinuityCameraProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000045 /* ContinuityCameraProtocol.swift */; };
+ 100000000000000000000065 /* ContinuityCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000046 /* ContinuityCamera.swift */; };
+ 100000000000000000000066 /* ContinuityCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000047 /* ContinuityCameraView.swift */; };
+ 100000000000000000000067 /* ContinuityCameraProtocol.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000045 /* ContinuityCameraProtocol.swift */; };
+ 100000000000000000000068 /* ContinuityCameraTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000048 /* ContinuityCameraTests.swift */; };
 /* End PBXBuildFile section */
 
 /* PBXFileReference section */
@@ -119,6 +124,10 @@
  200000000000000000000042 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
  200000000000000000000043 /* ClipboardSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSyncTests.swift; sourceTree = "<group>"; };
  200000000000000000000044 /* ClipboardCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardCoordinator.swift; sourceTree = "<group>"; };
+ 200000000000000000000045 /* ContinuityCameraProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraProtocol.swift; sourceTree = "<group>"; };
+ 200000000000000000000046 /* ContinuityCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCamera.swift; sourceTree = "<group>"; };
+ 200000000000000000000047 /* ContinuityCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraView.swift; sourceTree = "<group>"; };
+ 200000000000000000000048 /* ContinuityCameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* PBXFrameworksBuildPhase section */
@@ -154,6 +163,9 @@
  200000000000000000000040,
  200000000000000000000042,
  200000000000000000000044,
+ 200000000000000000000045,
+ 200000000000000000000046,
+ 200000000000000000000047,
  ); path = Ecosys; sourceTree = "<group>"; };
  400000000000000000000005 = {isa = PBXGroup; children = (
  200000000000000000000011,
@@ -172,6 +184,7 @@
  200000000000000000000034,
  200000000000000000000041,
  200000000000000000000043,
+ 200000000000000000000048,
  ); path = EcosysTests; sourceTree = "<group>"; };
  400000000000000000000006 = {isa = PBXGroup; children = (
  200000000000000000000025,
@@ -237,7 +250,10 @@
  100000000000000000000055,
  100000000000000000000056,
  100000000000000000000060,
- 100000000000000000000063
+ 100000000000000000000063,
+ 100000000000000000000064,
+ 100000000000000000000065,
+ 100000000000000000000066
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
  100000000000000000000009,
@@ -277,7 +293,9 @@
  100000000000000000000057,
  100000000000000000000061,
  100000000000000000000058,
- 100000000000000000000062
+ 100000000000000000000062,
+ 100000000000000000000067,
+ 100000000000000000000068
  ); runOnlyForDeploymentPostprocessing = 0; };
 
  800000000000000000000002 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (100000000000000000000010,100000000000000000000028); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };

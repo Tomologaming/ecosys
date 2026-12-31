@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
+using Ecosys.Windows.Camera;
 using Ecosys.Windows.Nfc;
 using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
@@ -733,6 +734,53 @@ Check("NFC APDU response parsing separates data and status word",
     emptyData.Length == 0 && rejectedSw == NfcToken.SwConditionsNotSatisfied &&
     !NfcToken.TryParseResponse(new byte[] { 0x90 }, out _, out _) &&
     !NfcToken.TryParseResponse(null, out _, out _));
+
+
+// ---------------------------------------------------- continuity camera rules
+Check("continuity request payload encodes active flag",
+    ContinuityCameraProtocol.BuildVideoRequestPayload(true) == "{\"active\":true}" &&
+    ContinuityCameraProtocol.BuildVideoRequestPayload(false) == "{\"active\":false}");
+using (var videoStartDoc = JsonDocument.Parse(
+    "{\"streamId\":\"v-1\",\"codec\":\"h264\",\"width\":1280,\"height\":720,\"fps\":15}"))
+{
+    Check("continuity video.start metadata is accepted",
+        ContinuityCameraProtocol.TryParseVideoStart(videoStartDoc.RootElement, out var parsedStart) &&
+        parsedStart is not null && parsedStart.Width == 1280 && parsedStart.Height == 720 && parsedStart.Fps == 15);
+    using var badStartDoc = JsonDocument.Parse(
+        "{\"streamId\":\"bad id\",\"codec\":\"h264\",\"width\":1280,\"height\":720,\"fps\":15}");
+    Check("continuity video.start rejects invalid identifiers",
+        !ContinuityCameraProtocol.TryParseVideoStart(badStartDoc.RootElement, out _));
+}
+var videoChunkBytes = new byte[] { 0, 0, 0, 1, 0x65, 0x88 };
+var videoChunkB64 = Convert.ToBase64String(videoChunkBytes);
+Check("continuity video chunk Base64 is canonical and bounded",
+    ContinuityCameraProtocol.TryDecodeVideoChunk(videoChunkB64, out var decodedChunk) &&
+    decodedChunk is not null && decodedChunk.SequenceEqual(videoChunkBytes) &&
+    !ContinuityCameraProtocol.TryDecodeVideoChunk("not base64!", out _) &&
+    !ContinuityCameraProtocol.TryDecodeVideoChunk("A===", out _) &&
+    !ContinuityCameraProtocol.TryDecodeVideoChunk("", out _) &&
+    !ContinuityCameraProtocol.TryDecodeVideoChunk(
+        Convert.ToBase64String(new byte[ContinuityCameraProtocol.MaximumChunkBytes + 1]), out _));
+var videoReassembler = new VideoFrameChunkReassembler();
+var firstHalf = new VideoFrameChunk("v-1", 1, 0, 2, true, 66, new byte[] { 1, 2, 3 });
+var secondHalf = new VideoFrameChunk("v-1", 1, 1, 2, true, 66, new byte[] { 4, 5 });
+Check("continuity chunk reassembler waits for all chunks",
+    !videoReassembler.TryAdd(firstHalf, out _, out _, out _) &&
+    videoReassembler.PendingChunkCount == 1);
+Check("continuity chunk reassembler rebuilds one access unit in order",
+    videoReassembler.TryAdd(secondHalf, out var accessUnit, out var isKeyframe, out var accessTimestamp) &&
+    accessUnit is not null && accessUnit.SequenceEqual(new byte[] { 1, 2, 3, 4, 5 }) &&
+    isKeyframe && accessTimestamp == 66);
+Check("continuity chunk reassembler rejects a frame that starts mid-stream",
+    !videoReassembler.TryAdd(secondHalf with { FrameId = 2, ChunkIndex = 1 }, out _, out _, out _));
+var nv12Sample = new byte[4 * 2 * 3 / 2];
+Array.Fill(nv12Sample, (byte)16);
+Array.Fill(nv12Sample, (byte)128, 8, 4);
+var bgraSample = new byte[4 * 2 * 4];
+Check("NV12 preview conversion fills BGRA pixels for black",
+    H264FrameDecoder.Nv12ToBgra(nv12Sample, 4, 2, bgraSample) &&
+    bgraSample[3] == 255 && bgraSample[0] <= 2 && bgraSample[1] <= 2 && bgraSample[2] <= 2 &&
+    !H264FrameDecoder.Nv12ToBgra(nv12Sample, 4, 2, new byte[3]));
 
 Console.WriteLine();
 Console.WriteLine(failures == 0 ? "All checks passed." : $"{failures} check(s) failed.");
