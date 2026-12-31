@@ -1,3 +1,24 @@
 <resources>
     <string name="clipboard_received_notice">Text received from clipboard</string>
+    <string name="area_devices">Devices</string>
+    <string name="area_files">Files</string>
+    <string name="area_clipboard">Clipboard</string>
+    <string name="cd_area">Area %1$s</string>
+    <string name="cd_area_selected">Area %1$s, selected</string>
+    <string name="device_bar_no_device">No device connected</string>
+    <string name="device_bar_no_device_hint">Tap to choose or search</string>
+    <string name="device_bar_switch">Switch</string>
+    <string name="device_bar_state_secure">Connected · encrypted</string>
+    <string name="device_bar_state_handshake">Connected · handshake running</string>
+    <string name="device_bar_state_known">Known · not connected</string>
+    <string name="device_bar_state_discovered">Found · not connected</string>
+    <string name="device_bar_route_network">Network</string>
+    <string name="device_bar_new_search">Search for a new device</string>
+    <string name="device_switcher_title">Choose target device</string>
+    <string name="device_search_open">Search for a new device</string>
+    <string name="device_fallback_name">Ecosys device</string>
+    <string name="device_not_nearby">Device not nearby – start a search over Bluetooth or network</string>
+    <string name="platform_unknown">Unknown</string>
+    <string name="cd_device_bar_connected">Target device %1$s, %2$s. Tap to switch.</string>
+    <string name="cd_device_bar_empty">No device connected. Tap to choose or search.</string>
 </resources>

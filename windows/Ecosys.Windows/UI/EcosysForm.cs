@@ -20,6 +20,7 @@ internal sealed class EcosysForm : Form
         Dashboard,
         Devices,
         Files,
+        Clipboard,
         Security,
         Settings
     }
@@ -31,13 +32,17 @@ internal sealed class EcosysForm : Form
         new(PageId.Dashboard, "Übersicht", Glyph.Dashboard, Keys.D1),
         new(PageId.Devices, "Geräte", Glyph.Devices, Keys.D2),
         new(PageId.Files, "Dateien", Glyph.Folder, Keys.D3),
-        new(PageId.Security, "Sicherheit", Glyph.ShieldCheck, Keys.D4),
-        new(PageId.Settings, "Einstellungen", Glyph.Settings, Keys.D5)
+        new(PageId.Clipboard, "Zwischenablage", Glyph.Clipboard, Keys.D4),
+        new(PageId.Security, "Sicherheit", Glyph.ShieldCheck, Keys.D5),
+        new(PageId.Settings, "Einstellungen", Glyph.Settings, Keys.D6)
     ];
 
     private readonly BluetoothTransport transport = new();
     private readonly Panel titleBar = new();
     private readonly Panel sidebar = new SidebarPanel();
+    private readonly DeviceBar deviceBar = new();
+    private readonly DeviceSwitcherPanel deviceSwitcher = new();
+    private readonly RoundedButton searchDevicesButton = RoundedButton.Primary("Neues Gerät suchen", Glyph.Search);
     private readonly Panel statusBar = new();
     private readonly Panel pageHost = new();
     private readonly Dictionary<PageId, ScrollPage> pages = new();
@@ -137,6 +142,8 @@ internal sealed class EcosysForm : Form
     private readonly List<BluetoothDeviceInfo> bluetoothDevices = new();
     private readonly List<BluetoothDeviceInfo> networkDevices = new();
     private string? connectedDeviceId;
+    private string? connectedPlatform;
+    private bool deviceSearchVisible;
     private bool IsAnyScanning => bluetoothScanning || networkScanning;
     private int DeviceCount => bluetoothDevices.Count + networkDevices.Count;
     private string? connectedName;
@@ -205,21 +212,25 @@ internal sealed class EcosysForm : Form
     {
         BuildTitleBar();
         BuildSidebar();
+        BuildDeviceBar();
         BuildStatusBar();
         BuildPages();
         BuildClipboardToast();
 
         pageHost.BackColor = Theme.Page;
+        Controls.Add(deviceSwitcher);
         Controls.Add(pageHost);
         Controls.Add(statusBar);
+        Controls.Add(deviceBar);
         Controls.Add(sidebar);
         Controls.Add(titleBar);
 
-        // Keyboard focus follows the visual order: title bar, sidebar, page, status bar.
+        // Keyboard focus follows the visual order: title bar, sidebar, device bar, page, status bar.
         titleBar.TabIndex = 0;
         sidebar.TabIndex = 1;
-        pageHost.TabIndex = 2;
-        statusBar.TabIndex = 3;
+        deviceBar.TabIndex = 2;
+        pageHost.TabIndex = 3;
+        statusBar.TabIndex = 4;
 
         LayoutChrome();
         RefreshPeers();
@@ -314,6 +325,21 @@ internal sealed class EcosysForm : Form
         sidebar.Resize += (_, _) => LayoutSidebar();
     }
 
+    private void BuildDeviceBar()
+    {
+        deviceBar.AccessibleName = "Geräteleiste";
+        deviceBar.SwitchRequested += (_, _) => ToggleDeviceSwitcher();
+        deviceSwitcher.ChoiceRequested += (_, choice) => OnDeviceChoiceChosen(choice);
+        deviceSwitcher.NewDeviceRequested += (_, _) =>
+        {
+            CloseDeviceSwitcher();
+            RevealDeviceSearch();
+        };
+        deviceSwitcher.DismissRequested += (_, _) => CloseDeviceSwitcher();
+        deviceBar.SetDevice(null, null, null, "Nicht verbunden", StatusTone.Neutral);
+        deviceBar.Expanded = false;
+    }
+
     private void BuildStatusBar()
     {
         statusBar.BackColor = Theme.Page;
@@ -348,6 +374,7 @@ internal sealed class EcosysForm : Form
         pages[PageId.Dashboard] = BuildDashboardPage();
         pages[PageId.Devices] = BuildDevicesPage();
         pages[PageId.Files] = BuildFilesPage();
+        pages[PageId.Clipboard] = BuildClipboardPage();
         pages[PageId.Security] = BuildSecurityPage();
         pages[PageId.Settings] = BuildSettingsPage();
 
@@ -542,15 +569,21 @@ internal sealed class EcosysForm : Form
     private ScrollPage BuildDevicesPage()
     {
         var page = new ScrollPage();
+        searchDevicesButton.Size = new Size(210, 38);
+        searchDevicesButton.AccessibleName = "Neues Gerät suchen";
+        searchDevicesButton.AccessibleDescription = "Zeigt die Gerätesuche mit getrennten Knöpfen für Bluetooth und Netzwerk.";
+        searchDevicesButton.Click += (_, _) => RevealDeviceSearch();
         page.AddItem(new PageHeader(
             "GERÄTE",
-            "In der Nähe & bekannt.",
-            "Ecosys sucht Geräte getrennt über Bluetooth und im lokalen Netzwerk. Wähle den Weg aus und bestätige beim ersten Mal den Sicherheitscode."), 16);
+            "Zielgerät wählen.",
+            "Die Geräteleiste oben zeigt das verbundene oder ausgewählte Gerät. Öffne die Suche nur, wenn du ein neues Gerät brauchst – Bluetooth und Netzwerk werden getrennt gesucht und bestätigt.",
+            searchDevicesButton), 16);
 
         nearbyCard.SetEmptyText(TransportKind.Bluetooth, "Noch nicht gesucht", "Tippe auf „Bluetooth“, um Ecosys-Geräte über Bluetooth zu suchen.");
         nearbyCard.SetEmptyText(TransportKind.Network, "Noch nicht gesucht", "Tippe auf „Netzwerk“, um Ecosys-Geräte im selben WLAN zu suchen.");
         nearbyCard.SetCount(TransportKind.Bluetooth, "Noch nicht gesucht");
         nearbyCard.SetCount(TransportKind.Network, "Noch nicht gesucht");
+        nearbyCard.Visible = deviceSearchVisible;
         page.AddItem(nearbyCard, 16);
         page.AddItem(peersCard, 16);
 
@@ -559,6 +592,58 @@ internal sealed class EcosysForm : Form
             "Beide Geräte im selben WLAN – oder Bluetooth",
             "Verbinde beide Geräte mit demselben WLAN (schnell) oder aktiviere Bluetooth. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
         page.AddItem(bluetoothHint, 0);
+        return page;
+    }
+
+    private ScrollPage BuildClipboardPage()
+    {
+        var page = new ScrollPage();
+        page.AddItem(new PageHeader(
+            "ZWISCHENABLAGE",
+            "Text sicher teilen.",
+            "Die Zwischenablage wird nur nach ausdrücklicher Freigabe je gekoppeltem Gerät verschlüsselt übertragen und nicht gespeichert."), 16);
+
+        var card = new GlassPanel { Height = 76 + InfoRow.RowHeight + 16 + 64 };
+        var title = NewCardLabel("Text-Zwischenablage", Theme.CardTitle, Theme.Ink, new Point(24, 18), new Size(300, 24));
+        var subtitle = NewCardLabel(
+            "Nur Text · verschlüsselt · nur für dieses gekoppelte Gerät",
+            Theme.BodySmall, Theme.Muted, new Point(24, 42), new Size(420, 20));
+
+        clipboardToggleButton.Size = new Size(220, 40);
+        clipboardToggleButton.TabIndex = 0;
+        clipboardToggleButton.AccessibleDescription = "Erlaubt oder verbietet die verschlüsselte Zwischenablage nur für das aktuell verbundene, authentifizierte Gerät.";
+        clipboardSendNowButton.Size = new Size(170, 40);
+        clipboardSendNowButton.TabIndex = 1;
+        clipboardSendNowButton.AccessibleName = "Zwischenablage jetzt senden";
+        clipboardSendNowButton.AccessibleDescription = "Sendet den aktuellen lokalen Zwischenablagentext einmal verschlüsselt an das verbundene Gerät.";
+
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(clipboardRow);
+        card.Controls.Add(clipboardToggleButton);
+        card.Controls.Add(clipboardSendNowButton);
+
+        void LayoutClipboardCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            title.Width = Math.Max(160, width - 48);
+            subtitle.Width = Math.Max(160, width - 48);
+            clipboardRow.SetBounds(24, 76, Math.Max(200, width - 48), InfoRow.RowHeight);
+            var top = 76 + InfoRow.RowHeight + 16;
+            clipboardToggleButton.Location = new Point(24, top);
+            clipboardSendNowButton.Location = new Point(clipboardToggleButton.Right + 12, top);
+        }
+
+        card.Resize += (_, _) => LayoutClipboardCard();
+        LayoutClipboardCard();
+        page.AddItem(card, 16);
+
+        var note = new CalloutCard();
+        note.SetContent(
+            Glyph.Clipboard,
+            "Nur Text, nur verschlüsselt",
+            "Kopierter Text wird nur übertragen, solange Ecosys aktiv ist und die Freigabe für das verbundene Gerät aktiv ist. Beim Empfang zeigt Ecosys einen kurzen Hinweis. Inhalte werden nicht gespeichert.");
+        page.AddItem(note, 0);
         return page;
     }
 
@@ -593,7 +678,7 @@ internal sealed class EcosysForm : Form
         note.SetContent(
             Glyph.ShieldCheck,
             "Erst prüfen, dann speichern",
-            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Die Zwischenablage wird nur nach ausdrücklicher Freigabe je gekoppeltem Gerät verschlüsselt geteilt und nicht gespeichert.");
+            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Text aus der Zwischenablage wird nur nach ausdrücklicher Freigabe im Bereich „Zwischenablage“ verschlüsselt geteilt und nicht gespeichert.");
         page.AddItem(note, 0);
         return page;
     }
@@ -1110,41 +1195,13 @@ internal sealed class EcosysForm : Form
 
     private GlassPanel BuildChannelCard()
     {
-        var card = BuildInfoCard(
+        return BuildInfoCard(
             "Dein sicherer Kanal",
             "Live aus der aktuellen Verbindung – ohne erfundene Fortschritte.",
             fileConnectionRow,
             fileNoiseRow,
             fileFramesRow,
-            fileTransferRow,
-            clipboardRow);
-
-        // Keep the existing rows in place and add one compact action row at the
-        // bottom of the same card. Both buttons use the app's RoundedButton style.
-        card.Height += 60;
-        clipboardToggleButton.Size = new Size(184, 36);
-        clipboardToggleButton.TabIndex = 0;
-        clipboardToggleButton.AccessibleDescription = "Erlaubt oder verbietet die verschlüsselte Zwischenablage nur für das aktuell verbundene, authentifizierte Gerät.";
-        clipboardSendNowButton.Size = new Size(150, 36);
-        clipboardSendNowButton.TabIndex = 1;
-        clipboardSendNowButton.AccessibleName = "Zwischenablage jetzt senden";
-        clipboardSendNowButton.AccessibleDescription = "Sendet den aktuellen lokalen Zwischenablagentext einmal verschlüsselt an das verbundene Gerät.";
-        card.Controls.Add(clipboardToggleButton);
-        card.Controls.Add(clipboardSendNowButton);
-
-        void LayoutClipboardActions()
-        {
-            var gap = 12;
-            var total = clipboardToggleButton.Width + gap + clipboardSendNowButton.Width;
-            var left = Math.Max(24, card.ClientSize.Width - 24 - total);
-            var top = card.ClientSize.Height - 50;
-            clipboardToggleButton.Location = new Point(left, top);
-            clipboardSendNowButton.Location = new Point(left + clipboardToggleButton.Width + gap, top);
-        }
-
-        card.Resize += (_, _) => LayoutClipboardActions();
-        LayoutClipboardActions();
-        return card;
+            fileTransferRow);
     }
 
     private static GlassPanel BuildInfoCard(string titleText, string subtitleText, params InfoRow[] rows)
@@ -1216,17 +1273,19 @@ internal sealed class EcosysForm : Form
         compactSidebar = width < Theme.SidebarCollapseBelow;
         var sidebarWidth = compactSidebar ? Theme.SidebarCompactWidth : Theme.SidebarWidth;
         sidebar.SetBounds(0, Theme.TitleBarHeight, sidebarWidth, height - Theme.TitleBarHeight);
-        statusBar.SetBounds(sidebarWidth, Theme.TitleBarHeight, width - sidebarWidth, Theme.StatusBarHeight);
+        deviceBar.SetBounds(sidebarWidth, Theme.TitleBarHeight, width - sidebarWidth, Theme.DeviceBarHeight);
+        statusBar.SetBounds(sidebarWidth, Theme.TitleBarHeight + Theme.DeviceBarHeight, width - sidebarWidth, Theme.StatusBarHeight);
         pageHost.SetBounds(
             sidebarWidth,
-            Theme.TitleBarHeight + Theme.StatusBarHeight,
+            Theme.TitleBarHeight + Theme.DeviceBarHeight + Theme.StatusBarHeight,
             width - sidebarWidth,
-            height - Theme.TitleBarHeight - Theme.StatusBarHeight);
+            height - Theme.TitleBarHeight - Theme.DeviceBarHeight - Theme.StatusBarHeight);
 
         LayoutTitleBar();
         LayoutSidebar();
         LayoutStatusBar();
         LayoutClipboardToast();
+        LayoutDeviceSwitcher();
     }
 
     private void LayoutTitleBar()
@@ -1383,6 +1442,7 @@ internal sealed class EcosysForm : Form
         if (!pages.TryGetValue(page, out var target))
             return;
 
+        CloseDeviceSwitcher();
         activePage = page;
         var moveFocus = false;
         foreach (var (id, view) in pages)
@@ -1435,7 +1495,7 @@ internal sealed class EcosysForm : Form
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
         peersCard.ClearRequested += (_, _) => ClearPeerHistory();
 
-        heroScanButton.Click += (_, _) => ShowPage(PageId.Devices);
+        heroScanButton.Click += (_, _) => RevealDeviceSearch();
         heroDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         browseDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
         fileDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
@@ -1641,6 +1701,8 @@ internal sealed class EcosysForm : Form
             return;
         }
 
+        if (!string.Equals(connectedName, deviceName, StringComparison.Ordinal))
+            connectedPlatform = null;
         connectedName = deviceName;
         connectionTitle.Text = deviceName is null ? "Kein Gerät verbunden" : deviceName;
         connectionDetail.Text = detail;
@@ -1653,6 +1715,236 @@ internal sealed class EcosysForm : Form
                 : Theme.Faint;
 
         UpdateAllState();
+    }
+
+    // ---------------------------------------------------------- device bar
+
+    private void ToggleDeviceSwitcher()
+    {
+        if (deviceSwitcher.Visible)
+            CloseDeviceSwitcher();
+        else
+            OpenDeviceSwitcher();
+    }
+
+    private void OpenDeviceSwitcher()
+    {
+        if (!IsUiAlive)
+            return;
+        deviceSwitcher.SetChoices(BuildDeviceChoices());
+        deviceSwitcher.Visible = true;
+        deviceSwitcher.BringToFront();
+        deviceBar.Expanded = true;
+        LayoutDeviceSwitcher();
+        deviceSwitcher.FocusFirst();
+    }
+
+    private void CloseDeviceSwitcher()
+    {
+        if (!deviceSwitcher.Visible)
+            return;
+        deviceSwitcher.Visible = false;
+        deviceBar.Expanded = false;
+    }
+
+    private void RefreshDeviceSwitcherIfOpen()
+    {
+        if (!deviceSwitcher.Visible)
+            return;
+        deviceSwitcher.SetChoices(BuildDeviceChoices());
+        LayoutDeviceSwitcher();
+    }
+
+    private void LayoutDeviceSwitcher()
+    {
+        if (!deviceSwitcher.Visible || deviceBar.Width <= 0)
+            return;
+        var available = Math.Max(280, deviceBar.Width - 24);
+        var width = Math.Min(520, available);
+        if (width < 420 && available >= 420)
+            width = 420;
+        var x = deviceBar.Left + Math.Max(12, (deviceBar.Width - width) / 2);
+        var y = deviceBar.Bottom + 6;
+        var maxHeight = Math.Max(200, ClientSize.Height - y - 16);
+        deviceSwitcher.SetBounds(x, y, width, Math.Min(deviceSwitcher.PreferredHeight, maxHeight));
+    }
+
+    private void RevealDeviceSearch()
+    {
+        CloseDeviceSwitcher();
+        deviceSearchVisible = true;
+        nearbyCard.Visible = true;
+        if (activePage != PageId.Devices)
+            ShowPage(PageId.Devices);
+        if (pages.TryGetValue(PageId.Devices, out var devicesPage))
+            devicesPage.Relayout();
+    }
+
+    private string? ConnectedPlatformKey =>
+        connectedPlatform ??
+        (connectedDeviceId is null ? null : peers.Find(connectedDeviceId)?.Platform) ??
+        (transport.AuthenticatedPeerDeviceId is null ? null : peers.Find(transport.AuthenticatedPeerDeviceId)?.Platform);
+
+    private void UpdateDeviceBar()
+    {
+        if (disposed)
+            return;
+
+        if (transport.IsConnected)
+        {
+            var state = transport.SecurityState;
+            string stateText;
+            StatusTone tone;
+            if (transport.CanSendSecurePayload)
+            {
+                stateText = "Verschlüsselt verbunden";
+                tone = StatusTone.Success;
+            }
+            else
+            {
+                tone = StatusTone.Warning;
+                stateText = state switch
+                {
+                    SecureSessionGate.SessionState.PairingPending => "Sicherheitscode bestätigen",
+                    SecureSessionGate.SessionState.Handshaking => "Handshake läuft",
+                    SecureSessionGate.SessionState.AuthorizationGranted => "Autorisiert",
+                    SecureSessionGate.SessionState.TransportConnected => "Handshake startet",
+                    SecureSessionGate.SessionState.Authenticated => "Sicherer Kanal wird vorbereitet",
+                    _ => "Sicherer Kanal fehlt"
+                };
+            }
+
+            var routeName = transport.IsLanConnection
+                ? "WLAN"
+                : transport.IsBleConnection ? "Bluetooth" : null;
+            deviceBar.SetDevice(
+                connectedName ?? "Ecosys-Gerät",
+                PlatformPresentation.DisplayName(ConnectedPlatformKey),
+                routeName,
+                stateText,
+                tone);
+            return;
+        }
+
+        if (connectedName is not null && connectedDeviceId is not null)
+        {
+            deviceBar.SetDevice(
+                connectedName,
+                PlatformPresentation.DisplayName(ConnectedPlatformKey),
+                null,
+                "Ausgewählt · Verbindung wird aufgebaut",
+                StatusTone.Warning);
+            return;
+        }
+
+        deviceBar.SetDevice(
+            null,
+            null,
+            null,
+            IsAnyScanning ? "Suche läuft …" : "Nicht verbunden",
+            IsAnyScanning ? StatusTone.Warning : StatusTone.Neutral);
+    }
+
+    private List<DeviceChoice> BuildDeviceChoices()
+    {
+        var choices = new List<DeviceChoice>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        if (transport.IsConnected || (connectedName is not null && connectedDeviceId is not null))
+        {
+            var id = connectedDeviceId ?? transport.AuthenticatedPeerDeviceId;
+            var routeName = transport.IsConnected
+                ? transport.IsLanConnection
+                    ? "WLAN"
+                    : transport.IsBleConnection ? "Bluetooth" : string.Empty
+                : string.Empty;
+            var state = transport.IsConnected
+                ? transport.CanSendSecurePayload ? "Verschlüsselt verbunden" : "Sicherer Kanal fehlt"
+                : "Verbindung wird aufgebaut";
+            choices.Add(new DeviceChoice(
+                id,
+                connectedName ?? "Ecosys-Gerät",
+                PlatformPresentation.DisplayName(ConnectedPlatformKey),
+                routeName,
+                state,
+                transport.IsConnected,
+                false,
+                null));
+            if (id is not null)
+                seen.Add(id);
+        }
+
+        foreach (var device in bluetoothDevices)
+            AddDiscoveredChoice(choices, seen, device, TransportKind.Bluetooth);
+        foreach (var device in networkDevices)
+            AddDiscoveredChoice(choices, seen, device, TransportKind.Network);
+
+        foreach (var peer in peers.List)
+        {
+            if (!seen.Add(peer.Id))
+                continue;
+            var discovered = bluetoothDevices.Concat(networkDevices)
+                .FirstOrDefault(device => string.Equals(device.Id, peer.Id, StringComparison.Ordinal));
+            var routeName = discovered is null
+                ? string.Empty
+                : discovered.Id.StartsWith("lan:", StringComparison.Ordinal) ? "Netzwerk" : "Bluetooth";
+            var lastSeen = KnownPeers.DescribeLastSeen(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), peer.LastSeen);
+            choices.Add(new DeviceChoice(
+                peer.Id,
+                peer.Name,
+                PlatformPresentation.DisplayName(peer.Platform),
+                routeName,
+                discovered is not null ? "In Reichweite" : $"Zuletzt {lastSeen}",
+                false,
+                true,
+                discovered));
+        }
+
+        return choices;
+    }
+
+    private void AddDiscoveredChoice(List<DeviceChoice> choices, HashSet<string> seen, BluetoothDeviceInfo device, TransportKind kind)
+    {
+        if (!seen.Add(device.Id))
+            return;
+        // Known peers are listed below with their stored platform and last-seen state.
+        if (peers.Find(device.Id) is not null)
+            return;
+        choices.Add(new DeviceChoice(
+            device.Id,
+            device.Name,
+            PlatformPresentation.DisplayName(null),
+            PathLabel(kind),
+            "Gefunden",
+            false,
+            false,
+            device));
+    }
+
+    private void OnDeviceChoiceChosen(DeviceChoice choice)
+    {
+        CloseDeviceSwitcher();
+        if (choice.IsConnected)
+            return;
+        if (choice.Discoverable is not null)
+        {
+            _ = ConnectAsync(choice.Discoverable);
+            return;
+        }
+        if (!choice.IsKnownPeer)
+            return;
+
+        var discovered = bluetoothDevices.Concat(networkDevices)
+            .FirstOrDefault(device => string.Equals(device.Id, choice.Id, StringComparison.Ordinal));
+        if (discovered is not null)
+        {
+            _ = ConnectAsync(discovered);
+            return;
+        }
+
+        RevealDeviceSearch();
+        SetStatus($"{choice.Name} ist nicht in Reichweite. Suche über Bluetooth oder Netzwerk.");
+        AddLog($"Gerät {choice.Name} nicht in Reichweite – Suche geöffnet");
     }
 
     private void UpdateAllState()
@@ -1689,6 +1981,8 @@ internal sealed class EcosysForm : Form
         UpdateFeatureUi();
         UpdateChannelPill();
         RefreshFileTransferUi();
+        UpdateDeviceBar();
+        RefreshDeviceSwitcherIfOpen();
         LayoutStatusBar();
     }
 
@@ -2836,6 +3130,7 @@ internal sealed class EcosysForm : Form
                 {
                     var name = payload.GetProperty("deviceName").GetString() ?? "Ecosys-Gerät";
                     var platform = payload.GetProperty("platform").GetString() ?? "unbekannte Plattform";
+                    connectedPlatform = platform;
                     connectedName = name;
                     connectionTitle.Text = name;
                     connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
@@ -2844,6 +3139,8 @@ internal sealed class EcosysForm : Form
                     // The sender field is bound to the authenticated Noise key by Rust.
                     clipboard?.AttachPeer(root.GetProperty("sender").GetString());
                     UpdateClipboardUi();
+                    UpdateDeviceBar();
+                    RefreshDeviceSwitcherIfOpen();
                     _ = AnnounceClipboardStateAsync();
                     break;
                 }
@@ -3047,6 +3344,8 @@ internal sealed class EcosysForm : Form
         peersCard.Refresh(peers.List, null);
         if (pages.TryGetValue(PageId.Devices, out var devicesPage))
             devicesPage.Relayout();
+        UpdateDeviceBar();
+        RefreshDeviceSwitcherIfOpen();
     }
 
     private void TogglePeerTrust(string id)
@@ -3139,6 +3438,13 @@ internal sealed class EcosysForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.Escape && deviceSwitcher.Visible)
+        {
+            CloseDeviceSwitcher();
+            deviceBar.Focus();
+            return true;
+        }
+
         foreach (var item in Navigation)
         {
             if (keyData == (Keys.Control | item.Shortcut))
@@ -3152,7 +3458,7 @@ internal sealed class EcosysForm : Form
         if (keyData == Keys.F5)
         {
             // Discovery always needs an explicit path choice in the device overview.
-            ShowPage(PageId.Devices);
+            RevealDeviceSearch();
             return true;
         }
 

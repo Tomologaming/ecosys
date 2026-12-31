@@ -181,7 +181,7 @@ enum EcosysFont {
 
 // MARK: - Semantic tones
 
-enum EcosysTone {
+enum EcosysTone: Equatable {
     case neutral
     case accent
     case success
