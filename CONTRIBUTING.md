@@ -1,6 +1,6 @@
 # Contributing to Ecosys
 
-Thanks for your interest in Ecosys! Ecosys is an open-source, serverless
+Thanks for your interest in Ecosys! Ecosys is a source-available, serverless
 device-to-device project for Windows, Android, iOS/iPadOS and the browser. It
 uses a shared Rust security core and has no cloud, account or relay server.
 
@@ -272,5 +272,16 @@ in the PR body is enough.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the
-repository's [MIT License](LICENSE).
+Ecosys is licensed under the [Ecosys Community License 1.0](LICENSE), a
+source-available license with conditions. It is not an OSI-approved open-source
+license. Individuals and Non-Profit Organizations may use Ecosys free of charge.
+Small commercial entities (fewer than 10 employees and annual gross revenue of
+at most EUR 1,000,000, together with affiliates) may use it; larger commercial
+entities need prior written permission from the maintainer Momo
+(tomolo.gaming@outlook.de). Forks and modifications are allowed for permitted
+users under the same license, selling the Software or a Derivative Work is not,
+and donations are limited to documented cost recovery.
+
+By contributing, you agree that your contributions are licensed under the same
+terms. You may not relicense the project or your contributions under different
+terms.
