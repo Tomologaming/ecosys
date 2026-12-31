@@ -138,8 +138,8 @@ object LanDiscovery {
                 val preferred = name.startsWith("wlan") || name.startsWith("wifi") ||
                     name.startsWith("eth") || name.startsWith("en")
                 for (interfaceAddress in networkInterface.interfaceAddresses) {
-                    val address = interfaceAddress.address ?: continue
-                    if (address !is InetAddress || !address.isIPv4AddressCompatible()) continue
+                    val address = interfaceAddress.address
+                    if (address == null || !address.isIPv4AddressCompatible()) continue
                     val bytes = address.address
                     if (bytes.size != 4) continue
                     if (bytes[0] == 127.toByte() || (bytes[0] == 169.toByte() && bytes[1] == 254.toByte())) continue
@@ -271,7 +271,7 @@ object LanDiscovery {
  * big-endian length envelope as the RFCOMM path and are authenticated by the
  * shared Rust Noise session. There is no plaintext fallback.
  */
-class LanTransport(
+internal class LanTransport(
     private val onState: (String) -> Unit,
     private val onConnected: (Boolean) -> Unit,
     private val noiseCore: NativeNoise?,
