@@ -34,6 +34,7 @@ final class ClipboardCoordinator: ObservableObject {
     /// One volatile retry after a transient automatic-send failure.
     private var pendingRetry: ClipboardUpdate?
     private var pollTimer: Timer?
+    private var eventDismissTask: Task<Void, Never>?
     private var lastChangeCount: Int?
     private var cancellables = Set<AnyCancellable>()
 
@@ -76,6 +77,7 @@ final class ClipboardCoordinator: ObservableObject {
 
     deinit {
         pollTimer?.invalidate()
+        eventDismissTask?.cancel()
     }
 
     /// Called by the main view when the scene becomes active or leaves the foreground.
@@ -118,7 +120,7 @@ final class ClipboardCoordinator: ObservableObject {
         pendingRetry = nil
         if !enabled { pendingIncoming = nil }
         errorText = nil
-        eventText = nil
+        clearEventText()
         sendState(enabled)
         updatePublishedState()
         updatePolling()
@@ -189,7 +191,7 @@ final class ClipboardCoordinator: ObservableObject {
         if session != observedSessionID || activePeer != observedPeerID {
             if session != observedSessionID {
                 errorText = nil
-                eventText = nil
+                clearEventText()
             }
             observedSessionID = session
             observedPeerID = nil
@@ -333,8 +335,32 @@ final class ClipboardCoordinator: ObservableObject {
         lastChangeCount = pasteboard.changeCount
         pendingRetry = nil
         errorText = nil
-        eventText = "Zwischenablage empfangen."
+        showReceivedNotice()
         updatePublishedState()
+    }
+
+    /// Short, content-free notice for a value actually written to the pasteboard.
+    private static var receivedNoticeText: String {
+        Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+            ? "Text received from clipboard"
+            : "Text aus der Zwischenablage empfangen"
+    }
+
+    private func showReceivedNotice() {
+        eventDismissTask?.cancel()
+        eventText = Self.receivedNoticeText
+        eventDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.eventDismissTask = nil
+            self?.eventText = nil
+        }
+    }
+
+    private func clearEventText() {
+        eventDismissTask?.cancel()
+        eventDismissTask = nil
+        eventText = nil
     }
 
     // MARK: - Local clipboard polling
@@ -430,7 +456,6 @@ final class ClipboardCoordinator: ObservableObject {
             try bluetooth.sendClipboardSet(update.text)
             pendingRetry = nil
             errorText = nil
-            eventText = "Zwischenablage gesendet."
             updatePublishedState()
             return true
         } catch {
