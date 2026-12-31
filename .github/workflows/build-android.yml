@@ -6,6 +6,12 @@ on:
       - "android/**"
       - "core/**"
       - ".github/workflows/build-android.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "core/**"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
     inputs:
       build_name:
