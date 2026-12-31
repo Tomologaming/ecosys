@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CoreNFC
+import Security
 
 /// Core NFC reader for explicit NFC actions in the main app.
 ///
@@ -92,8 +93,8 @@ final class NfcCoordinator: NSObject, ObservableObject {
         guard !isScanning else { return }
         errorMessage = nil
         statusMessage = nil
-        guard NFCTagReaderSession.readingAvailable else {
-            failBeforeStart("NFC ist auf diesem Gerät nicht verfügbar (nur iPhone 7 oder neuer, kein Simulator).")
+        if let unavailability = Self.currentUnavailability() {
+            failBeforeStart(unavailability.message)
             return
         }
         guard NfcToken.isLowerHex(localFingerprint, length: 16) else {
@@ -114,7 +115,7 @@ final class NfcCoordinator: NSObject, ObservableObject {
         finished = false
 
         guard let reader = NFCTagReaderSession(pollingOption: [.iso14443], delegate: self, queue: .main) else {
-            failBeforeStart("NFC-Sitzung konnte nicht gestartet werden.")
+            failBeforeStart(NfcUnavailability.sessionCreationFailed.message)
             return
         }
         reader.alertMessage = kind == .pair
@@ -196,6 +197,66 @@ final class NfcCoordinator: NSObject, ObservableObject {
             return "NFC-Antwort wurde bereits verwendet (Replay erkannt)."
         }
         return nil
+    }
+}
+
+// MARK: - Availability diagnostics
+
+extension NfcCoordinator {
+    /// Checks the concrete runtime prerequisites for Core NFC so a missing
+    /// entitlement or Info.plist key is reported as such instead of blaming
+    /// the device model. Returns nil when NFC can be started.
+    static func currentUnavailability() -> NfcUnavailability? {
+        #if targetEnvironment(simulator)
+        let isSimulator = true
+        #else
+        let isSimulator = false
+        #endif
+        return NfcAvailabilityDiagnosis.classify(
+            isSimulator: isSimulator,
+            readingAvailable: NFCTagReaderSession.readingAvailable,
+            hasEntitlement: hasNFCEntitlement(),
+            hasUsageDescription: hasNFCUsageDescription(),
+            hasSelectIdentifiers: hasNFCAIDSelection()
+        )
+    }
+
+    /// True only when the signed app carries the NFC tag-reading entitlement
+    /// (`com.apple.developer.nfc.readersession.formats` with `TAG`). Built
+    /// unsigned or with a profile without the NFC capability, this is false
+    /// and Core NFC reports `readingAvailable == false`.
+    private static func hasNFCEntitlement() -> Bool {
+        guard let task = SecTaskCreateFromSelf(nil),
+              let value = SecTaskCopyValueForEntitlement(
+                  task,
+                  NfcAvailabilityDiagnosis.entitlementKey as CFString,
+                  nil
+              ) else {
+            return false
+        }
+        if let formats = value as? NSArray {
+            return formats.contains { ($0 as? String) == "TAG" }
+        }
+        return false
+    }
+
+    private static func hasNFCUsageDescription() -> Bool {
+        guard let value = Bundle.main.object(
+            forInfoDictionaryKey: NfcAvailabilityDiagnosis.usageDescriptionKey
+        ) as? String else {
+            return false
+        }
+        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private static func hasNFCAIDSelection() -> Bool {
+        guard let value = Bundle.main.object(
+            forInfoDictionaryKey: NfcAvailabilityDiagnosis.selectIdentifiersKey
+        ) as? [String] else {
+            return false
+        }
+        let aid = NfcApdu.aidHex.uppercased()
+        return value.contains { $0.uppercased() == aid }
     }
 }
 
