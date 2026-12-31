@@ -24,4 +24,25 @@
     <string name="nfc_hce_service_description">Ecosys NFC-Austausch für Pairing und Senden</string>
     <string name="nfc_hce_aid_group_description">Ecosys NFC</string>
     <string name="clipboard_received_notice">Text aus der Zwischenablage empfangen</string>
+    <string name="area_devices">Geräte</string>
+    <string name="area_files">Dateien</string>
+    <string name="area_clipboard">Zwischenablage</string>
+    <string name="cd_area">Bereich %1$s</string>
+    <string name="cd_area_selected">Bereich %1$s, ausgewählt</string>
+    <string name="device_bar_no_device">Kein Gerät verbunden</string>
+    <string name="device_bar_no_device_hint">Tippen zum Wählen oder Suchen</string>
+    <string name="device_bar_switch">Wechseln</string>
+    <string name="device_bar_state_secure">Verbunden · verschlüsselt</string>
+    <string name="device_bar_state_handshake">Verbunden · Handshake läuft</string>
+    <string name="device_bar_state_known">Bekannt · nicht verbunden</string>
+    <string name="device_bar_state_discovered">Gefunden · nicht verbunden</string>
+    <string name="device_bar_route_network">Netzwerk</string>
+    <string name="device_bar_new_search">Neues Gerät suchen</string>
+    <string name="device_switcher_title">Zielgerät wählen</string>
+    <string name="device_search_open">Neues Gerät suchen</string>
+    <string name="device_fallback_name">Ecosys-Gerät</string>
+    <string name="device_not_nearby">Gerät nicht in der Nähe – starte eine Suche über Bluetooth oder Netzwerk</string>
+    <string name="platform_unknown">Unbekannt</string>
+    <string name="cd_device_bar_connected">Zielgerät %1$s, %2$s. Tippen zum Wechseln.</string>
+    <string name="cd_device_bar_empty">Kein Gerät verbunden. Tippen zum Wählen oder Suchen.</string>
 </resources>

@@ -136,6 +136,8 @@ final class BluetoothManager: NSObject, ObservableObject {
     @Published private(set) var authenticatedPeerDeviceID: String?
     /// Display name learned from the authenticated HELLO of the active session.
     @Published private(set) var authenticatedPeerName: String?
+    /// Platform reported in the authenticated HELLO of the active session.
+    @Published private(set) var authenticatedPeerPlatform: String?
     /// Last fail-closed security/handshake error, if any. Cleared on a fresh
     /// handshake, successful authorization or manual reset.
     @Published private(set) var lastSecurityError: String?
@@ -570,6 +572,10 @@ final class BluetoothManager: NSObject, ObservableObject {
             let name = payload["deviceName"] as? String ?? "Ecosys-Gerät"
             let platform = payload["platform"] as? String ?? "unbekannte Plattform"
             if authenticatedPeerName != name { authenticatedPeerName = name }
+            let reportedPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reportedPlatform.isEmpty, authenticatedPeerPlatform != reportedPlatform {
+                authenticatedPeerPlatform = reportedPlatform
+            }
             status = "\(name) (\(platform)) ist Noise-authentifiziert."
             lastMessage = "Sicheres Hello von \(name) (\(platform))"
         case "text":
@@ -1486,6 +1492,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         authenticatedSessionID = nil
         authenticatedPeerDeviceID = nil
         authenticatedPeerName = nil
+        authenticatedPeerPlatform = nil
         lastSecurityError = nil
         startedGATTInitiator = false
         resetTransportQueues()

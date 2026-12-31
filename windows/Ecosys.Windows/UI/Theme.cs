@@ -87,6 +87,7 @@ internal static class Theme
     public const int SidebarCompactWidth = 76;
     public const int SidebarCollapseBelow = 1040;
     public const int TitleBarHeight = 48;
+    public const int DeviceBarHeight = 64;
     public const int StatusBarHeight = 40;
     public const int MaxContentWidth = 920;
 

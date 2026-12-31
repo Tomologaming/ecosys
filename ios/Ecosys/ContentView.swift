@@ -2,6 +2,46 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Directly reachable main areas. Each function has its own area so the user
+/// never has to pass through another page to reach it.
+private enum EcosysArea: String, CaseIterable {
+    case files
+    case clipboard
+    case text
+    case camera
+    case devices
+
+    var title: String {
+        switch self {
+        case .files: return "Dateien"
+        case .clipboard: return "Zwischenablage"
+        case .text: return "Text"
+        case .camera: return "Kamera"
+        case .devices: return "Geräte"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .files: return "Dateien"
+        case .clipboard: return "Ablage"
+        case .text: return "Text"
+        case .camera: return "Kamera"
+        case .devices: return "Geräte"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .files: return "folder.fill"
+        case .clipboard: return "doc.on.clipboard"
+        case .text: return "text.bubble.fill"
+        case .camera: return "video.fill"
+        case .devices: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
 @MainActor
 struct ContentView: View {
     @StateObject private var bluetooth: BluetoothManager
@@ -15,6 +55,12 @@ struct ContentView: View {
     @State private var textSendRoute: EcosysSearchRoute?
     /// Search path chosen in the "Geräte in der Nähe" section.
     @State private var nearbyRoute: EcosysSearchRoute?
+    /// Active main area. Every function is reachable directly from the tab bar.
+    @State private var activeArea: EcosysArea = .devices
+    /// Full device search only opens when a new device is needed.
+    @State private var showsDeviceSearch = false
+    @State private var deviceSearchHint: String?
+    @State private var isDevicePickerPresented = false
     @State private var isFileImporterPresented = false
     @State private var fileSelectionError: String?
     @State private var pendingOpenURLs: [URL] = []
@@ -34,31 +80,26 @@ struct ContentView: View {
     private let blue = EcosysTheme.accent
 
     var body: some View {
-        ZStack {
-            background
+        GeometryReader { proxy in
+            let compact = proxy.size.width < 520
+            ZStack {
+                background
 
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    hero
-                    statusCard
-                    ContinuityCameraView(camera: camera)
-                    TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
-                    fileSendSection
-                    clipboardSection
-                    securityCard
-                    deviceCard
-                    if !transferCoordinator.isTransferFlowActive {
-                        nearbySection
+                VStack(spacing: 0) {
+                    chromeHeader(compact: compact)
+
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 18) {
+                            areaContent
+                            footer
+                        }
+                        .padding(.horizontal, EcosysTheme.screenPadding)
+                        .padding(.top, 16)
+                        .padding(.bottom, 32)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: transferCoordinator.isTransferFlowActive)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: bluetooth.devices.count)
                     }
-                    testSection
-                    knownPeersSection
-                    footer
                 }
-                .padding(.horizontal, EcosysTheme.screenPadding)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: transferCoordinator.isTransferFlowActive)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: bluetooth.devices.count)
             }
         }
         .tint(blue)
@@ -109,6 +150,459 @@ struct ContentView: View {
             nfc.cancel()
         }
         .overlay { pairingOverlay }
+        .sheet(isPresented: $isDevicePickerPresented) {
+            devicePickerSheet
+        }
+    }
+
+    // MARK: - Areas
+
+    @ViewBuilder
+    private var areaContent: some View {
+        switch activeArea {
+        case .files:
+            TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
+            fileSendSection
+        case .clipboard:
+            clipboardSection
+        case .text:
+            testSection
+        case .camera:
+            ContinuityCameraView(camera: camera)
+        case .devices:
+            hero
+            statusCard
+            if !transferCoordinator.isTransferFlowActive {
+                nearbySection
+            }
+            securityCard
+            deviceCard
+            knownPeersSection
+        }
+    }
+
+    // MARK: - Fixed header, device bar and area navigation
+
+    private func chromeHeader(compact: Bool) -> some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(EcosysTheme.accent)
+                    .accessibilityHidden(true)
+                Text("Ecosys")
+                    .font(compact ? EcosysFont.headline : EcosysFont.title)
+                    .foregroundStyle(ink)
+                if !compact {
+                    Text("PRIVAT. DIREKT. DEINS.")
+                        .font(EcosysFont.section)
+                        .tracking(1.6)
+                        .foregroundStyle(EcosysTheme.muted)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(EcosysTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, EcosysTheme.screenPadding)
+            .padding(.top, 6)
+
+            deviceBar(compact: compact)
+            areaTabs(compact: compact)
+        }
+        .padding(.bottom, 10)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: EcosysTheme.backgroundGradient,
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .opacity(0.72)
+                VStack {
+                    Spacer(minLength: 0)
+                    Rectangle()
+                        .fill(EcosysTheme.line)
+                        .frame(height: 1)
+                }
+            }
+        }
+    }
+
+    private func areaTabs(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach(EcosysArea.allCases, id: \.self) { area in
+                let selected = activeArea == area
+                Button {
+                    tapHaptic()
+                    activeArea = area
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: area.symbol)
+                            .accessibilityHidden(true)
+                        if !compact {
+                            Text(area.shortTitle)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                        }
+                    }
+                    .font(EcosysFont.captionStrong)
+                    .foregroundStyle(selected ? EcosysTheme.onAccent : ink)
+                    .padding(.vertical, 9)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .background {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(selected
+                                  ? AnyShapeStyle(LinearGradient(
+                                        colors: EcosysTheme.primaryButtonGradient,
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing))
+                                  : AnyShapeStyle(Color.clear))
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(area.title)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityHint("Öffnet den Bereich \(area.title).")
+            }
+        }
+        .padding(5)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .strokeBorder(EcosysTheme.line, lineWidth: 1)
+        }
+        .padding(.horizontal, EcosysTheme.screenPadding)
+    }
+
+    private func deviceBar(compact: Bool) -> some View {
+        let tone = deviceBarTone
+        return Button {
+            tapHaptic()
+            isDevicePickerPresented = true
+        } label: {
+            HStack(spacing: 10) {
+                EcosysIconTile(symbol: deviceBarSymbol, tone: tone, size: compact ? 34 : 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(deviceBarName)
+                        .font(compact ? EcosysFont.footnoteStrong : EcosysFont.bodyStrong)
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                    if compact {
+                        Text("\(deviceBarPlatform) · \(deviceBarCompactState)")
+                            .font(EcosysFont.caption)
+                            .foregroundStyle(tone == .success ? EcosysTheme.success : EcosysTheme.muted)
+                            .lineLimit(1)
+                    } else {
+                        Text("\(deviceBarPlatform) · \(deviceBarState)")
+                            .font(EcosysFont.footnote)
+                            .foregroundStyle(tone == .success ? EcosysTheme.success : EcosysTheme.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(EcosysFont.captionStrong)
+                        .accessibilityHidden(true)
+                    Text(compact ? "Wechseln" : "Gerät wechseln")
+                        .font(EcosysFont.captionStrong)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(EcosysTheme.accent)
+                Image(systemName: "chevron.down")
+                    .font(EcosysFont.captionStrong)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, compact ? 8 : 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: EcosysTheme.cardFillStrongColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Zielgerät: \(deviceBarName), \(deviceBarPlatform), \(deviceBarState)")
+        .accessibilityHint("Öffnet die Geräteauswahl. Dort kannst du das Zielgerät wechseln oder ein neues Gerät suchen.")
+        .padding(.horizontal, EcosysTheme.screenPadding)
+    }
+
+    private var deviceBarName: String {
+        if let peer = bluetooth.authenticatedPeerName ?? bluetooth.connectedName, !peer.isEmpty {
+            return peer
+        }
+        if bluetooth.isTransportConnected { return "Ecosys-Gerät" }
+        return "Kein Gerät verbunden"
+    }
+
+    private var deviceBarPlatform: String {
+        if let platform = bluetooth.authenticatedPeerPlatform {
+            return platformLabel(platform)
+        }
+        if bluetooth.isTransportConnected {
+            if let peer = matchedKnownPeer {
+                return platformLabel(peer.platform)
+            }
+            return "Unbekannt"
+        }
+        return "Zielgerät wählen"
+    }
+
+    private var matchedKnownPeer: KnownPeer? {
+        if let id = bluetooth.authenticatedPeerDeviceID,
+           let peer = bluetooth.knownPeers.first(where: { $0.id == id }) {
+            return peer
+        }
+        let name = deviceBarName
+        return bluetooth.knownPeers.first(where: { $0.name == name })
+    }
+
+    private var deviceBarState: String {
+        if bluetooth.canSend {
+            return "Verbunden · verschlüsselt (\(bluetooth.activeTransportName))"
+        }
+        if bluetooth.isNoiseAuthenticated {
+            return "Verbunden · sicherer Kanal wird freigegeben"
+        }
+        if bluetooth.isTransportConnected {
+            return "Verbunden · Handshake läuft"
+        }
+        return "Nicht verbunden"
+    }
+
+    private var deviceBarCompactState: String {
+        if bluetooth.canSend { return "Verschlüsselt" }
+        if bluetooth.isNoiseAuthenticated { return "Authentifiziert" }
+        if bluetooth.isTransportConnected { return "Handshake läuft" }
+        return "Nicht verbunden"
+    }
+
+    private var deviceBarTone: EcosysTone {
+        if bluetooth.canSend { return .success }
+        if bluetooth.isTransportConnected { return .warning }
+        return .neutral
+    }
+
+    private var deviceBarSymbol: String {
+        guard bluetooth.isTransportConnected else { return "dot.radiowaves.left.and.right" }
+        switch deviceBarPlatform.lowercased() {
+        case let value where value.contains("ios") || value.contains("iphone") || value.contains("ipad"):
+            return "iphone"
+        case let value where value.contains("windows"):
+            return "laptopcomputer"
+        case let value where value.contains("android"):
+            return "phone"
+        case let value where value.contains("mac"):
+            return "laptopcomputer"
+        default:
+            return "desktopcomputer"
+        }
+    }
+
+    private func platformLabel(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if value.isEmpty { return "Unbekannt" }
+        if value.contains("ios") || value.contains("iphone") || value.contains("ipad") { return "iOS" }
+        if value.contains("android") { return "Android" }
+        if value.contains("windows") || value == "win" { return "Windows" }
+        if value.contains("mac") { return "macOS" }
+        if value.contains("linux") { return "Linux" }
+        if value.contains("web") || value.contains("browser") { return "Browser" }
+        if value.contains("unbekannt") { return "Unbekannt" }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Device switcher
+
+    private var devicePickerSheet: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Zielgerät")
+                        .font(EcosysFont.title)
+                        .foregroundStyle(ink)
+                    Spacer(minLength: 0)
+                    Button {
+                        tapHaptic()
+                        isDevicePickerPresented = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(EcosysTheme.muted)
+                            .frame(width: 36, height: 36)
+                            .background(Color(uiColor: EcosysTheme.cardFillStrongColor), in: Circle())
+                            .overlay(Circle().strokeBorder(EcosysTheme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Geräteauswahl schließen")
+                }
+
+                Text("Tippe auf ein Gerät, um es als Ziel zu wählen. Die vollständige Suche startest du nur, wenn du ein neues Gerät brauchst.")
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                EcosysSectionLabel("VERBUNDEN / AUSGEWÄHLT")
+                HStack(spacing: 12) {
+                    EcosysIconTile(symbol: deviceBarSymbol, tone: deviceBarTone, size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(deviceBarName)
+                            .font(EcosysFont.bodyStrong)
+                            .foregroundStyle(ink)
+                        Text("\(deviceBarPlatform) · \(deviceBarState)")
+                            .font(EcosysFont.footnote)
+                            .foregroundStyle(deviceBarTone == .success ? EcosysTheme.success : EcosysTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
+                    if bluetooth.isTransportConnected {
+                        Button {
+                            tapHaptic()
+                            bluetooth.disconnect()
+                            isDevicePickerPresented = false
+                        } label: {
+                            Text("Trennen")
+                        }
+                        .buttonStyle(EcosysSecondaryButtonStyle(
+                            cornerRadius: EcosysTheme.innerCorner,
+                            foreground: EcosysTheme.danger,
+                            fillsWidth: false
+                        ))
+                        .accessibilityHint("Trennt die bestehende Verbindung.")
+                    }
+                }
+                .padding(13)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+
+                let discovered = bluetooth.devices
+                if !discovered.isEmpty {
+                    EcosysSectionLabel("GEFUNDEN")
+                    ForEach(discovered) { device in
+                        devicePickerRow(
+                            name: device.name,
+                            detail: "\(device.detail) · \(device.route.title)",
+                            icon: device.icon,
+                            actionTitle: "Als Ziel wählen"
+                        ) {
+                            tapHaptic()
+                            isDevicePickerPresented = false
+                            showsDeviceSearch = false
+                            deviceSearchHint = nil
+                            bluetooth.connect(to: device)
+                        }
+                    }
+                }
+
+                EcosysSectionLabel("BEKANNTE GERÄTE")
+                if bluetooth.knownPeers.isEmpty {
+                    Text("Noch keine Geräte bekannt. Nutze „Neues Gerät suchen“, um ein Gerät zu finden und sicher zu koppeln.")
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(EcosysTheme.cardPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+                } else {
+                    ForEach(bluetooth.knownPeers) { peer in
+                        devicePickerRow(
+                            name: peer.name,
+                            detail: "\(platformLabel(peer.platform)) · zuletzt \(KnownPeers.describeLastSeen(now: KnownPeers.now(), lastSeen: peer.lastSeen))",
+                            icon: "person.crop.circle",
+                            actionTitle: "Wählen"
+                        ) {
+                            selectKnownPeer(peer)
+                        }
+                    }
+                }
+
+                Button {
+                    tapHaptic()
+                    isDevicePickerPresented = false
+                    deviceSearchHint = nil
+                    activeArea = .devices
+                    showsDeviceSearch = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.magnifyingglass")
+                        Text("Neues Gerät suchen")
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(EcosysFont.captionStrong)
+                    }
+                }
+                .buttonStyle(EcosysPrimaryButtonStyle())
+                .accessibilityHint("Öffnet auf der Geräte-Seite die Suche mit getrennten Knöpfen für Bluetooth und Netzwerk.")
+            }
+            .padding(20)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func devicePickerRow(
+        name: String,
+        detail: String,
+        icon: String,
+        actionTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            EcosysIconTile(symbol: icon, tone: .accent, size: 38)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                    .font(EcosysFont.bodyStrong)
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(action: action) {
+                Text(actionTitle)
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(
+                cornerRadius: EcosysTheme.innerCorner,
+                foreground: EcosysTheme.accent,
+                fillsWidth: false
+            ))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(EcosysTheme.line, lineWidth: 1)
+        }
+    }
+
+    private func selectKnownPeer(_ peer: KnownPeer) {
+        tapHaptic()
+        if let discovered = bluetooth.devices.first(where: { $0.name == peer.name }) {
+            isDevicePickerPresented = false
+            showsDeviceSearch = false
+            deviceSearchHint = nil
+            bluetooth.connect(to: discovered)
+            return
+        }
+        if bluetooth.isTransportConnected && deviceBarName == peer.name {
+            isDevicePickerPresented = false
+            return
+        }
+        isDevicePickerPresented = false
+        activeArea = .devices
+        showsDeviceSearch = true
+        deviceSearchHint = "Wähle Bluetooth oder Netzwerk, um \(peer.name) zu suchen und als Zielgerät zu verbinden."
     }
 
     // MARK: - Encrypted text clipboard
@@ -514,6 +1008,36 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             EcosysSectionLabel("GERÄTE IN DER NÄHE")
 
+            if !showsDeviceSearch {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Die Suche nach Geräten öffnet sich nur, wenn du ein neues Gerät brauchst. Bluetooth und Netzwerk werden dabei getrennt gesucht.")
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        tapHaptic()
+                        deviceSearchHint = nil
+                        showsDeviceSearch = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus.magnifyingglass")
+                            Text("Neues Gerät suchen")
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(EcosysFont.captionStrong)
+                        }
+                    }
+                    .buttonStyle(EcosysPrimaryButtonStyle())
+                    .accessibilityHint("Öffnet die Suche mit getrennten Knöpfen für Bluetooth und Netzwerk.")
+                }
+                .padding(EcosysTheme.cardPadding)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            } else {
+            if let hint = deviceSearchHint {
+                EcosysBanner(text: hint, symbol: "magnifyingglass", tone: .accent)
+            }
+
             // Two separate, side-by-side search buttons. Each starts only its
             // own discovery path; there is no automatic switch between them.
             HStack(spacing: 10) {
@@ -567,6 +1091,10 @@ struct ContentView: View {
                             Button {
                                 tapHaptic()
                                 bluetooth.connect(to: device)
+                                if !isConnected {
+                                    showsDeviceSearch = false
+                                    deviceSearchHint = nil
+                                }
                             } label: {
                                 Text(isConnected ? "Trennen" : "Verbinden")
                             }
@@ -607,6 +1135,20 @@ struct ContentView: View {
                 .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 19, foreground: ink))
                 .disabled(bluetooth.isScanning(route))
                 .accessibilityHint("Sucht zehn Sekunden lang nur über \(route.title) nach Ecosys-Geräten.")
+            }
+
+            Button {
+                tapHaptic()
+                deviceSearchHint = nil
+                showsDeviceSearch = false
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "xmark")
+                    Text("Suche schließen")
+                }
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 19, foreground: ink))
+            .accessibilityHint("Schließt die Gerätesuche. Gefundene Geräte bleiben in der Liste dieses Bereichs.")
             }
         }
     }

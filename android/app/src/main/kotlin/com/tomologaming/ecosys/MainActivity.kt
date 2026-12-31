@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -75,6 +76,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var noiseCoreDetail: TextView
     private lateinit var btScanButton: Button
     private lateinit var lanScanButton: Button
+    private lateinit var deviceBar: LinearLayout
+    private lateinit var deviceBarTitle: TextView
+    private lateinit var deviceBarDetail: TextView
+    private lateinit var areaContainer: FrameLayout
+    private lateinit var searchLauncher: Button
+    private lateinit var searchContainer: LinearLayout
+    private val areaTabs = LinkedHashMap<String, Button>()
+    private var currentArea = AREA_DEVICES
+    private var currentPeerPlatform: String? = null
+    private var pendingDeviceName: String? = null
     private lateinit var sendButton: Button
     private lateinit var disconnectButton: Button
     private lateinit var clipboardDetail: TextView
@@ -328,70 +339,414 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
+        val screenWidthDp = resources.configuration.screenWidthDp
+        val side = if (screenWidthDp >= 720) maxOf(18, (screenWidthDp - 680) / 2) else 18
+        val horizontalPadding = side.dp
 
-        root.addView(buildHero())
+        // Fixed chrome: compact brand header, device bar and area tabs stay
+        // visible above every scrollable area.
+        root.addView(buildCompactHeader(horizontalPadding))
+        root.addView(buildDeviceBar(horizontalPadding), topMargin(4))
+        root.addView(buildAreaTabs(horizontalPadding), topMargin(8))
 
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val screenWidthDp = resources.configuration.screenWidthDp
-            val side = if (screenWidthDp >= 720) maxOf(18, (screenWidthDp - 680) / 2) else 18
-            setPadding(side.dp, 18.dp, side.dp, 28.dp)
+        areaContainer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
         }
-        root.addView(content)
+        val devicesArea = buildDevicesArea(horizontalPadding)
+        devicesArea.tag = AREA_DEVICES
+        val filesArea = buildFilesArea(horizontalPadding)
+        filesArea.tag = AREA_FILES
+        val clipboardArea = buildClipboardArea(horizontalPadding)
+        clipboardArea.tag = AREA_CLIPBOARD
+        areaContainer.addView(devicesArea)
+        areaContainer.addView(filesArea)
+        areaContainer.addView(clipboardArea)
+        root.addView(areaContainer)
 
-        content.addView(sectionLabel("ÜBERBLICK"), topMargin(0))
-        content.addView(buildOverviewRow(), topMargin(10))
+        setContentView(root)
+        showArea(AREA_DEVICES)
+        updateDeviceBar()
+    }
 
-        content.addView(sectionLabel("DIESES GERÄT"), topMargin(26))
-        content.addView(buildIdentityCard(), topMargin(8))
-
-        content.addView(buildNearbyHeader(), topMargin(26))
-        content.addView(buildDeviceCard(), topMargin(8))
-
-        val discoverable = actionButton("Gerät sichtbar machen", primary = false, iconRes = R.drawable.ic_bluetooth)
-        discoverable.contentDescription = getString(R.string.cd_make_discoverable)
-        discoverable.setOnClickListener { requestDiscoverable() }
-        content.addView(discoverable, topMargin(10))
-
-        content.addView(buildHintCard(), topMargin(16))
-
-        content.addView(sectionLabel("VERBINDUNG"), topMargin(26))
-        content.addView(buildConnectionCard(), topMargin(8))
-
-        content.addView(sectionLabel("NFC"), topMargin(26))
-        content.addView(buildNfcCard(), topMargin(8))
-
-        content.addView(sectionLabel("DATEIEN"), topMargin(26))
-        content.addView(buildFileCard(), topMargin(8))
-
-        content.addView(sectionLabel("ZWISCHENABLAGE"), topMargin(26))
-        content.addView(buildClipboardCard(), topMargin(8))
-
-        content.addView(sectionLabel("BEKANNTE GERÄTE"), topMargin(26))
-        content.addView(buildKnownPeersCard(), topMargin(8))
-
-        content.addView(sectionLabel("AKTIVITÄT"), topMargin(26))
-        content.addView(buildActivityCard(), topMargin(8))
-
-        content.addView(
-            label(
-                "Direkt zwischen deinen Geräten · keine Cloud · keine Server",
-                R.dimen.text_caption,
-                color(R.color.ecosys_faint)
-            ).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, 22.dp, 0, 0)
-            },
-            topMargin(0)
-        )
-
-        val scroll = ScrollView(this).apply {
+    private fun areaScroll(
+        horizontalPadding: Int,
+        includeHero: Boolean,
+        buildContent: (LinearLayout) -> Unit
+    ): ScrollView {
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (includeHero) content.addView(buildHero())
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(horizontalPadding, 18.dp, horizontalPadding, 28.dp)
+        }
+        buildContent(inner)
+        content.addView(inner)
+        return ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
             clipToPadding = false
-            addView(root)
+            addView(content)
         }
-        setContentView(scroll)
+    }
+
+    private fun buildDevicesArea(horizontalPadding: Int): ScrollView =
+        areaScroll(horizontalPadding, includeHero = true) { inner ->
+            inner.addView(sectionLabel("ÜBERBLICK"), topMargin(0))
+            inner.addView(buildOverviewRow(), topMargin(10))
+
+            inner.addView(sectionLabel("DIESES GERÄT"), topMargin(26))
+            inner.addView(buildIdentityCard(), topMargin(8))
+
+            // The full search (separate Bluetooth and Netzwerk buttons) stays
+            // hidden until the user needs a new device.
+            searchLauncher = actionButton(
+                getString(R.string.device_search_open),
+                primary = true,
+                iconRes = R.drawable.ic_search
+            ).apply {
+                contentDescription = getString(R.string.cd_scan_devices)
+                setOnClickListener { openDeviceSearch() }
+            }
+            inner.addView(searchLauncher, topMargin(26))
+
+            searchContainer = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+            }
+            searchContainer.addView(buildNearbyHeader(), topMargin(10))
+            searchContainer.addView(buildDeviceCard(), topMargin(8))
+
+            val discoverable = actionButton("Gerät sichtbar machen", primary = false, iconRes = R.drawable.ic_bluetooth)
+            discoverable.contentDescription = getString(R.string.cd_make_discoverable)
+            discoverable.setOnClickListener { requestDiscoverable() }
+            searchContainer.addView(discoverable, topMargin(10))
+            inner.addView(searchContainer)
+
+            inner.addView(buildHintCard(), topMargin(16))
+
+            inner.addView(sectionLabel("VERBINDUNG"), topMargin(26))
+            inner.addView(buildConnectionCard(), topMargin(8))
+
+            inner.addView(sectionLabel("NFC"), topMargin(26))
+            inner.addView(buildNfcCard(), topMargin(8))
+
+            inner.addView(sectionLabel("BEKANNTE GERÄTE"), topMargin(26))
+            inner.addView(buildKnownPeersCard(), topMargin(8))
+
+            inner.addView(sectionLabel("AKTIVITÄT"), topMargin(26))
+            inner.addView(buildActivityCard(), topMargin(8))
+
+            inner.addView(
+                label(
+                    "Direkt zwischen deinen Geräten · keine Cloud · keine Server",
+                    R.dimen.text_caption,
+                    color(R.color.ecosys_faint)
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, 22.dp, 0, 0)
+                },
+                topMargin(0)
+            )
+        }
+
+    private fun buildFilesArea(horizontalPadding: Int): ScrollView =
+        areaScroll(horizontalPadding, includeHero = false) { inner ->
+            inner.addView(sectionLabel("DATEIEN SENDEN"), topMargin(0))
+            inner.addView(buildFileCard(), topMargin(8))
+            inner.addView(
+                label(
+                    "Das Zielgerät wählst du oben in der Geräteleiste. Die Suche öffnet sich nur, wenn du ein neues Gerät brauchst.",
+                    R.dimen.text_caption,
+                    color(R.color.ecosys_faint)
+                ).apply {
+                    setPadding(4.dp, 14.dp, 4.dp, 0)
+                    setLineSpacing(2.dp.toFloat(), 1f)
+                }
+            )
+        }
+
+    private fun buildClipboardArea(horizontalPadding: Int): ScrollView =
+        areaScroll(horizontalPadding, includeHero = false) { inner ->
+            inner.addView(sectionLabel("ZWISCHENABLAGE"), topMargin(0))
+            inner.addView(buildClipboardCard(), topMargin(8))
+        }
+
+    private fun buildCompactHeader(padding: Int): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(padding, 12.dp, padding, 4.dp)
+        }
+        header.addView(appMark(26), LinearLayout.LayoutParams(26.dp, 26.dp))
+        header.addView(
+            label("Ecosys", R.dimen.text_title, color(R.color.ecosys_ink), medium = true).apply {
+                setPadding(10.dp, 0, 0, 0)
+            }
+        )
+        return header
+    }
+
+    private fun buildDeviceBar(padding: Int): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, 4.dp, padding, 0)
+        }
+        deviceBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(14.dp, 10.dp, 14.dp, 10.dp)
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_glass_card)
+            isClickable = true
+            isFocusable = true
+            foreground = ContextCompat.getDrawable(this@MainActivity, R.drawable.focus_ring)
+            setOnClickListener { showDeviceSwitcher() }
+        }
+        deviceBar.addView(
+            iconView(R.drawable.ic_devices, 20, color(R.color.ecosys_accent)),
+            LinearLayout.LayoutParams(22.dp, 22.dp)
+        )
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(10.dp, 0, 8.dp, 0)
+        }
+        deviceBarTitle = label(
+            getString(R.string.device_bar_no_device),
+            R.dimen.text_body,
+            color(R.color.ecosys_ink),
+            medium = true
+        ).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        deviceBarDetail = label(
+            getString(R.string.device_bar_no_device_hint),
+            R.dimen.text_caption,
+            color(R.color.ecosys_muted)
+        ).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 2.dp, 0, 0)
+        }
+        texts.addView(deviceBarTitle)
+        texts.addView(deviceBarDetail)
+        deviceBar.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        deviceBar.addView(
+            label(getString(R.string.device_bar_switch), R.dimen.text_caption, color(R.color.ecosys_accent), medium = true)
+        )
+        wrapper.addView(deviceBar)
+        return wrapper
+    }
+
+    private fun buildAreaTabs(padding: Int): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(padding, 8.dp, padding, 0)
+        }
+        val tabs = listOf(
+            AREA_DEVICES to R.string.area_devices,
+            AREA_FILES to R.string.area_files,
+            AREA_CLIPBOARD to R.string.area_clipboard
+        )
+        for ((index, entry) in tabs.withIndex()) {
+            val (id, titleRes) = entry
+            val button = actionButton(getString(titleRes), primary = id == currentArea)
+            button.setPadding(4.dp, 8.dp, 4.dp, 8.dp)
+            button.setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.text_small))
+            button.maxLines = 1
+            button.setOnClickListener { showArea(id) }
+            areaTabs[id] = button
+            row.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (index > 0) leftMargin = 6.dp
+            })
+        }
+        return row
+    }
+
+    private fun styleAreaTab(button: Button, title: String, selected: Boolean) {
+        button.isSelected = selected
+        button.setTextColor(color(if (selected) R.color.ecosys_on_accent else R.color.ecosys_ink))
+        button.background = ContextCompat.getDrawable(
+            this@MainActivity,
+            if (selected) R.drawable.bg_button_primary else R.drawable.bg_button_secondary
+        )
+        button.contentDescription = getString(
+            if (selected) R.string.cd_area_selected else R.string.cd_area,
+            title
+        )
+    }
+
+    private fun showArea(area: String) {
+        currentArea = area
+        if (::areaContainer.isInitialized) {
+            for (index in 0 until areaContainer.childCount) {
+                val child = areaContainer.getChildAt(index)
+                child.visibility = if (child.tag == area) View.VISIBLE else View.GONE
+            }
+        }
+        for ((id, button) in areaTabs) {
+            val title = when (id) {
+                AREA_FILES -> getString(R.string.area_files)
+                AREA_CLIPBOARD -> getString(R.string.area_clipboard)
+                else -> getString(R.string.area_devices)
+            }
+            styleAreaTab(button, title, id == area)
+        }
+    }
+
+    private fun openDeviceSearch() {
+        showArea(AREA_DEVICES)
+        if (::searchContainer.isInitialized) {
+            searchContainer.visibility = View.VISIBLE
+            if (::searchLauncher.isInitialized) searchLauncher.visibility = View.GONE
+        }
+    }
+
+    private fun platformLabel(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "android" -> "Android"
+        "ios", "iphone", "ipad" -> "iOS"
+        "windows" -> "Windows"
+        "macos", "mac" -> "macOS"
+        "linux" -> "Linux"
+        "web", "browser" -> "Browser"
+        else -> getString(R.string.platform_unknown)
+    }
+
+    private fun platformFor(name: String?): String {
+        currentPeerPlatform?.takeIf { it.isNotBlank() }?.let { return platformLabel(it) }
+        if (name != null) {
+            val lower = name.lowercase(Locale.ROOT)
+            knownPeers.list().firstOrNull { it.name.lowercase(Locale.ROOT) == lower }?.let {
+                return platformLabel(it.platform)
+            }
+        }
+        return getString(R.string.platform_unknown)
+    }
+
+    private fun updateDeviceBar() {
+        if (!::deviceBarTitle.isInitialized || !::deviceBarDetail.isInitialized || !::deviceBar.isInitialized) return
+        val transport = activeTransport
+        val connected = transport?.isConnected == true
+        if (connected) {
+            val name = transport?.peerName ?: pendingDeviceName ?: getString(R.string.device_fallback_name)
+            val platform = platformFor(transport?.peerName ?: name)
+            val path = transport?.path?.label
+            val state = if (transport?.canSendSecurePayload == true)
+                getString(R.string.device_bar_state_secure)
+            else getString(R.string.device_bar_state_handshake)
+            deviceBarTitle.text = name
+            deviceBarDetail.text = listOfNotNull(platform, path, state).joinToString(" · ")
+            deviceBar.contentDescription = getString(
+                R.string.cd_device_bar_connected,
+                deviceBarTitle.text.toString(),
+                deviceBarDetail.text.toString()
+            )
+        } else {
+            deviceBarTitle.text = getString(R.string.device_bar_no_device)
+            deviceBarDetail.text = getString(R.string.device_bar_no_device_hint)
+            deviceBar.contentDescription = getString(R.string.cd_device_bar_empty)
+        }
+    }
+
+    private fun showDeviceSwitcher() {
+        if (isFinishing || isDestroyed) return
+        val entries = ArrayList<Pair<String, () -> Unit>>()
+        val transport = activeTransport
+        val connected = transport?.isConnected == true
+        val connectedName = transport?.peerName
+        val listed = HashSet<String>()
+        if (connected) {
+            val name = connectedName ?: getString(R.string.device_fallback_name)
+            val platform = platformFor(connectedName)
+            val path = transport?.path?.label
+            val state = if (transport?.canSendSecurePayload == true)
+                getString(R.string.device_bar_state_secure)
+            else getString(R.string.device_bar_state_handshake)
+            val detail = listOfNotNull(platform, path, state).joinToString(" · ")
+            entries.add("$name\n$detail" to {})
+            if (connectedName != null) listed.add(connectedName.lowercase(Locale.ROOT))
+        }
+        for (peer in knownPeers.list()) {
+            if (!listed.add(peer.name.lowercase(Locale.ROOT))) continue
+            val detail = "${platformLabel(peer.platform)} · ${getString(R.string.device_bar_state_known)}"
+            entries.add("${peer.name}\n$detail" to { selectKnownPeer(peer) })
+        }
+        for (device in knownDevices.values) {
+            val name = device.name ?: getString(R.string.device_fallback_name)
+            if (!listed.add(name.lowercase(Locale.ROOT))) continue
+            val detail = "Bluetooth · ${getString(R.string.device_bar_state_discovered)}"
+            entries.add("$name\n$detail" to { switchTarget(TransportPath.BLUETOOTH, btDevice = device) })
+        }
+        for (device in knownLanDevices.values) {
+            if (!listed.add(device.name.lowercase(Locale.ROOT))) continue
+            val detail = "${getString(R.string.device_bar_route_network)} · ${platformLabel(device.platform)} · ${getString(R.string.device_bar_state_discovered)}"
+            entries.add("${device.name}\n$detail" to { switchTarget(TransportPath.NETWORK, lanDevice = device) })
+        }
+        entries.add(getString(R.string.device_bar_new_search) to { openDeviceSearch() })
+        val labels = entries.map { it.first }.toTypedArray()
+        AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+            .setTitle(getString(R.string.device_switcher_title))
+            .setItems(labels) { _, which -> entries.getOrNull(which)?.second?.invoke() }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun selectKnownPeer(peer: KnownPeer) {
+        val btDevice = knownDevices.values.firstOrNull { it.name.equals(peer.name, ignoreCase = true) }
+        if (btDevice != null) {
+            switchTarget(TransportPath.BLUETOOTH, btDevice = btDevice)
+            return
+        }
+        val lanDevice = knownLanDevices.values.firstOrNull { it.name.equals(peer.name, ignoreCase = true) }
+        if (lanDevice != null) {
+            switchTarget(TransportPath.NETWORK, lanDevice = lanDevice)
+            return
+        }
+        setStatus(getString(R.string.device_not_nearby))
+        openDeviceSearch()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun switchTarget(path: TransportPath, btDevice: BluetoothDevice? = null, lanDevice: LanDevice? = null) {
+        clearPendingSend()
+        val target: EcosysTransport = when (path) {
+            TransportPath.BLUETOOTH -> btTransport ?: run {
+                setStatus("Bluetooth ist nicht verfügbar")
+                return
+            }
+            TransportPath.NETWORK -> lanTransport ?: run {
+                setStatus("Netzwerk ist nicht verfügbar")
+                return
+            }
+        }
+        val other: EcosysTransport? = if (target === btTransport) lanTransport else btTransport
+        if (other?.isConnected == true) other.disconnect()
+        activeTransport = target
+        currentPeerPlatform = null
+        if (target.isConnected) {
+            // Same path, different target: close the current session first.
+            target.disconnect()
+            activeTransport = target
+            updateConnectionButtons(false)
+        }
+        pendingDeviceName = btDevice?.name ?: lanDevice?.name
+        when (path) {
+            TransportPath.BLUETOOTH -> {
+                val device = btDevice ?: return
+                (target as? BluetoothTransport)?.connect(device)
+                setStatus("Verbinde über Bluetooth mit ${device.name ?: "Gerät"} …")
+            }
+            TransportPath.NETWORK -> {
+                val device = lanDevice ?: return
+                (target as? LanTransport)?.connect(device)
+            }
+        }
+        updateDeviceBar()
     }
 
     private fun buildHero(): View {
@@ -1481,6 +1836,7 @@ class MainActivity : ComponentActivity() {
         setStatus(state)
         addLog(state)
         updateSecureSendButton()
+        updateDeviceBar()
         val authenticated = state.startsWith("Noise XX authentifiziert") ||
             state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")
         if (authenticated) {
@@ -1507,7 +1863,12 @@ class MainActivity : ComponentActivity() {
             connectionDetail.text = if (connected)
                 "$pathLabel verbunden · Noise-XX-Handshake und SAS-Prüfung laufen."
             else "Wähle oben ein Gerät aus, um eine Verbindung aufzubauen."
-            if (!connected && pendingSendPath != null) clearPendingSend()
+            if (!connected) {
+                currentPeerPlatform = null
+                pendingDeviceName = null
+                if (pendingSendPath != null) clearPendingSend()
+            }
+            updateDeviceBar()
             setStatus(if (connected) "Verbunden über $pathLabel · prüfe sichere Identität …" else "Bereit für Geräte in der Nähe")
             renderKnownPeers()
             updateClipboardUi()
@@ -1547,6 +1908,9 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 val transport = btTransport ?: return
+                currentPeerPlatform = null
+                pendingDeviceName = device.name
+                updateDeviceBar()
                 transport.connect(device)
                 setStatus("Verbinde über Bluetooth mit ${device.name ?: "Gerät"} …")
             }
@@ -1555,6 +1919,9 @@ class MainActivity : ComponentActivity() {
                     setStatus("Kein Netzwerk-Gerät ausgewählt")
                     return
                 }
+                currentPeerPlatform = null
+                pendingDeviceName = device.name
+                updateDeviceBar()
                 lanTransport?.connect(device)
             }
         }
@@ -1911,9 +2278,11 @@ class MainActivity : ComponentActivity() {
                 val deviceName = payload.optString("deviceName", "Ecosys-Gerät")
                 val platform = payload.optString("platform", "unbekannte Plattform")
                 ({
+                    currentPeerPlatform = platform
                     connectionDetail.text = "$deviceName ($platform) · Noise-authentifizierter Peer"
                     setStatus("$deviceName ist sicher verbunden")
                     addLog("Sicheres Hello von $deviceName ($platform)")
+                    updateDeviceBar()
                 })
             }
             "text" -> {
@@ -2048,6 +2417,9 @@ class MainActivity : ComponentActivity() {
         clearPendingSend()
         activeTransport?.disconnect()
         activeTransport = null
+        currentPeerPlatform = null
+        pendingDeviceName = null
+        updateDeviceBar()
         clipboardSessionGeneration.incrementAndGet()
         clearPendingRemoteClipboard()
         clipboardCoordinator?.onSessionEnded()
@@ -2359,6 +2731,7 @@ class MainActivity : ComponentActivity() {
             secureStateText.setTextColor(color(tintRes))
             securityStateIcon.setColorFilter(color(tintRes), PorterDuff.Mode.SRC_IN)
         }
+        updateDeviceBar()
     }
 
     private fun addLog(message: String) {
@@ -2586,6 +2959,9 @@ class MainActivity : ComponentActivity() {
         get() = (this * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val AREA_DEVICES = "devices"
+        private const val AREA_FILES = "files"
+        private const val AREA_CLIPBOARD = "clipboard"
         const val ACTION_NFC_SEND = "com.tomologaming.ecosys.action.NFC_SEND"
         const val EXTRA_NFC_SEND_URI = "com.tomologaming.ecosys.extra.NFC_SEND_URI"
         private const val PREFS = "ecosys"
