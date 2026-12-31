@@ -321,8 +321,8 @@ final class ContinuityCameraController: NSObject, ObservableObject {
             encoderSpecification: nil,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
-            outputCallback: continuityCompressionCallback,
-            refcon: Unmanaged.passUnretained(self).toOpaque(),
+            outputCallback: nil,
+            refcon: nil,
             compressionSessionOut: &created
         )
         guard status == noErr, let created else { return nil }
@@ -522,14 +522,6 @@ final class ContinuityCameraController: NSObject, ObservableObject {
     }
 }
 
-/// VideoToolbox output callback. `refcon` is the unretained controller pointer.
-private let continuityCompressionCallback: VTCompressionOutputCallback = { refcon, _, status, infoFlags, sampleBuffer in
-    guard status == noErr, let refcon, let sampleBuffer else { return }
-    if infoFlags.contains(.frameDropped) { return }
-    let controller = Unmanaged<ContinuityCameraController>.fromOpaque(refcon).takeUnretainedValue()
-    controller.handleEncodedSample(sampleBuffer)
-}
-
 // MARK: - Capture delegate (runs on captureQueue)
 
 extension ContinuityCameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -561,10 +553,14 @@ extension ContinuityCameraController: AVCaptureVideoDataOutputSampleBufferDelega
             duration: duration,
             frameProperties: properties,
             infoFlagsOut: nil,
-            outputHandler: { [weak self] status, _ in
-                if status != noErr {
-                    self?.noteDroppedFrame()
+            outputHandler: { [weak self] status, infoFlags, sampleBuffer in
+                guard let self else { return }
+                guard status == noErr, !infoFlags.contains(.frameDropped) else {
+                    self.noteDroppedFrame()
+                    return
                 }
+                guard let sampleBuffer else { return }
+                self.handleEncodedSample(sampleBuffer)
             }
         )
     }
