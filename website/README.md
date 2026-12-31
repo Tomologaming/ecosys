@@ -15,7 +15,8 @@ Dieser Ordner enthält die Website, die über GitHub Pages veröffentlicht wird
 - `web/ecosys-noise.js` – gebündeltes lokales Browser-Modul für Noise XX, SAS,
   verschlüsselte Frames, BLE-Fragmentierung und `ecosys/1`-Envelopes. Quelle, Build
   und Tests liegen unter `web/tools/` (`npm install && npm run build && npm test`).
-- `favicon.png`, `apple-touch-icon.png` – Icons für beide Seiten.
+- `ecosys-logo.png` – das Ecosys-Logo aus `icon/ecosys-appicon-1024.png`, verwendet in Kopf- und Fußzeile sowie im Hero beider Seiten.
+- `favicon.png` (64×64) und `apple-touch-icon.png` (180×180) – aus demselben App-Icon erzeugte Icons für beide Seiten.
 
 Die Seiten sind eigenständige HTML-Dateien ohne externe Abhängigkeiten. Sie laden
 keine Schriften oder Skripte von Drittanbietern und keine Inhalte aus dem Netz. Die
@@ -58,5 +59,6 @@ Details stehen in `docs/web-browser-transfer.md`.
 ## Dokumentation
 
 Die Mintlify-Dokumentation wird aus `docs.json`, `de/` und `en/` im Repository
-veröffentlicht. Die öffentliche Mintlify-Domain ist im Repository nicht hinterlegt;
-die Website verlinkt deshalb auf die Doku-Quellen auf GitHub.
+veröffentlicht und ist öffentlich erreichbar unter https://ecosys.devs.surf/
+(Deutsch: `/de`, Englisch: `/en`, Downloads: `/de/downloads`). Die Website verlinkt
+auf diese Seiten.

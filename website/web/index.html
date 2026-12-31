@@ -47,7 +47,8 @@ button:disabled{cursor:not-allowed}
 .topbar{position:sticky;top:0;z-index:10;backdrop-filter:blur(14px);background:rgba(7,20,15,.72);border-bottom:1px solid var(--line)}
 .topbar .shell{height:70px;display:flex;align-items:center;justify-content:space-between;gap:18px}
 .brand{display:flex;align-items:center;gap:11px;text-decoration:none;color:var(--ink)}
-.brand-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,rgba(61,220,151,.22),rgba(61,220,151,.05));border:1px solid rgba(61,220,151,.38);color:var(--mint)}
+.brand-mark{width:36px;height:36px;border-radius:11px;overflow:hidden;display:block;flex:none}
+.brand-mark img{width:100%;height:100%;display:block;object-fit:cover}
 .brand-name{font-size:19px;font-weight:800;letter-spacing:-.4px}
 .brand-path{font-family:var(--mono);font-size:11px;color:var(--mint);border:1px solid rgba(61,220,151,.3);background:rgba(61,220,151,.08);padding:3px 8px;border-radius:999px}
 .nav{display:flex;align-items:center;gap:16px;flex-wrap:wrap;justify-content:flex-end}
@@ -77,7 +78,8 @@ main{padding:44px 0 64px}
 .flow-lines{position:absolute;inset:0;width:100%;height:100%}
 .flow-lines path{fill:none;stroke:rgba(61,220,151,.28);stroke-width:1.4;stroke-dasharray:5 7}
 .flow-node{position:absolute;display:flex;flex-direction:column;align-items:center;gap:7px;font-size:11px;color:var(--muted);transform:translate(-50%,-50%)}
-.flow-node .ic{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:var(--mint);background:linear-gradient(150deg,rgba(26,58,45,.96),rgba(13,34,26,.96));border:1px solid rgba(61,220,151,.34);box-shadow:0 12px 30px rgba(0,0,0,.28);animation:float 5s ease-in-out infinite alternate}
+.flow-node .ic{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;overflow:hidden;color:var(--mint);background:linear-gradient(150deg,rgba(26,58,45,.96),rgba(13,34,26,.96));border:1px solid rgba(61,220,151,.34);box-shadow:0 12px 30px rgba(0,0,0,.28);animation:float 5s ease-in-out infinite alternate}
+.flow-node .ic img{width:100%;height:100%;display:block;object-fit:cover}
 .flow-node:nth-of-type(2) .ic{animation-delay:-1.6s}
 .flow-node:nth-of-type(3) .ic{animation-delay:-3.2s}
 .flow-node.center .ic{color:#04140d;background:linear-gradient(135deg,var(--mint),var(--lime));border-color:transparent}
@@ -249,7 +251,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
   <div class="shell">
     <a class="brand" href="../" aria-label="ecosys Startseite">
       <span class="brand-mark" aria-hidden="true">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M4 8.3h6.1a3.6 3.6 0 1 1 0 7.2H8.2M20 15.7h-6.1a3.6 3.6 0 1 1 0-7.2h1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="8.3" r="1.5" fill="currentColor"/><circle cx="20" cy="15.7" r="1.5" fill="currentColor"/></svg>
+        <img src="../ecosys-logo.png" width="36" height="36" alt="">
       </span>
       <span class="brand-name">ecosys</span>
       <span class="brand-path">/web</span>
@@ -258,7 +260,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <a href="#funktionen">App</a>
       <a href="#status">Funktionsstatus</a>
       <a href="https://github.com/Tomologaming/ecosys" rel="noopener">GitHub</a>
-      <a href="https://github.com/Tomologaming/ecosys/tree/main/de" rel="noopener">Doku</a>
+      <a href="https://ecosys.devs.surf/de" rel="noopener">Doku</a>
       <a class="nav-cta" href="../">Zur Startseite</a>
       <button class="icon-btn" id="helpTop" type="button" aria-label="Hilfe und Kompatibilität" title="Hilfe">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M9.8 9a2.3 2.3 0 1 1 3.9 1.6c-1.1 1-1.7 1.3-1.7 2.7M12 16.7v.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -286,7 +288,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
         <path id="pathC" d="M340 90 C 280 90, 250 140, 200 140"/>
       </svg>
       <span class="flow-node" style="left:15%;top:32%"><span class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 20h8M12 16v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>Windows</span>
-      <span class="flow-node center" style="left:50%;top:50%"><span class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 8.3h6.1a3.6 3.6 0 1 1 0 7.2H8.2M20 15.7h-6.1a3.6 3.6 0 1 1 0-7.2h1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="8.3" r="1.5" fill="currentColor"/><circle cx="20" cy="15.7" r="1.5" fill="currentColor"/></svg></span>ecosys</span>
+      <span class="flow-node center" style="left:50%;top:50%"><span class="ic"><img src="../ecosys-logo.png" width="52" height="52" alt=""></span>ecosys</span>
       <span class="flow-node" style="left:85%;top:68%;transform:translate(-50%,-50%)"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.4" stroke="currentColor" stroke-width="1.7"/><path d="M10.5 18.5h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>iPhone</span>
       <span class="packet" style="offset-path:path('M60 90 C 130 90, 150 140, 200 140')"></span>
       <span class="packet p2" style="offset-path:path('M200 140 C 250 140, 270 190, 340 190')"></span>
@@ -423,9 +425,9 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <p>Der volle Funktionsumfang steckt in den nativen Apps. Der Quellcode, die Dokumentation und Test-Builds sind offen auf GitHub.</p>
     </div>
     <div class="cta-actions">
-      <a class="btn btn-primary" href="https://github.com/Tomologaming/ecosys/releases" rel="noopener">Downloads &amp; Releases</a>
+      <a class="btn btn-primary" href="https://ecosys.devs.surf/de/downloads" rel="noopener">Downloads</a>
       <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys" rel="noopener">GitHub-Repository</a>
-      <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/tree/main/de" rel="noopener">Dokumentation</a>
+      <a class="btn btn-secondary" href="https://ecosys.devs.surf/de" rel="noopener">Dokumentation</a>
     </div>
   </section>
 </main>
@@ -433,7 +435,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
 <footer>
   <div class="shell">
     <span>ecosys /web · Browser-App · Geräteberechtigungen verwaltet der Browser.</span>
-    <span><a href="../">Startseite</a> · <a href="#" id="helpFooter">Kompatibilität &amp; Sicherheit</a></span>
+    <span><a href="../">Startseite</a> · <a href="#helpDialog" id="helpFooter">Kompatibilität &amp; Sicherheit</a></span>
   </div>
 </footer>
 
@@ -455,7 +457,7 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
     <div class="dialog-label">Sicherheitsgrenze</div>
     <p>Vor der Freigabe muss der Noise-XX-Handshake abgeschlossen und der SAS-Code auf beiden Seiten gleich sein. Ohne bestätigte Sitzung sendet der Browser nichts; bei Fehlern wird die Verbindung beendet, es gibt keinen Klartext-Fallback. Die Browser-Identität existiert nur im Speicher dieser Verbindung. Deine Dateiauswahl bleibt lokal; es werden keine Dateien an einen Webserver gesendet.</p>
     <div class="dialog-label">Dokumentation</div>
-    <p>Die Mintlify-Dokumentation liegt im Repository unter <a href="https://github.com/Tomologaming/ecosys/tree/main/de" rel="noopener">de/</a> und <a href="https://github.com/Tomologaming/ecosys/tree/main/en" rel="noopener">en/</a>. Die öffentliche Mintlify-Adresse ist hier noch nicht hinterlegt.</p>
+    <p>Die Dokumentation steht unter <a href="https://ecosys.devs.surf/de" rel="noopener">ecosys.devs.surf/de</a> (Deutsch) und <a href="https://ecosys.devs.surf/en" rel="noopener">ecosys.devs.surf/en</a> (Englisch). Der Quelltext der Doku liegt im Repository unter <code>de/</code> und <code>en/</code>.</p>
     <div class="dialog-actions">
       <button class="btn btn-primary" id="understood" type="button">Verstanden</button>
     </div>

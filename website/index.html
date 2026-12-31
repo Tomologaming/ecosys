@@ -48,7 +48,8 @@ a:hover{color:var(--lime)}
 .topbar{position:sticky;top:0;z-index:30;backdrop-filter:blur(14px);background:rgba(7,20,15,.74);border-bottom:1px solid var(--line)}
 .topbar .shell{min-height:70px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
 .brand{display:flex;align-items:center;gap:11px;text-decoration:none;color:var(--ink)}
-.brand-mark{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(145deg,rgba(61,220,151,.24),rgba(61,220,151,.06));border:1px solid rgba(61,220,151,.4);color:var(--mint)}
+.brand-mark{width:36px;height:36px;border-radius:11px;overflow:hidden;display:block;flex:none}
+.brand-mark img{width:100%;height:100%;display:block;object-fit:cover}
 .brand-name{font-size:20px;font-weight:800;letter-spacing:-.5px}
 .nav{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;justify-content:flex-end}
 .nav a{color:var(--muted);text-decoration:none;font-size:14px;font-weight:500;transition:color .18s}
@@ -112,7 +113,8 @@ h1 .grad{background:linear-gradient(100deg,var(--mint) 0%,var(--lime) 55%,var(--
 .device-android .cell{animation-delay:2.4s}
 @keyframes float{0%,100%{transform:translateY(-4px)}50%{transform:translateY(5px)}}
 .hub{position:relative;z-index:3;width:132px;height:132px;border-radius:30px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;background:linear-gradient(155deg,rgba(61,220,151,.2),rgba(9,25,18,.95));border:1px solid rgba(61,220,151,.45);box-shadow:0 22px 60px rgba(0,0,0,.5),0 0 0 8px rgba(61,220,151,.05);color:var(--ink)}
-.hub-mark{color:var(--mint);margin-bottom:2px}
+.hub-mark{display:grid;place-items:center;margin-bottom:2px}
+.hub-mark img{width:52px;height:52px;border-radius:14px;display:block}
 .hub-name{font-weight:800;letter-spacing:-.3px;font-size:17px}
 .hub-sub{font-family:var(--mono);font-size:10px;color:var(--muted);letter-spacing:.08em}
 .packet{position:absolute;z-index:4;display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;font-size:10.5px;font-weight:700;font-family:var(--mono);color:#04140d;background:var(--mint);box-shadow:0 6px 18px rgba(61,220,151,.35);white-space:nowrap}
@@ -268,7 +270,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
   <div class="shell">
     <a class="brand" href="#top" aria-label="ecosys Startseite">
       <span class="brand-mark" aria-hidden="true">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M4 8.3h6.1a3.6 3.6 0 1 1 0 7.2H8.2M20 15.7h-6.1a3.6 3.6 0 1 1 0-7.2h1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="8.3" r="1.5" fill="currentColor"/><circle cx="20" cy="15.7" r="1.5" fill="currentColor"/></svg>
+        <img src="ecosys-logo.png" width="36" height="36" alt="">
       </span>
       <span class="brand-name">ecosys</span>
     </a>
@@ -350,7 +352,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
 
       <div class="hub">
         <span class="hub-mark" aria-hidden="true">
-          <svg width="38" height="38" viewBox="0 0 24 24" fill="none"><path d="M4 8.3h6.1a3.6 3.6 0 1 1 0 7.2H8.2M20 15.7h-6.1a3.6 3.6 0 1 1 0-7.2h1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="8.3" r="1.5" fill="currentColor"/><circle cx="20" cy="15.7" r="1.5" fill="currentColor"/></svg>
+          <img src="ecosys-logo.png" width="52" height="52" alt="">
         </span>
         <span class="hub-name">ecosys</span>
         <span class="hub-sub">direkt &amp; lokal</span>
@@ -550,7 +552,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
     <div class="section-head reveal">
       <span class="eyebrow">Downloads</span>
       <h2 id="downloads-title">Für Windows, iPhone/iPad und Android.</h2>
-      <p>ecosys ist in aktiver Entwicklung. Es gibt noch kein stabiles Release – Test-Builds entstehen über GitHub Actions und werden in den GitHub Releases und der Download-Doku bereitgestellt.</p>
+      <p>ecosys ist in aktiver Entwicklung. Es gibt noch kein stabiles Release – Test-Builds entstehen über GitHub Actions und werden in der Download-Doku und als CI-Artefakte bereitgestellt.</p>
     </div>
     <div class="downloads stagger">
       <article class="dl">
@@ -561,8 +563,8 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
         <p>Online- und Offline-Installer (Inno Setup) für Windows 10/11 – mit Bluetooth, WLAN-Schnellweg, verschlüsselten Nachrichten und Dateiübertragung.</p>
         <p class="dl-note">Installiert pro Benutzer, keine Administratorrechte nötig.</p>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/Tomologaming/ecosys/releases" rel="noopener">Zu den Releases</a>
-          <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/tree/main/de/downloads.mdx" rel="noopener">Download-Hinweise</a>
+          <a class="btn btn-primary" href="https://ecosys.devs.surf/de/downloads" rel="noopener">Zum Download</a>
+          <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/actions/workflows/build-windows.yml" rel="noopener">Build-Artefakte</a>
         </div>
       </article>
       <article class="dl">
@@ -573,8 +575,8 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
         <p>Die iOS-App umfasst Bluetooth-Dateitransfer, Teilen-Menü, WLAN-Weg und verschlüsselte Nachrichten. Der Build wird über GitHub Actions erzeugt.</p>
         <p class="dl-note">Unsigned IPA für Sideloadly, kein App-Store-Release.</p>
         <div class="dl-actions">
-          <a class="btn btn-primary" href="https://github.com/Tomologaming/ecosys/releases" rel="noopener">Zu den Releases</a>
-          <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/actions" rel="noopener">Build-Artefakte</a>
+          <a class="btn btn-primary" href="https://ecosys.devs.surf/de/downloads" rel="noopener">Zum Download</a>
+          <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/actions/workflows/build-ios.yml" rel="noopener">Build-Artefakte</a>
         </div>
       </article>
       <article class="dl">
@@ -586,7 +588,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
         <p class="dl-note">Debug-APK über den manuell startbaren Android-Workflow.</p>
         <div class="dl-actions">
           <a class="btn btn-primary" href="https://github.com/Tomologaming/ecosys/actions/workflows/build-android.yml" rel="noopener">APK-Workflow</a>
-          <a class="btn btn-secondary" href="https://github.com/Tomologaming/ecosys/releases" rel="noopener">Zu den Releases</a>
+          <a class="btn btn-secondary" href="https://ecosys.devs.surf/de/downloads" rel="noopener">Zum Download</a>
         </div>
       </article>
     </div>
@@ -601,12 +603,12 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
       <p>Die Dokumentation wird mit Mintlify aus diesem Repository veröffentlicht (Konfiguration in <code>docs.json</code>, Inhalte in <code>de/</code> und <code>en/</code>). Hier geht es direkt zu den Dokumentationsseiten und zum Code.</p>
     </div>
     <div class="docs-grid stagger">
-      <a class="doc-link" href="https://github.com/Tomologaming/ecosys/tree/main/de" rel="noopener">
+      <a class="doc-link" href="https://ecosys.devs.surf/de" rel="noopener">
         <strong>Doku auf Deutsch</strong>
         <span>Überblick, Schnellstart, Verschlüsselung, Pairing und Downloads.</span>
         <span class="arrow">Öffnen →</span>
       </a>
-      <a class="doc-link" href="https://github.com/Tomologaming/ecosys/tree/main/en" rel="noopener">
+      <a class="doc-link" href="https://ecosys.devs.surf/en" rel="noopener">
         <strong>Doku auf Englisch</strong>
         <span>What is ecosys, how it works, security model and architecture.</span>
         <span class="arrow">Öffnen →</span>
@@ -631,7 +633,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
     <div>
       <a class="brand" href="#top" aria-label="ecosys Startseite">
         <span class="brand-mark" aria-hidden="true">
-          <svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M4 8.3h6.1a3.6 3.6 0 1 1 0 7.2H8.2M20 15.7h-6.1a3.6 3.6 0 1 1 0-7.2h1.9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="8.3" r="1.5" fill="currentColor"/><circle cx="20" cy="15.7" r="1.5" fill="currentColor"/></svg>
+          <img src="ecosys-logo.png" width="36" height="36" alt="">
         </span>
         <span class="brand-name">ecosys</span>
       </a>
@@ -644,7 +646,7 @@ footer p{margin:6px 0 0;color:var(--dim);max-width:56ch}
       <a href="#downloads">Downloads</a>
       <a href="web/">Web-App</a>
       <a href="https://github.com/Tomologaming/ecosys" rel="noopener">GitHub</a>
-      <a href="https://github.com/Tomologaming/ecosys/releases" rel="noopener">Releases</a>
+      <a href="https://ecosys.devs.surf/de/downloads" rel="noopener">Download-Doku</a>
     </nav>
   </div>
 </footer>
