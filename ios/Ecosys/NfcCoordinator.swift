@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import CoreNFC
-import Security
 
 /// Core NFC reader for explicit NFC actions in the main app.
 ///
@@ -203,9 +202,11 @@ final class NfcCoordinator: NSObject, ObservableObject {
 // MARK: - Availability diagnostics
 
 extension NfcCoordinator {
-    /// Checks the concrete runtime prerequisites for Core NFC so a missing
-    /// entitlement or Info.plist key is reported as such instead of blaming
-    /// the device model. Returns nil when NFC can be started.
+    /// Checks the runtime prerequisites for Core NFC that are readable with
+    /// public API (Info.plist keys) so a missing key is reported as such
+    /// instead of blaming the device model. The signed entitlement cannot be
+    /// read with public iOS API; it is part of the build and signing setup.
+    /// Returns nil when NFC can be started.
     static func currentUnavailability() -> NfcUnavailability? {
         #if targetEnvironment(simulator)
         let isSimulator = true
@@ -215,29 +216,9 @@ extension NfcCoordinator {
         return NfcAvailabilityDiagnosis.classify(
             isSimulator: isSimulator,
             readingAvailable: NFCTagReaderSession.readingAvailable,
-            hasEntitlement: hasNFCEntitlement(),
             hasUsageDescription: hasNFCUsageDescription(),
             hasSelectIdentifiers: hasNFCAIDSelection()
         )
-    }
-
-    /// True only when the signed app carries the NFC tag-reading entitlement
-    /// (`com.apple.developer.nfc.readersession.formats` with `TAG`). Built
-    /// unsigned or with a profile without the NFC capability, this is false
-    /// and Core NFC reports `readingAvailable == false`.
-    private static func hasNFCEntitlement() -> Bool {
-        guard let task = SecTaskCreateFromSelf(nil),
-              let value = SecTaskCopyValueForEntitlement(
-                  task,
-                  NfcAvailabilityDiagnosis.entitlementKey as CFString,
-                  nil
-              ) else {
-            return false
-        }
-        if let formats = value as? NSArray {
-            return formats.contains { ($0 as? String) == "TAG" }
-        }
-        return false
     }
 
     private static func hasNFCUsageDescription() -> Bool {

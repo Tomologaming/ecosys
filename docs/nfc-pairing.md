@@ -184,10 +184,13 @@ before any confirmation happens.
   Release IPA had no NFC entitlement and `NFCTagReaderSession.readingAvailable`
   returned false even on a current iPhone. Release now uses the same
   `Ecosys/Ecosys.entitlements` as Debug. Before blaming the device, the app now
-  checks simulator, entitlement (`com.apple.developer.nfc.readersession.formats`
-  with `TAG`), `NFCReaderUsageDescription` and the ISO 7816 select identifier in
-  the app bundle, and names the concrete cause. The provisioning profile used to
-  sideload the unsigned CI IPA must still have the NFC Tag Reading capability
+  checks simulator, `NFCReaderUsageDescription` and the ISO 7816 select
+  identifier in the app bundle, and names the concrete cause. iOS public API
+  cannot read the signed entitlement at runtime (the private `SecTask` calls
+  failed to compile in CI), so `NFCTagReaderSession.readingAvailable == false`
+  reports both remaining causes in one message: missing NFC entitlement in the
+  signing profile or NFC restricted on the device. The provisioning profile used
+  to sideload the unsigned CI IPA must still have the NFC Tag Reading capability
   enabled; free personal profiles may not include it.
 
 ## Limits and verification

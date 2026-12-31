@@ -8,7 +8,6 @@ enum NfcUnavailability: Equatable {
     case simulator
     case missingNFCReaderUsageDescription
     case missingISO7816SelectIdentifiers
-    case missingEntitlement
     case notAvailable
     case sessionCreationFailed
 
@@ -20,10 +19,8 @@ enum NfcUnavailability: Equatable {
             return "NFC ist nicht verfügbar: In der Info.plist fehlt der Schlüssel NFCReaderUsageDescription."
         case .missingISO7816SelectIdentifiers:
             return "NFC ist nicht verfügbar: In der Info.plist fehlt die Ecosys-AID \(NfcApdu.aidHex) unter com.apple.developer.nfc.readersession.iso7816.select-identifiers."
-        case .missingEntitlement:
-            return "NFC ist nicht verfügbar: Der App fehlt die NFC-Berechtigung (Entitlement com.apple.developer.nfc.readersession.formats mit TAG). Die App muss mit aktivierter NFC-Capability (NFC Tag Reading) im Provisioning-Profil signiert und neu installiert werden."
         case .notAvailable:
-            return "NFC ist auf diesem Gerät nicht verfügbar oder in den Systemeinstellungen eingeschränkt. Ecosys braucht ein iPhone mit Core NFC (iPhone 7 oder neuer)."
+            return "NFC ist nicht verfügbar: Der App fehlt eventuell die NFC-Berechtigung im Signaturprofil (Entitlement com.apple.developer.nfc.readersession.formats mit TAG, Capability NFC Tag Reading). Sonst ist NFC auf diesem Gerät oder in den Systemeinstellungen eingeschränkt. Ecosys braucht ein iPhone mit Core NFC (iPhone 7 oder neuer). Signiere die App mit aktivierter NFC-Capability und installiere sie neu."
         case .sessionCreationFailed:
             return "NFC-Sitzung konnte nicht gestartet werden: NFC-Berechtigung oder Info.plist-Eintrag fehlt oder NFC ist gerade eingeschränkt."
         }
@@ -33,7 +30,6 @@ enum NfcUnavailability: Equatable {
 /// Pure decision logic for the runtime availability diagnostics. It keeps the
 /// CoreNFC call out so the rule is unit-testable.
 enum NfcAvailabilityDiagnosis {
-    static let entitlementKey = "com.apple.developer.nfc.readersession.formats"
     static let usageDescriptionKey = "NFCReaderUsageDescription"
     static let selectIdentifiersKey = "com.apple.developer.nfc.readersession.iso7816.select-identifiers"
 
@@ -43,13 +39,11 @@ enum NfcAvailabilityDiagnosis {
     static func classify(
         isSimulator: Bool,
         readingAvailable: Bool,
-        hasEntitlement: Bool,
         hasUsageDescription: Bool,
         hasSelectIdentifiers: Bool
     ) -> NfcUnavailability? {
         if isSimulator { return .simulator }
         if readingAvailable { return nil }
-        if !hasEntitlement { return .missingEntitlement }
         if !hasUsageDescription { return .missingNFCReaderUsageDescription }
         if !hasSelectIdentifiers { return .missingISO7816SelectIdentifiers }
         return .notAvailable
