@@ -71,6 +71,8 @@
  100000000000000000000061 /* ClipboardSync.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000042 /* ClipboardSync.swift */; };
  100000000000000000000062 /* ClipboardSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000043 /* ClipboardSyncTests.swift */; };
  100000000000000000000063 /* ClipboardCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000044 /* ClipboardCoordinator.swift */; };
+ 100000000000000000000064 /* NfcAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000045 /* NfcAvailability.swift */; };
+ 100000000000000000000065 /* NfcAvailability.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000045 /* NfcAvailability.swift */; };
 /* End PBXBuildFile section */
 
 /* PBXFileReference section */
@@ -119,6 +121,7 @@
  200000000000000000000042 /* ClipboardSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSync.swift; sourceTree = "<group>"; };
  200000000000000000000043 /* ClipboardSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardSyncTests.swift; sourceTree = "<group>"; };
  200000000000000000000044 /* ClipboardCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardCoordinator.swift; sourceTree = "<group>"; };
+ 200000000000000000000045 /* NfcAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NfcAvailability.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* PBXFrameworksBuildPhase section */
@@ -152,6 +155,7 @@
  200000000000000000000038,
  200000000000000000000039,
  200000000000000000000040,
+ 200000000000000000000045,
  200000000000000000000042,
  200000000000000000000044,
  ); path = Ecosys; sourceTree = "<group>"; };
@@ -237,7 +241,8 @@
  100000000000000000000055,
  100000000000000000000056,
  100000000000000000000060,
- 100000000000000000000063
+ 100000000000000000000063,
+ 100000000000000000000064
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
  100000000000000000000009,
@@ -276,6 +281,7 @@
  100000000000000000000054,
  100000000000000000000057,
  100000000000000000000061,
+ 100000000000000000000065,
  100000000000000000000058,
  100000000000000000000062
  ); runOnlyForDeploymentPostprocessing = 0; };
@@ -337,6 +343,7 @@
  LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
  MARKETING_VERSION = 0.1.0;
  PRODUCT_BUNDLE_IDENTIFIER = com.tomologaming.ecosys;
+ CODE_SIGN_ENTITLEMENTS = Ecosys/Ecosys.entitlements;
  LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/NativeCore/lib/$(PLATFORM_NAME)",);
  OTHER_LDFLAGS = ("$(inherited)", "-lecosys_core", "-framework", "Security",);
  SWIFT_OBJC_BRIDGING_HEADER = "Ecosys/Ecosys-Bridging-Header.h";

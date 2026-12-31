@@ -210,7 +210,7 @@ struct ContentView: View {
                 Button {
                     tapHaptic()
                     guard let localFingerprint = bluetooth.localNoiseFingerprint else {
-                        nfc.showError("NFC ist nicht verfügbar: Die lokale Geräte-ID konnte nicht geladen werden.")
+                        nfc.showError("NFC kann nicht gestartet werden: Die lokale Geräte-ID konnte nicht geladen werden.")
                         return
                     }
                     if let code = bluetooth.pendingPairingCode, let digits = NfcToken.normalizedSAS(code) {
