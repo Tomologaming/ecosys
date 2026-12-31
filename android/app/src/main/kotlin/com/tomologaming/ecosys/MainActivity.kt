@@ -41,6 +41,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -2126,6 +2127,10 @@ class MainActivity : ComponentActivity() {
         val manager = clipboardManager ?: return
         // The label is a constant; the clipboard text is never logged or persisted by Ecosys.
         manager.setPrimaryClip(ClipData.newPlainText("Ecosys", text))
+        // Short notice without content, only when a remote value was actually applied.
+        runCatching {
+            Toast.makeText(this, getString(R.string.clipboard_received_notice), Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Reads only plain text and only while the activity is resumed (Android 10+ restriction). */

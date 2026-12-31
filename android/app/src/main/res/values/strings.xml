@@ -23,4 +23,5 @@
     <string name="nfc_share_label">Mit NFC senden</string>
     <string name="nfc_hce_service_description">Ecosys NFC-Austausch für Pairing und Senden</string>
     <string name="nfc_hce_aid_group_description">Ecosys NFC</string>
+    <string name="clipboard_received_notice">Text aus der Zwischenablage empfangen</string>
 </resources>

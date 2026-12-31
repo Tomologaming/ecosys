@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -112,6 +113,10 @@ internal sealed class EcosysForm : Form
     private ClipboardPeerStore clipboardPeers = new();
     private ClipboardCoordinator? clipboard;
     private readonly System.Windows.Forms.Timer clipboardTimer = new() { Interval = 700 };
+    private readonly GlassPanel clipboardToast = new();
+    private readonly GlyphView clipboardToastIcon = new();
+    private readonly Label clipboardToastLabel = new();
+    private readonly System.Windows.Forms.Timer clipboardToastTimer = new() { Interval = 4000 };
     private bool clipboardSessionReady;
     private bool clipboardSendInFlight;
     private FileTransferManager? fileTransfers;
@@ -182,6 +187,7 @@ internal sealed class EcosysForm : Form
             disposed = true;
             lifetime.Cancel();
             try { clipboardTimer.Stop(); clipboardTimer.Dispose(); } catch { }
+            try { clipboardToastTimer.Stop(); clipboardToastTimer.Dispose(); } catch { }
             try { clipboard?.ClearSensitive(); } catch { }
             try { fileTransfers?.Dispose(); } catch { }
             try { nfcPairingService?.Dispose(); } catch { }
@@ -201,6 +207,7 @@ internal sealed class EcosysForm : Form
         BuildSidebar();
         BuildStatusBar();
         BuildPages();
+        BuildClipboardToast();
 
         pageHost.BackColor = Theme.Page;
         Controls.Add(pageHost);
@@ -1219,6 +1226,7 @@ internal sealed class EcosysForm : Form
         LayoutTitleBar();
         LayoutSidebar();
         LayoutStatusBar();
+        LayoutClipboardToast();
     }
 
     private void LayoutTitleBar()
@@ -1260,6 +1268,89 @@ internal sealed class EcosysForm : Form
             sidebarFooter.SetBounds(10, Math.Max(0, sidebar.ClientSize.Height - 58), Math.Max(44, width - 20), 46);
         else
             sidebarFooter.SetBounds(12, Math.Max(0, sidebar.ClientSize.Height - 82), Math.Max(44, width - 24), 66);
+    }
+
+    private void BuildClipboardToast()
+    {
+        clipboardToast.FillColor = Theme.SurfaceRaised;
+        clipboardToast.BorderColor = Theme.AccentSoftLine;
+        clipboardToast.Radius = Theme.RadiusInner;
+        clipboardToast.ShowBorder = true;
+        clipboardToast.Height = 44;
+        clipboardToast.Visible = false;
+        clipboardToast.TabStop = false;
+        clipboardToast.AccessibleRole = AccessibleRole.StaticText;
+
+        clipboardToastIcon.Glyph = Glyph.Check;
+        clipboardToastIcon.GlyphColor = Theme.Accent;
+        clipboardToastIcon.Size = new Size(18, 18);
+        clipboardToastIcon.BackColor = Color.Transparent;
+
+        clipboardToastLabel.AutoSize = false;
+        clipboardToastLabel.Font = Theme.BodyStrong;
+        clipboardToastLabel.ForeColor = Theme.Ink;
+        clipboardToastLabel.BackColor = Color.Transparent;
+        clipboardToastLabel.TextAlign = ContentAlignment.MiddleLeft;
+        clipboardToastLabel.TabStop = false;
+
+        clipboardToast.Controls.Add(clipboardToastIcon);
+        clipboardToast.Controls.Add(clipboardToastLabel);
+        Controls.Add(clipboardToast);
+        clipboardToast.BringToFront();
+
+        clipboardToastTimer.Tick += (_, _) => HideClipboardReceivedNotice();
+    }
+
+    private static string ClipboardReceivedNoticeText() =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase)
+            ? "Text received from clipboard"
+            : "Text aus der Zwischenablage empfangen";
+
+    private void LayoutClipboardToast()
+    {
+        if (clipboardToast.IsDisposed)
+            return;
+        var maxWidth = Math.Max(160, pageHost.Width - 32);
+        var textWidth = TextRenderer.MeasureText(
+            clipboardToastLabel.Text,
+            clipboardToastLabel.Font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
+        var width = Math.Min(maxWidth, textWidth + 18 + 9 + 26);
+        clipboardToast.Size = new Size(width, 44);
+        clipboardToastIcon.Location = new Point(13, (clipboardToast.Height - clipboardToastIcon.Height) / 2);
+        clipboardToastLabel.SetBounds(40, 0, Math.Max(0, width - 52), clipboardToast.Height);
+        var x = pageHost.Left + Math.Max(16, (pageHost.Width - width) / 2);
+        var y = Math.Max(pageHost.Top + 12, pageHost.Bottom - 64);
+        clipboardToast.Location = new Point(x, y);
+    }
+
+    private void ShowClipboardReceivedNotice()
+    {
+        if (!IsUiAlive || disposed)
+            return;
+        if (InvokeRequired)
+        {
+            PostToUi(ShowClipboardReceivedNotice);
+            return;
+        }
+
+        var message = ClipboardReceivedNoticeText();
+        clipboardToastLabel.Text = message;
+        clipboardToast.AccessibleName = message;
+        LayoutClipboardToast();
+        clipboardToast.Visible = true;
+        clipboardToast.BringToFront();
+        clipboardToastTimer.Stop();
+        clipboardToastTimer.Start();
+        AccessibilityAnnouncer.Announce(clipboardToast, message);
+    }
+
+    private void HideClipboardReceivedNotice()
+    {
+        clipboardToastTimer.Stop();
+        if (!clipboardToast.IsDisposed)
+            clipboardToast.Visible = false;
     }
 
     private void LayoutStatusBar()
@@ -2785,6 +2876,7 @@ internal sealed class EcosysForm : Form
                         System.Windows.Forms.Clipboard.SetText(incomingUpdate.Text);
                         AddLog("Zwischenablage vom verbundenen Gerät übernommen");
                         SetStatus("Zwischenablage aktualisiert");
+                        ShowClipboardReceivedNotice();
                     }
                     catch (Exception ex) when (ex is ExternalException or ThreadStateException or ArgumentException)
                     {
