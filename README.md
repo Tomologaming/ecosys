@@ -1,78 +1,117 @@
-# Ecosys
+<p align="center">
+  <img src="icon/ecosys.png" alt="Ecosys app icon" width="128" />
+</p>
 
-A direct connection between Windows, Android, iOS/iPadOS — and later macOS. Devices find each
-other over Bluetooth or local WLAN and talk to each other; no cloud, no account, no relay server.
+<h1 align="center">Ecosys</h1>
 
-Current status (29 December 2026): all native clients discover/connect over Bluetooth and have authenticated encrypted-frame read/write paths on their supported native transports (Android RFCOMM, Windows RFCOMM/BLE GATT, iOS BLE). The shared Rust core contains a bounded `ecosys/1` envelope validator; platform FFI validation, authenticated-peer sender binding and UI dispatch for validated hello/text/receipt/file messages are integrated. User-initiated encrypted text sending and automatic delivery receipts are integrated on Android, Windows and iOS. Windows (RFCOMM and fragmented BLE) and Android (RFCOMM) implement consent-gated file transfer between each other using the shared Rust file encoders and receiver state machine with the v1 `file.start`/`file.accept`/`file.reject`/`file.chunk`/`file.complete` flow: chunks go only to private quarantine, are verified by exact byte count and SHA-256, and are published under a safe non-colliding local name (Windows `Downloads\Ecosys`, Android app-specific `Download/Ecosys`); partial files are deleted on rejection, error, failed verification or disconnect. Windows BLE splits every Noise message (handshake and encrypted frames) with the shared Rust framing (`core/src/ble_fragment.rs`) and scans nearby unpaired advertisers through an active BLE advertisement watcher. iOS implements Share-Sheet file transfer in source without an App Group (a compact foreground transfer view inside the Share Extension, in-app file picking with a local outbox, file import from the Share Sheet app row / „Öffnen in“ via `CFBundleDocumentTypes` and `.onOpenURL`, and explicit „Jetzt teilen“ button, device selection/SAS with a 15-minute skip rule only for pinned Noise keys, authenticated `file.offer`/`file.ack`/`file.finish`/`file.complete`/`file.cancel`/`file.error` protocol, Rust quarantine validation, the shared Rust BLE framing for every Noise message, Write Without Response flow control, Live Activity/widget and background state restoration). iOS and Windows share that BLE framing and the acknowledgement flow (`file.ack` from the Windows receiver, `file.finish` → `file.complete`; the iOS receiver accepts the legacy Windows `file.complete`), so iOS↔Windows BLE file transfer is implemented in source. The iOS changes are pending Xcode/CI compilation and physical-device validation; no real iPhone-to-iPhone or iOS-to-Windows BLE transfer has been tested. In addition, iOS (app and Share Extension) and Windows implement a LocalSend-inspired WLAN/LAN fast path in source: an HTTP-style discovery probe and Noise-XX-authenticated TCP transfer on port 53318 with the same SAS/pins, quarantine and SHA-256 flow (no LocalSend code, no multicast/Bonjour entitlement; see `docs/lan-transfer.md`). Physical LAN validation is pending. Android has no BLE or LAN transport yet, so Android↔iOS file transfer remains impossible. The shared Rust Noise XX core provides the handshake, bounded per-session message-ID replay protection,
-pairing/trust logic, encrypted sessions, bounded frame decoder and BLE fragment framing. Android has a JNI binding,
-Android Keystore-protected identity/pins, a live RFCOMM Noise XX/SAS pairing flow, authenticated frame I/O and consent-gated file transfer. iOS has a
-Swift C-ABI binding, device-only Keychain identity/pins and a live CoreBluetooth Noise XX/SAS
-pairing flow with authenticated BLE frame I/O, plus Rust FFI coverage for BLE fragmentation and file encoding/receiving. Windows has a C ABI, a .NET owner wrapper and DPAPI CurrentUser-protected
-identity/pins, live RFCOMM Noise XX pairing and BLE GATT central/peripheral Noise XX pairing with SAS approval, authenticated encrypted-frame I/O, BLE fragmentation and consent-gated file transfer. All native platforms authenticate and validate received application frames through the shared Rust Noise session; validated hello, text, receipt and file events are routed to their native UIs. No plaintext fallback is enabled. Text clipboard sharing with explicit per-peer consent is implemented in source on all three native clients; images remain disabled. Physical-device
-pairing and cross-platform interoperability remain outstanding. Fuzz coverage now includes seeded valid/invalid envelopes, authenticated-peer sender binding, replay protection, frame decoding and receipt-ledger eviction. Relevant pull requests run short CI campaigns; weekly and manual runs execute 10-minute campaigns per target. These tests are not a security certification, and independent cryptographic review remains outstanding. Historical device approvals remain local UI history, not cryptographic trust. The
-Web Bluetooth bridge remains local-only.
+<p align="center">
+  <strong>Your devices. Directly connected.</strong><br />
+  Encrypted messages, files, clipboard text and pairing between Windows, Android and iOS — directly over Bluetooth or your local network, without a cloud, an account or a relay server.
+</p>
 
-| Part | Path | State |
-|------|------|-------|
-| Windows client (.NET 8, WinForms) | [windows/](windows) | Rust Noise C ABI/.NET wrapper, DPAPI identity/trust, live RFCOMM and BLE GATT Noise XX/SAS pairing and authenticated encrypted-frame read/write with Rust BLE fragmentation; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; consent-gated file send/receive over RFCOMM and fragmented BLE with quarantine and SHA-256 verification; WLAN/LAN fast path (TCP port 53318, HTTP-style discovery, Noise-authenticated file transfer); text clipboard sharing with explicit per-peer consent, echo suppression and foreground-only polling (source implemented; physical validation pending) |
-| Android app (Kotlin, RFCOMM) | [android/](android) | Rust JNI/Keystore identity, live RFCOMM Noise XX/SAS and authenticated encrypted frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; consent-gated file send/receive over RFCOMM with quarantine and SHA-256 verification; text clipboard sharing with explicit per-peer consent, echo suppression and foreground-only polling (source implemented; not compiled or tested here) |
-| iOS app (SwiftUI, BLE) | [ios/](ios) | Rust Noise C-ABI/Swift facade, Keychain identity/trust pins, live BLE Noise XX/SAS pairing and authenticated encrypted-frame read/write; validated hello/text/receipt receive routing and encrypted text sending with automatic delivery receipts integrated; iPhone-to-iPhone and iOS-to-Windows BLE Share-Sheet file transfer (shared Rust BLE framing, Write Without Response flow control, L2CAP fast path with GATT fallback for iOS↔iOS, fresh-subscription Noise state reset), WLAN/LAN fast path (subnet discovery and TCP port 53318 with Noise-XX/SAS; main app listens, Share Extension scans and connects), Live Activity and extension-free file import from the Share Sheet app row / „Öffnen in“ into the main app implemented (source/unit tests; Xcode/CI and physical-device validation pending) |
-| Web bridge (static, Web Bluetooth) | [website/](website) | BLE discovery/connection and local staging; file transfer fail-closed |
-| Shared Rust security core | [core/](core) | Noise XX, pairing/trust gate, encrypted session API, bounded stream framing and BLE fragment framing; authenticated frame I/O, bounded `ecosys/1` validation, peer binding, native UI routing and secure text/receipt send path integrated on Android, Windows and iOS; file encoders and receiver state machine integrated on Android, Windows and iOS; clipboard validators, encoders and peer-ID derivation implemented in Rust and FFI/JNI, text clipboard sharing integrated on all three clients (source; device validation pending) |
-| Protocol specification | [protocol/](protocol) | envelope, messages, framing, security |
+<p align="center">
+  <a href="https://tomologaming.github.io/ecosys/"><img alt="Website" src="https://img.shields.io/badge/website-tomologaming.github.io%2Fecosys-2f8f5a" /></a>
+  <a href="https://ecosys.devs.surf/"><img alt="Documentation" src="https://img.shields.io/badge/docs-ecosys.devs.surf-0b4d33" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-b6ff7a" /></a>
+  <a href="https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml"><img alt="Safe Windows Release" src="https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml/badge.svg?branch=main" /></a>
+</p>
 
-## Projekt-Checkliste
+---
 
-- [x] Gemeinsamer Rust-Noise-XX-Core, Secure Sessions und begrenztes Frame-Protokoll ([PR #96](https://github.com/Tomologaming/ecosys/pull/96))
-- [x] Android-JNI-Anbindung und geschützte Geräteidentität im Android Keystore ([PR #95](https://github.com/Tomologaming/ecosys/pull/95))
-- [x] iOS-Rust-Anbindung und Keychain-Identität ([PR #97](https://github.com/Tomologaming/ecosys/pull/97))
-- [x] iOS-BLE-Handshake mit SAS-Bestätigung ([PR #98](https://github.com/Tomologaming/ecosys/pull/98))
-- [x] Windows-Rust/.NET-Anbindung und DPAPI-Identität ([PR #99](https://github.com/Tomologaming/ecosys/pull/99))
-- [x] Android-RFCOMM-Handshake, SAS-Freigabe und verschlüsselte gegenseitige Bestätigung ([PR #100](https://github.com/Tomologaming/ecosys/pull/100))
-- [x] Windows-Noise-Handshake über RFCOMM und BLE GATT mit SAS-Bestätigung ([PR #101](https://github.com/Tomologaming/ecosys/pull/101))
-- [x] Android-RFCOMM: authentifizierte Rust-Frame-Ein-/Ausgabe mit separatem Frame-Readiness-Gate (PR #102)
-- [x] Windows-RFCOMM/BLE GATT und iOS-BLE: authentifizierte Frame-Ein-/Ausgabe (PR #103)
-- [x] Gemeinsamer Rust-Validator für begrenzte `ecosys/1`-Nachrichten (Hello, Ping/Pong, Text, Zustellbestätigung)
-- [x] Plattform-FFI, Bindung der Sender-ID an den authentifizierten Peer und Routing validierter Hello-/Text-/Receipt-Nachrichten in die Android-, Windows- und iOS-Oberflächen
-- [ ] Physische Cross-Platform-Pairing- und Interoperabilitätstests
-- [x] Sichere Textnachrichten mit automatischen Zustellbestätigungen über Noise-Frames
-- [x] Zwischenablage mit expliziter Peer-Freigabe (nur Text, nur über authentifizierte Noise-Sitzungen, Freigabe je gekoppeltem Peer, Echo-Schutz; Quellcode auf Windows, Android und iOS umgesetzt; Gerätevalidierung ausstehend)
-- [x] iOS-zu-iOS-Dateiübertragung über das Share Sheet (Filesheet-Ansicht ohne App Group, Dateiauswahl in der App, Dateiübernahme über „Teilen“ → „Ecosys“/„Öffnen in“ ohne Extension, 15-Minuten-Regel nur für gespeicherte Schlüssel, Quarantäne, Noise-XX/SAS, BLE-Fragmentierung, Live Activity; Quellcode und Unit-Tests, Xcode/CI- und physische Gerätevalidierung ausstehend)
-- [x] Sichere Dateiübertragung unter Windows (RFCOMM und BLE) und Android (RFCOMM) mit Zustimmung, Quarantäne und SHA-256-Prüfung
-- [x] WLAN/LAN-Schnellweg (LocalSend-inspiriert, ohne LocalSend-Code): HTTP-artige Gerätesuche im lokalen Subnetz und Noise-authentifizierte TCP-Übertragung auf Port 53318, für iOS (App und Share Extension) und Windows im Quellcode umgesetzt; physische Gerätevalidierung ausstehend
-- [ ] Physische Gerätevalidierung der iOS↔Windows-BLE-Dateiübertragung (gemeinsame Rust-BLE-Fragmentierung und Bestätigungsablauf sind im Quellcode umgesetzt)
-- [ ] Wiederaufnahme, explizite Abbruch-Nachricht und Chunk-ACK für die Windows/Android-Dateiübertragung
-- [ ] Physische iOS-Interoperabilität (Xcode/CI- und Gerätevalidierung)
-- [x] Seeded Fuzzing für Nachrichtenparser, Peer-Bindung, Replay-Schutz, Frame-Decoder und Receipt-Ledger mit PR-Smoke-Tests und wöchentlichen 10-Minuten-Kampagnen
-- [ ] Multi-Stunden-/Multi-Tage-Fuzzing und unabhängige kryptografische Prüfung
+Ecosys is an open-source, serverless device-to-device ecosystem for **Windows**, **Android**, **iOS/iPadOS** and the **browser**. Devices find each other over Bluetooth or the local network, authenticate each other with **Noise XX** and an eight-digit **SAS** security code, and then exchange end-to-end encrypted data over a direct connection.
 
-### Design
+There is no sign-up, no cloud sync, no telemetry and no relay. The shared cryptographic core is written in Rust and used by every native client. Ecosys fails closed: a Bluetooth connection, a Wi-Fi link or a successful build is never treated as authentication, and there is **no plaintext fallback**.
 
-- [ ] Einheitliches plattformübergreifendes Designsystem
-- [x] iOS-Designupdate passend zum Windows-Client und zur Android-App: gemeinsame Design-Tokens in `ios/Ecosys/EcosysTheme.swift` (dunkles Grün/Mint, Glas-Karten, Mint-Primär- und Teal-Send-Buttons, semantische Warn-/Fehlerfarben, heller und dunkler Modus), Typografie mit Dynamic Type (`EcosysFont`), gemeinsame Komponenten (Abschnitts-Labels, Banner, Icon-Kacheln, Button-Stile), Übergänge und Animationen mit Rücksicht auf „Bewegung reduzieren“, VoiceOver-Labels und Mindest-Touchziele für App, Share Extension und Live Activity (Quellcode umgesetzt; Xcode-/CI-Build und Sichtprüfung ausstehend)
-- [ ] Pairing-, Sicherheits- und Verbindungszustände visuell ausarbeiten
-- [ ] Accessibility, Ladezustände und Fehlermeldungen prüfen
+> **Project status:** Ecosys is under active development and has no stable release yet. The features below are implemented in source and pass the automated build and test pipelines where tooling is available. Physical-device pairing and cross-platform interoperability tests, some iOS and Android builds, real NFC hardware tests and an independent cryptographic review are still open. See [Project status and limits](#project-status-and-limits) for the honest state of each feature.
 
-## Build
+## Contents
 
-```powershell
-# Windows client (build the native Rust DLL first)
-cargo build --manifest-path core/Cargo.toml --release --target x86_64-pc-windows-msvc
-dotnet build windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release
-dotnet run --project windows/Ecosys.SelfTest/Ecosys.SelfTest.csproj -c Release
-dotnet publish windows/Ecosys.Windows/Ecosys.Windows.csproj -c Release -r win-x64 --self-contained true -o dist/publish
+- [Features](#features)
+- [Preview](#preview)
+- [How it works](#how-it-works)
+- [Installation and downloads](#installation-and-downloads)
+- [Project status and limits](#project-status-and-limits)
+- [Security](#security)
+- [Documentation](#documentation)
+- [Repository layout](#repository-layout)
+- [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
 
-# Installer (Inno Setup 7)
-& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" /DOfflineMode /FEcosys-Offline-Setup installer/Ecosys.iss
-& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" installer/Ecosys.iss
-```
+## Features
+
+| | Feature | What it does |
+|---|---|---|
+| 🔐 | **Encrypted messaging** | Send text messages over an authenticated Noise XX session. Validated delivery receipts update the sender's session-scoped ledger. Available on Windows, Android and iOS. |
+| 📁 | **End-to-end encrypted file transfer** | Send files with explicit recipient consent, private quarantine and SHA-256 verification before a file is published. Works over Bluetooth RFCOMM, BLE GATT and a local Wi-Fi/LAN fast path depending on the platform pair. |
+| 🤝 | **Noise XX pairing with SAS** | Both devices run `Noise_XX_25519_ChaChaPoly_BLAKE2s`, derive the same eight-digit SAS from the handshake hash and require local confirmation on both sides. Known peers are pinned by their Noise static key. |
+| 📋 | **Clipboard sync (text only)** | Copy text on one device and paste it on another with explicit per-peer consent, echo suppression and foreground-only polling. Text and hashes are kept in memory only. |
+| 📡 | **NFC pairing and send trigger** | Tap an Android phone against another Android phone, an iPhone or a Windows PC with a PC/SC reader to confirm the SAS or to trigger a file transfer. NFC never carries file bytes. |
+| 🔍 | **Device discovery over Bluetooth and network** | Ecosys searches Bluetooth (RFCOMM/BLE) and the local network separately. The network path uses a LocalSend-inspired HTTP-style probe on TCP port 53318 and then runs the same Noise XX session over the TCP stream. |
+| 🌐 | **Send files from the browser** | The `/web` page selects files locally, connects to a Windows or iOS device with Web Bluetooth, runs Noise XX with an SAS comparison and sends encrypted files in 32 KiB chunks. The browser is sender-only. |
+| 🖥️ | **Native clients for every platform** | Windows (.NET 8 / WinForms), Android (Kotlin) and iOS/iPadOS (SwiftUI) with a shared Rust core, platform-protected identities and a consistent dark emerald design. |
+
+### Platform support at a glance
+
+| Platform | Discovery and transport | Identity storage | Encrypted text | File transfer | Clipboard (text) | NFC |
+|---|---|---|---|---|---|---|
+| **Windows** | RFCOMM, BLE GATT, WLAN/LAN TCP port 53318 | Windows DPAPI CurrentUser | Yes | RFCOMM, fragmented BLE, LAN | Yes (source, device validation pending) | Reader only (PC/SC) |
+| **Android** | Classic Bluetooth RFCOMM, WLAN/LAN TCP port 53318 | Android Keystore AES-256-GCM | Yes | RFCOMM, LAN | Yes (source, device validation pending) | Reader + card emulation (HCE) |
+| **iOS / iPadOS** | CoreBluetooth BLE, WLAN/LAN TCP port 53318 | Device-only Apple Keychain | Yes | BLE (iPhone↔iPhone, iOS↔Windows), LAN | Yes (source, device validation pending) | Reader only (Core NFC) |
+| **Browser (`/web`)** | Web Bluetooth (Chromium, HTTPS) | Memory only, not persisted | No | Sender-only to Windows or iOS | No | No |
+
+Feature status details, protocol notes and remaining device-validation gates are documented in [docs/](docs) and on the [documentation site](https://ecosys.devs.surf/).
+
+## Preview
+
+> **These are UI mockups, not screenshots.** The native Windows, Android and iOS apps cannot be built or started in this Linux workspace, so the images below were drawn from the current source code (layout, colors, labels and default idle states). Real builds can differ in font rendering, spacing, platform chrome and content. Real device screenshots are welcome — see [Contributing](#contributing).
+
+![Windows client dashboard (UI mockup drawn from source)](docs/assets/windows-dashboard.png)
+
+*Windows client dashboard: sidebar navigation, hero card, connection metrics and the idle connection card.*
+
+<p align="center">
+  <img src="docs/assets/ios-home.png" alt="iOS app home screen (UI mockup drawn from source)" width="300" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/assets/android-home.png" alt="Android app home screen (UI mockup drawn from source)" width="300" />
+</p>
+
+<p align="center"><em>iOS/iPadOS home (left) and Android home (right): hero, local identity, device search over Bluetooth and network, file sending and clipboard sharing.</em></p>
+
+## How it works
+
+1. **Find each other.** Open Ecosys on both devices. Search over Bluetooth and/or the local network. Ecosys keeps the two scan paths separate, so you always know which route you picked.
+2. **Authenticate.** On connection, the devices run the Noise XX handshake through the shared Rust core. Both screens show the same eight-digit SAS code. Compare it, confirm it on both devices and optionally authenticate with NFC on Android.
+3. **Exchange data.** Text messages, delivery receipts, files and clipboard text travel only through the authenticated Noise session as bounded `ecosys/1` envelopes. Sender IDs are bound to the authenticated remote Noise key, replay protection is per session, and malformed frames close the session.
+4. **Verify before saving.** Incoming files are accepted only with explicit consent, written to private quarantine, checked against the offered byte count and SHA-256, and published under a safe local name. Partial files are deleted on rejection, error or disconnect.
+
+The transport is intentionally replaceable: RFCOMM, BLE GATT, WLAN/LAN TCP and Web Bluetooth all carry the same encrypted protocol. Several native-to-native pairs have no common transport, so check the platform matrix above and the [documentation](https://ecosys.devs.surf/) for supported combinations.
+
+## Installation and downloads
+
+Ecosys is distributed through GitHub Releases, CI artifacts and source builds. There are no App Store or Play Store releases yet.
+
+### Windows
+
+Download from [GitHub Releases](https://github.com/Tomologaming/ecosys/releases):
+
+- **`Ecosys-Setup.exe`** — small online installer. It downloads the latest Safe build, verifies its SHA-256 checksum and extracts it.
+- **`Ecosys-Offline-Setup.exe`** — self-contained offline installer with the exact release payload.
+- **`Ecosys-windows-safe.zip`** and **`Ecosys-windows-safe.zip.sha256`** — portable application archive and checksum.
+
+The installer installs per user into `%LOCALAPPDATA%\Programs\Ecosys`, needs no administrator rights, and uninstalls cleanly. It is not code-signed yet, so Windows SmartScreen can warn on first launch. You can also download the ZIP artifact from the [Build Windows Client](https://github.com/Tomologaming/ecosys/actions/workflows/build-windows.yml) workflow.
+
+Development builds require Windows, .NET SDK 8.0.425 and Rust stable with the `x86_64-pc-windows-msvc` target. See [CONTRIBUTING.md](CONTRIBUTING.md#windows) for build and installer commands.
+
+### Android
+
+There is no Play Store release yet. Build a debug APK with the [Build Android APK](https://github.com/Tomologaming/ecosys/actions/workflows/build-android.yml) workflow (manual run produces an `Ecosys-debug.apk` artifact) or build locally:
 
 ```bash
-# Android (JDK 17, Android SDK 35, NDK 27.2 and Rust stable)
+# Requirements: JDK 17, Android SDK 35, NDK 27.2.12479018, Rust stable, cargo-ndk
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-cargo install cargo-ndk
+cargo install cargo-ndk --locked
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-cargo test --manifest-path core/Cargo.toml
 
 cd core
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
@@ -80,43 +119,110 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
   build --release
 cd ..
 
-cd android && gradle assembleDebug
-cd android && gradle testDebugUnitTest
+cd android
+gradle assembleDebug
+gradle testDebugUnitTest
 ```
 
-The iOS app is built by the Build iOS workflow on a macOS runner. The workflow tests the Rust
-core, builds device and simulator static libraries, runs Swift unit tests, and packages an unsigned
-IPA for Sideloadly. Local builds need Xcode 15+ and Rust stable with the Apple targets
-`aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios`.
+The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Android needs Bluetooth permissions and, for the network path, both devices on the same Wi-Fi. NFC is optional and only required for NFC pairing or sending.
+
+### iOS and iPadOS
+
+There is no App Store release. The [Build iOS](https://github.com/Tomologaming/ecosys/actions/workflows/build-ios.yml) workflow tests the Rust core and Swift code, then uploads an unsigned `Ecosys-sideloadly.ipa` artifact that can be installed with Sideloadly on a device signed for your Apple account. Local builds need macOS, Xcode 15 or newer and Rust stable with the Apple targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios`:
 
 ```bash
 xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
   -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
+The iOS app includes a Share Extension for file handoff and a Live Activity/widget for transfer progress. iOS cannot emulate an NFC card; NFC on iPhone is reader-only and needs an Android phone in NFC mode.
+
+### Browser (`/web`)
+
+Open the hosted web app at [tomologaming.github.io/ecosys/web](https://tomologaming.github.io/ecosys/web/) (or run the static site from `website/`). Web Bluetooth requires a secure context (HTTPS or localhost) and a Chromium-based browser. Safari and Firefox do not offer Web Bluetooth. The page never uploads files to a server.
+
+### Website and documentation
+
+- Website: [https://tomologaming.github.io/ecosys/](https://tomologaming.github.io/ecosys/)
+- Documentation: [https://ecosys.devs.surf/](https://ecosys.devs.surf/)
+
+## Project status and limits
+
+Ecosys is an early-stage security-focused project. The following summary is intentionally conservative:
+
+| Area | Status | Remaining work |
+|---|---|---|
+| Shared Rust core | Noise XX, SAS, pairing gate, encrypted sessions, bounded framing, `ecosys/1` validation, sender binding, replay protection, file and clipboard codecs; unit tests and seeded fuzz targets in CI | Independent cryptographic review, extended fuzzing campaigns |
+| Windows client | Live RFCOMM and fragmented BLE GATT Noise XX/SAS pairing, text, receipts, file transfer, LAN path, text clipboard and NFC reader implemented; build and self-test pass in CI | Physical-device pairing, file, clipboard and NFC tests on Windows hardware |
+| Android client | Live RFCOMM Noise XX/SAS pairing, text, receipts, file transfer, LAN path, text clipboard and NFC reader/HCE implemented; JVM unit tests in CI | Physical-device pairing, file, clipboard and NFC tests; cross-platform interoperability |
+| iOS/iPadOS client | Live BLE Noise XX/SAS pairing, text, receipts, Share-Sheet and in-app file transfer, LAN path, text clipboard and NFC reader implemented; Swift unit tests in CI | Physical-device validation of pairing, files, clipboard and NFC; Xcode signing with NFC entitlement |
+| Browser `/web` | Web Bluetooth discovery, Noise XX, SAS, encrypted acknowledged file sending to Windows/iOS peers; Node and simulated browser tests pass | Physical browser ↔ Windows/iOS pairing and transfer tests; security review of the browser bundle |
+| Cross-platform pairs | Windows↔Android file transfer over RFCOMM; Windows↔iOS and iOS↔iOS over BLE and LAN; browser→Windows/iOS over BLE | Android↔iOS has no common transport; reconnect/resume, chunk ACK for legacy Windows/Android flow and real BLE MTU testing |
+
+**Ecosys is not a formal security certification.** Passing builds, unit tests and fuzzing smoke campaigns do not replace an independent audit, a production security certification or physical-device validation. Local "known devices" approvals and clipboard allowlists are UI/consent state, not cryptographic proof of trust.
+
+## Security
+
+Ecosys takes a fail-closed approach:
+
+- **Noise XX everywhere.** Sessions use `Noise_XX_25519_ChaChaPoly_BLAKE2s` with the `ecosys/1` prologue. The Rust core owns handshake, SAS derivation, encrypted frames, bounded decoding, envelope validation and replay protection. Native clients do not reimplement the protocol.
+- **SAS and pinned keys.** A new peer requires both sides to compare and confirm the same eight-digit SAS and complete encrypted mutual `CONFIRM_PAIR`. Known peers are pinned by their Noise static public key. A Bluetooth name, address or service UUID is never identity.
+- **Protected local keys.** Android wraps the Noise private key with an Android Keystore AES-256-GCM key; iOS stores device-only Keychain records (Secure Enclave non-exportability is not claimed); Windows protects identity and pins with DPAPI CurrentUser. The browser has no protected key store: its identity is memory-only, so every browser connection is a new peer and always needs SAS confirmation.
+- **Consent and quarantine.** Files need explicit recipient approval and SHA-256 verification before publication. Clipboard sharing needs explicit per-peer consent, supports `text/plain` only, and never stores or logs clipboard text or hashes. NFC is a proximity proof and trigger with MAC-checked, replay-protected tokens; it never carries file bytes.
+- **No plaintext fallback.** Handshake, authentication, framing or validation failures close the session. Malformed input never falls back to plaintext.
+
+**Reporting a vulnerability:** please report security issues privately through [GitHub Security Advisories](https://github.com/Tomologaming/ecosys/security/advisories/new). Do not open a public issue. See [SECURITY.md](SECURITY.md) for supported versions, scope, response targets and the coordinated disclosure process. Technical details and limits are in [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md), [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md), [docs/nfc-pairing.md](docs/nfc-pairing.md), [docs/clipboard-sync.md](docs/clipboard-sync.md) and [docs/web-browser-transfer.md](docs/web-browser-transfer.md).
+
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md) — layers and the first milestone
-- [docs/adr/ADR-001-secure-core-noise-xx.md](docs/adr/ADR-001-secure-core-noise-xx.md) — shared Rust Noise XX core
-- [docs/adr/ADR-002-fail-closed-legacy-transports.md](docs/adr/ADR-002-fail-closed-legacy-transports.md) — fail-closed migration and compatibility impact
-- [docs/security-m2-fail-closed.md](docs/security-m2-fail-closed.md) — practical platform security status
-- [docs/secure-session-engine-m2.md](docs/secure-session-engine-m2.md) — Rust secure-session and bounded framing implementation
-- [docs/android-noise-jni.md](docs/android-noise-jni.md) — Android Rust/JNI integration and remaining gates
-- [docs/ios-noise-core.md](docs/ios-noise-core.md) — iOS Rust C ABI, Swift ownership and Keychain identity/trust storage
-- [docs/ios-share-sheet-file-transfer.md](docs/ios-share-sheet-file-transfer.md) — iOS Share-Sheet file handoff, protocol, security, background/Live Activity limits and tests
-- [docs/lan-transfer.md](docs/lan-transfer.md) — LocalSend-inspired WLAN/LAN fast path: license, discovery, Noise framing, iOS/Windows integration, limits and test plan
-- [docs/clipboard-sync.md](docs/clipboard-sync.md) — encrypted text clipboard sync: wire rules, per-peer consent, privacy, platform limits and test status
-- [docs/windows-noise-core.md](docs/windows-noise-core.md) — Windows Rust C ABI, .NET ownership and DPAPI identity/trust storage
-- [docs/bluetooth-mvp.md](docs/bluetooth-mvp.md) — current Bluetooth transport-only limits
-- [docs/windows-installer.md](docs/windows-installer.md) — installer layout, checksums, uninstall
-- [docs/roadmap.md](docs/roadmap.md) — phase status
-- [docs/fuzzing.md](docs/fuzzing.md) — seeded Rust core fuzz targets, CI smoke tests and extended campaigns
-- [protocol/messages.md](protocol/messages.md) — envelope, messages, BLE framing
+- [Documentation website (EN/DE)](https://ecosys.devs.surf/)
+- [Product website](https://tomologaming.github.io/ecosys/)
+- [Architecture](docs/architecture.md) and [ADR-001: Noise XX core](docs/adr/ADR-001-secure-core-noise-xx.md) / [ADR-002: fail-closed transports](docs/adr/ADR-002-fail-closed-legacy-transports.md)
+- [Security status (M2)](docs/security-m2-fail-closed.md) and [secure session engine](docs/secure-session-engine-m2.md)
+- [Windows client core](docs/windows-noise-core.md) and [Windows installer](docs/windows-installer.md)
+- [Android Noise/JNI](docs/android-noise-jni.md), [iOS Noise core](docs/ios-noise-core.md) and [iOS Share-Sheet file transfer](docs/ios-share-sheet-file-transfer.md)
+- [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
+- [Protocol specification](protocol/README.md), [messages](protocol/messages.md) and [versioning](protocol/versioning.md)
+- [Roadmap](docs/roadmap.md), [fuzzing](docs/fuzzing.md) and [CHANGELOG](CHANGELOG.md)
 
-Current release action:
-[![Safe Windows Release](https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml/badge.svg?branch=main)](https://github.com/Tomologaming/ecosys/actions/workflows/release-safe.yml)
+## Repository layout
 
+| Part | Path | Technology |
+|---|---|---|
+| Shared Rust security core | [`core/`](core) | Rust, Noise XX, JNI/C ABI/FFI, fuzz targets |
+| Windows client | [`windows/`](windows) | .NET 8, WinForms, Rust C ABI, DPAPI |
+| Android app | [`android/`](android) | Kotlin, Bluetooth RFCOMM, Rust JNI, Keystore |
+| iOS/iPadOS app | [`ios/`](ios) | SwiftUI, CoreBluetooth, Share Extension, widgets, Rust C ABI, Keychain |
+| Static website and `/web` app | [`website/`](website) | HTML/CSS/JS, Web Bluetooth, local Noise bundle |
+| Installer | [`installer/`](installer) | Inno Setup 7, PowerShell artwork generator |
+| Protocol and docs | [`protocol/`](protocol), [`docs/`](docs), [`en/`](en), [`de/`](de) | Markdown/MDX, Mintlify docs |
+| CI workflows | [`.github/workflows/`](.github/workflows) | GitHub Actions (Windows, Android, iOS, Rust, fuzzing, Pages, Safe release) |
 
-### iOS Share Extension
+## Development
 
-The iOS Share Extension now contains a compact foreground transfer view (no App Group): it copies selected files, images, movies and text into its own temporary session directory with a validated manifest and SHA-256 hashes, scans for Ecosys iPhones, lets the user pick a device, runs Noise XX, shows the security code only for an unknown or not-recently-verified device (pinned Noise keys skip SAS only within 15 minutes after the last successful authorization), waits for the big „Jetzt teilen“ button and transfers with progress and a warning not to close the sheet. Closing the sheet aborts and cleans up. The Ecosys app itself can pick files with `.fileImporter` or receive them from other apps through the Share Sheet app row / „Öffnen in“ (`CFBundleDocumentTypes` for `public.data`/`public.content` plus `.onOpenURL`), stages them in `Application Support/Ecosys/OutgoingInbox`, and uses the same explicit „Jetzt teilen“ gate before sending; incoming files still require explicit acceptance, quarantine validation and SHA-256 verification before they are published to `Documents/Received Files`. No App Group entitlement or `ecosys://` URL scheme is used. Background and Live Activity behavior are best effort within iOS limits; see [docs/ios-share-sheet-file-transfer.md](docs/ios-share-sheet-file-transfer.md). Windows file transfer is not part of this iOS task.
+Quick checks for the main parts:
+
+```bash
+# Shared Rust core
+cargo test --manifest-path core/Cargo.toml --all-targets
+
+# Website /web Noise module
+cd website/web/tools
+npm install
+npm run build
+npm test
+```
+
+Platform-specific build steps (Windows/.NET, Android/Gradle/NDK, iOS/Xcode) are documented in [CONTRIBUTING.md](CONTRIBUTING.md) and in the [documentation](https://ecosys.devs.surf/). CI runs short test campaigns on relevant pull requests, and weekly/manual fuzzing runs execute longer campaigns for the shared core.
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for branch and commit conventions, build commands, checks before opening a pull request and security expectations. Use the issue templates for bug reports and feature requests. All participants must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+- 🐛 [Report a bug](https://github.com/Tomologaming/ecosys/issues/new?template=bug_report.yml)
+- 💡 [Request a feature](https://github.com/Tomologaming/ecosys/issues/new?template=feature_request.yml)
+- 🔒 [Report a security vulnerability privately](https://github.com/Tomologaming/ecosys/security/advisories/new)
+
+## License
+
+Ecosys is licensed under the [MIT License](LICENSE). The shared Rust core also declares `license = "MIT"` in [`core/Cargo.toml`](core/Cargo.toml). By contributing, you agree that your contributions are licensed under the same terms.

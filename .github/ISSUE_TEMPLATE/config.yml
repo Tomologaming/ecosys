@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://ecosys.devs.surf/
+    about: Read the Ecosys documentation for setup, features, security and platform limits.
+  - name: Website
+    url: https://tomologaming.github.io/ecosys/
+    about: Visit the Ecosys website for an overview, feature status and downloads.
+  - name: Report a security vulnerability privately
+    url: https://github.com/Tomologaming/ecosys/security/advisories/new
+    about: Report vulnerabilities through GitHub Security Advisories. Do not open a public issue.
+  - name: Contributing guidelines
+    url: https://github.com/Tomologaming/ecosys/blob/main/CONTRIBUTING.md
+    about: Read the build, test and pull-request guidelines before submitting changes.

@@ -1,0 +1,97 @@
+name: Bug report
+description: Report a reproducible problem in Ecosys.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please remove private keys,
+        tokens, clipboard text, message contents, file contents and personal data
+        from logs and screenshots.
+
+        **Do not report security vulnerabilities here.** Use the private advisory
+        link in the Security section instead.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Where did the problem happen?
+      options:
+        - Windows client
+        - Android app
+        - iOS / iPadOS app
+        - Web app (/web)
+        - Shared Rust core
+        - Website
+        - Documentation / tooling
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: App version, release/artifact name, branch name or commit hash.
+      placeholder: "e.g. 0.1.0, main @ f1b0783, or CI artifact name"
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection path
+      description: Which transport was involved?
+      options:
+        - Not connection related
+        - Bluetooth RFCOMM
+        - Bluetooth Low Energy (BLE GATT)
+        - WLAN / LAN (TCP port 53318)
+        - NFC
+        - Web Bluetooth (/web)
+        - Unknown
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps. Include device models and whether the devices were paired before.
+      placeholder: |
+        1. Open ...
+        2. Connect ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Add screenshots or a screen recording when helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: Relevant log lines, error messages, crash reports or checksum results. Remove secrets and private content.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed secrets, clipboard text, message contents and private file data from all attachments.
+          required: true
+        - label: This is not a security vulnerability (I will report those privately via SECURITY.md).
+          required: true
