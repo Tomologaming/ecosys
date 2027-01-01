@@ -18,6 +18,10 @@ public sealed class H264FrameDecoder : IDisposable
     private const int MfETransformTypeNotSet = unchecked((int)0xC00D6D60);
     private const int MfETransformStreamChange = unchecked((int)0xC00D6D61);
     private const int MfETransformNeedMoreInput = unchecked((int)0xC00D6D72);
+    private const uint MftOutputFlagProvidesSamples = 0x00000100;
+    private const uint MftOutputFlagCanProvideSamples = 0x00000200;
+    private const int MftMessageNotifyBeginStreaming = 0x10000000;
+    private const int MftMessageNotifyStartOfStream = 0x10000002;
 
     private static readonly Guid CategoryVideoDecoder = new("d6c02d4b-6833-45b4-971a-05a4b04bab91");
     private static readonly Guid MfMediaTypeVideo = new("73646976-0000-0010-8000-00aa00389b71");
@@ -40,6 +44,7 @@ public sealed class H264FrameDecoder : IDisposable
     private bool mfStarted;
     private bool comInitialized;
     private bool disposed;
+    private bool streamingStarted;
 
     public bool IsAvailable => transform is not null;
     public string? LastError { get; private set; }
@@ -101,6 +106,7 @@ public sealed class H264FrameDecoder : IDisposable
         var mft = transform;
         try
         {
+            EnsureStreamingStarted(mft);
             var first = Feed(mft, annexBAccessUnit, timestampMs);
             if (first < 0)
             {
@@ -182,30 +188,43 @@ public sealed class H264FrameDecoder : IDisposable
         var nv12 = new byte[frameBytes];
         for (var guard = 0; guard < 32; guard++)
         {
-            var createHr = NativeMethods.MFCreateSample(out var outputSample);
-            if (createHr < 0 || outputSample is null)
+            // The Windows H.264 decoder MFT allocates its own output samples
+            // (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES). Passing a caller sample to
+            // such an MFT is invalid and makes ProcessOutput fail with
+            // E_INVALIDARG, so only offer a sample when the output stream does
+            // not provide/can provide samples. Always read the sample that the
+            // MFT returns in MFT_OUTPUT_DATA_BUFFER.pSample.
+            IMFSample? offeredSample = null;
+            if (!OutputProvidesSamples(mft, out var requiredBufferBytes))
             {
-                LastError = $"MFCreateSample fehlgeschlagen (0x{createHr:X8}).";
-                return false;
-            }
-            NativeMethods.MFCreateMemoryBuffer((uint)frameBytes, out var outputBuffer);
-            if (outputBuffer is null)
-            {
-                try { Marshal.ReleaseComObject(outputSample); } catch { }
-                LastError = "MFCreateMemoryBuffer fehlgeschlagen.";
-                return false;
-            }
-            try
-            {
-                outputSample.AddBuffer(outputBuffer);
-            }
-            finally
-            {
-                try { Marshal.ReleaseComObject(outputBuffer); } catch { }
+                if (NativeMethods.MFCreateSample(out offeredSample) < 0)
+                    offeredSample = null;
+                var bufferBytes = Math.Max(frameBytes, requiredBufferBytes);
+                if (offeredSample is not null &&
+                    NativeMethods.MFCreateMemoryBuffer((uint)bufferBytes, out var outputBuffer) >= 0 &&
+                    outputBuffer is not null)
+                {
+                    try
+                    {
+                        offeredSample.AddBuffer(outputBuffer);
+                    }
+                    finally
+                    {
+                        try { Marshal.ReleaseComObject(outputBuffer); } catch { }
+                    }
+                }
             }
 
-            var nativeSample = Marshal.GetIUnknownForObject(outputSample);
-            var info = new MftOutputDataBuffer { StreamId = 0, Sample = nativeSample, Status = 0, Events = IntPtr.Zero };
+            var offeredPointer = offeredSample is null
+                ? IntPtr.Zero
+                : Marshal.GetIUnknownForObject(offeredSample);
+            var info = new MftOutputDataBuffer
+            {
+                StreamId = 0,
+                Sample = offeredPointer,
+                Status = 0,
+                Events = IntPtr.Zero
+            };
             int result;
             uint status = 0;
             try
@@ -214,72 +233,135 @@ public sealed class H264FrameDecoder : IDisposable
             }
             catch (Exception ex)
             {
-                try { if (nativeSample != IntPtr.Zero) Marshal.Release(nativeSample); } catch { }
-                try { Marshal.ReleaseComObject(outputSample); } catch { }
+                try { if (offeredPointer != IntPtr.Zero) Marshal.Release(offeredPointer); } catch { }
+                try { if (offeredSample is not null) Marshal.ReleaseComObject(offeredSample); } catch { }
                 LastError = $"ProcessOutput fehlgeschlagen: {ex.Message}";
                 return false;
             }
-            try { if (nativeSample != IntPtr.Zero) Marshal.Release(nativeSample); } catch { }
-            if (info.Sample != IntPtr.Zero && info.Sample != nativeSample)
+            try { if (offeredPointer != IntPtr.Zero) Marshal.Release(offeredPointer); } catch { }
+
+            var returnedSample = offeredSample;
+            IMFSample? mftSample = null;
+            if (info.Sample != IntPtr.Zero && info.Sample != offeredPointer)
             {
-                // The MFT replaced the provided sample with its own.
-                try { Marshal.Release(info.Sample); } catch { }
+                // The MFT replaced the offered sample with its own. The caller
+                // owns the reference in pSample and must release it again.
+                try
+                {
+                    mftSample = (IMFSample)Marshal.GetObjectForIUnknown(info.Sample);
+                    returnedSample = mftSample;
+                }
+                catch
+                {
+                    returnedSample = null;
+                }
+                finally
+                {
+                    try { Marshal.Release(info.Sample); } catch { }
+                }
+            }
+            else if (info.Sample == IntPtr.Zero)
+            {
+                returnedSample = null;
             }
 
-            if (result == MfETransformNeedMoreInput || result == MfEInvalidStreamNumber)
+            try
             {
-                try { Marshal.ReleaseComObject(outputSample); } catch { }
-                return true;
-            }
-            if (result == MfETransformStreamChange || result == MfETransformTypeNotSet)
-            {
-                try { Marshal.ReleaseComObject(outputSample); } catch { }
-                if (!SelectOutputType(mft))
+                if (result == MfETransformNeedMoreInput || result == MfEInvalidStreamNumber)
+                    return true;
+                if (result == MfETransformStreamChange || result == MfETransformTypeNotSet)
                 {
-                    LastError ??= "Der H.264-Decoder lieferte keinen passenden NV12-Ausgabetyp.";
+                    if (!SelectOutputType(mft))
+                    {
+                        LastError ??= "Der H.264-Decoder lieferte keinen passenden NV12-Ausgabetyp.";
+                        return false;
+                    }
+                    streamingStarted = false;
+                    EnsureStreamingStarted(mft);
+                    continue;
+                }
+                if (result < 0)
+                {
+                    LastError = $"H.264-Decoder ProcessOutput fehlgeschlagen (0x{result:X8}).";
                     return false;
                 }
-                continue;
-            }
-            if (result < 0)
-            {
-                try { Marshal.ReleaseComObject(outputSample); } catch { }
-                LastError = $"H.264-Decoder ProcessOutput fehlgeschlagen (0x{result:X8}).";
-                return false;
-            }
 
-            if ((status & MftOutputDataBufferIncomplete) == 0)
-            {
-                var bufferHr = outputSample.ConvertToContiguousBuffer(out var mediaBuffer);
-                if (bufferHr >= 0 && mediaBuffer is not null)
+                if (returnedSample is not null && (info.Status & MftOutputDataBufferIncomplete) == 0)
                 {
-                    try
+                    var bufferHr = returnedSample.ConvertToContiguousBuffer(out var mediaBuffer);
+                    if (bufferHr >= 0 && mediaBuffer is not null)
                     {
-                        if (mediaBuffer.Lock(out var pointer, out _, out var currentLength) >= 0)
+                        try
                         {
-                            try
+                            if (mediaBuffer.Lock(out var pointer, out _, out var currentLength) >= 0)
                             {
-                                if (currentLength >= (uint)frameBytes)
+                                try
                                 {
-                                    Marshal.Copy(pointer, nv12, 0, frameBytes);
-                                    onFrame((byte[])nv12.Clone(), timestampMs);
+                                    if (currentLength >= (uint)frameBytes)
+                                    {
+                                        Marshal.Copy(pointer, nv12, 0, frameBytes);
+                                        onFrame((byte[])nv12.Clone(), timestampMs);
+                                    }
+                                }
+                                finally
+                                {
+                                    mediaBuffer.Unlock();
                                 }
                             }
-                            finally
-                            {
-                                mediaBuffer.Unlock();
-                            }
                         }
-                    }
-                    finally
-                    {
-                        try { Marshal.ReleaseComObject(mediaBuffer); } catch { }
+                        finally
+                        {
+                            try { Marshal.ReleaseComObject(mediaBuffer); } catch { }
+                        }
                     }
                 }
             }
-            try { Marshal.ReleaseComObject(outputSample); } catch { }
+            finally
+            {
+                try { if (mftSample is not null) Marshal.ReleaseComObject(mftSample); } catch { }
+                try { if (offeredSample is not null) Marshal.ReleaseComObject(offeredSample); } catch { }
+            }
         }
         return true;
+    }
+
+    /// <summary>
+    /// Returns true when the decoder allocates its own output samples. In that
+    /// case pSample must be NULL in MFT_OUTPUT_DATA_BUFFER; offering a sample
+    /// to an MFT with MFT_OUTPUT_STREAM_PROVIDES_SAMPLES is an error.
+    /// </summary>
+    private static bool OutputProvidesSamples(IMFTransform mft, out int requiredBufferBytes)
+    {
+        requiredBufferBytes = 0;
+        var size = Marshal.SizeOf<MftOutputStreamInfo>();
+        var pointer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(default(MftOutputStreamInfo), pointer, false);
+            if (mft.GetOutputStreamInfo(0, pointer) < 0)
+                return true;
+            var info = Marshal.PtrToStructure<MftOutputStreamInfo>(pointer);
+            if ((info.Flags & (MftOutputFlagProvidesSamples | MftOutputFlagCanProvideSamples)) != 0)
+                return true;
+            if (info.Size > 0 && info.Size < int.MaxValue)
+                requiredBufferBytes = (int)info.Size;
+            return false;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+        }
+    }
+
+    /// <summary>Sends the optional begin/start streaming notifications once the types are set.</summary>
+    private void EnsureStreamingStarted(IMFTransform mft)
+    {
+        if (streamingStarted)
+            return;
+        var begin = mft.ProcessMessage(MftMessageNotifyBeginStreaming, IntPtr.Zero);
+        var start = mft.ProcessMessage(MftMessageNotifyStartOfStream, IntPtr.Zero);
+        if (begin >= 0 && start >= 0)
+            streamingStarted = true;
     }
 
     private static IMFTransform? CreateDecoder()
@@ -573,6 +655,14 @@ public sealed class H264FrameDecoder : IDisposable
         public IntPtr Sample;
         public int Status;
         public IntPtr Events;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MftOutputStreamInfo
+    {
+        public uint Flags;
+        public uint Size;
+        public uint Alignment;
     }
 
     [ComImport, Guid("2cd2d921-c447-44a7-a13c-4adabfc247e3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
