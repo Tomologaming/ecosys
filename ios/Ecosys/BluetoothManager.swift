@@ -305,6 +305,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     private let maximumQueuedLANWriteBytes = 512 * 1024
     private var bluetoothScanGeneration = 0
     private var networkScanGeneration = 0
+    private var networkSearchAttempted = false
 
     /// The main app uses state restoration identifiers for background BLE.
     /// The Share Extension runs foreground-only and opts out so both processes
@@ -384,9 +385,10 @@ final class BluetoothManager: NSObject, ObservableObject {
         isScanningNetwork = true
         networkScanGeneration += 1
         let generation = networkScanGeneration
+        networkSearchAttempted = true
         lanListener?.start()
         status = "Suche im selben Netzwerk nach Ecosys-Geräten…"
-        scanLAN(generation: generation, allowRetry: true)
+        scanLAN(generation: generation, remainingRounds: 2)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
             self.stopNetworkSearch()
@@ -395,7 +397,11 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     /// Probes the local IPv4 subnet and stores only network results in
     /// `networkDevices`, so Bluetooth results can never leak into this list.
-    private func scanLAN(generation: Int, allowRetry: Bool) {
+    /// The scan is repeated while the ten-second search window is open: the
+    /// first attempt can run while the iOS local-network permission prompt is
+    /// still open (or right before the user allows it), and a device that is
+    /// started later in the window should still be found.
+    private func scanLAN(generation: Int, remainingRounds: Int) {
         LANDiscovery.scan { [weak self] peers in
             guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
             var added = false
@@ -414,12 +420,10 @@ final class BluetoothManager: NSObject, ObservableObject {
             if added {
                 self.status = "\(self.networkDevices.count) Gerät(e) im Netzwerk gefunden"
             }
-            // The first scan can coincide with the iOS local-network permission
-            // prompt. If nothing was found, probe once more while the search runs.
-            if allowRetry && peers.isEmpty {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            if remainingRounds > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     guard let self, self.isScanningNetwork, self.networkScanGeneration == generation else { return }
-                    self.scanLAN(generation: generation, allowRetry: false)
+                    self.scanLAN(generation: generation, remainingRounds: remainingRounds - 1)
                 }
             }
         }
@@ -469,7 +473,9 @@ final class BluetoothManager: NSObject, ObservableObject {
     private func finishSearchStatusIfIdle() {
         guard !isScanningBluetooth, !isScanningNetwork, connected == nil, lanConnection == nil else { return }
         if bluetoothDevices.isEmpty && networkDevices.isEmpty {
-            status = "Keine Ecosys-Geräte gefunden"
+            status = networkSearchAttempted
+                ? "Keine Ecosys-Geräte im Netzwerk gefunden. Prüfe, ob beide Geräte im selben WLAN sind, und ob Ecosys unter Einstellungen › Datenschutz & Sicherheit › Lokales Netzwerk erlaubt ist."
+                : "Keine Ecosys-Geräte gefunden"
         } else if networkDevices.isEmpty {
             status = "\(bluetoothDevices.count) Gerät(e) per Bluetooth gefunden"
         } else if bluetoothDevices.isEmpty {

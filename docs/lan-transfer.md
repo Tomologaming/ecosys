@@ -58,8 +58,13 @@ credit is given because the feature was inspired by that project.
   entries. It connects as the Noise initiator; the ready text reports `Sicheres Verbindung
   über WLAN hergestellt` (or `… über WLAN`). The extension does not listen, so it is never
   shown as a receiver it cannot serve.
-- If the first LAN scan finds nothing (for example because the iOS local-network permission
-  prompt was still open), it is retried once while the ten-second search is active.
+- The subnet scan runs fully asynchronously on one serial queue (no blocked worker
+  threads). While the ten-second search is active it is repeated, so a device that
+  starts later — or a permission prompt answered after the first probe — is still found.
+- Only unicast TCP probes in the local IPv4 `/24` are used: no broadcast, no multicast and
+  no Bonjour. Therefore neither the `com.apple.developer.networking.multicast` entitlement
+  nor `NSBonjourServices` is needed, and the feature works with a free Apple ID
+  (Sideloadly). `NSLocalNetworkUsageDescription` in both Info.plists is sufficient.
 - Incoming progress is refreshed at most ten times per second and outgoing transfer state
   is persisted at most once per second, instead of once per 32 KiB chunk, so fast WLAN
   bursts do not spend the main thread on a view re-render or disk write per chunk.
@@ -68,6 +73,7 @@ credit is given because the feature was inspired by that project.
   app and its listener.
 - Local network access triggers the iOS permission prompt (`NSLocalNetworkUsageDescription`).
   If access is denied, LAN discovery finds nothing and Bluetooth entries keep working.
+  Check the toggle under Settings › Privacy & Security › Local Network.
 
 ## Windows details
 

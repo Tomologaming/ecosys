@@ -1059,7 +1059,7 @@ struct ContentView: View {
                             .foregroundStyle(ink)
                         Text(route == .bluetooth
                              ? "Öffne Ecosys auf dem anderen Gerät und aktiviere Bluetooth. Tippe dann erneut auf „Bluetooth“."
-                             : "Öffne Ecosys auf dem anderen Gerät im selben Netzwerk. Tippe dann erneut auf „Netzwerk“.")
+                             : "Öffne Ecosys auf dem anderen Gerät im selben Netzwerk. Prüfe außerdem in den iOS-Einstellungen unter Datenschutz & Sicherheit › Lokales Netzwerk, ob Ecosys erlaubt ist. Tippe dann erneut auf „Netzwerk“.")
                             .font(EcosysFont.footnote)
                             .foregroundStyle(EcosysTheme.muted)
                             .multilineTextAlignment(.center)

@@ -20,8 +20,8 @@ enum LANProtocol {
     static let maximumProbeRequestBytes = 1024
     static let maximumProbeResponseBytes = 16 * 1024
     static let discoveryRequest = Data("GET /ecosys/info HTTP/1.0\r\nHost: ecosys.local\r\nUser-Agent: Ecosys-LAN/1\r\n\r\n".utf8)
-    static let probeTimeout: TimeInterval = 0.45
-    static let maximumConcurrentProbes = 48
+    static let probeTimeout: TimeInterval = 0.6
+    static let maximumConcurrentProbes = 64
 }
 
 /// Two-byte big-endian length framing for Noise messages on the LAN stream.
@@ -175,9 +175,10 @@ enum LANDeviceInfo {
 }
 
 /// Probes the local IPv4 subnet for Ecosys LAN listeners. The subnet is capped
-/// to the caller's /24 so a scan needs at most 254 short TCP probes. No
-/// multicast, broadcast or Bonjour entitlement is used; local network access
-/// is covered by NSLocalNetworkUsageDescription.
+/// to the caller's /24 so a scan needs at most 254 short unicast TCP probes. No
+/// multicast, broadcast or Bonjour is used, so neither the multicast entitlement
+/// nor NSBonjourServices is needed; local network access is covered by
+/// NSLocalNetworkUsageDescription and works with a free Apple ID.
 enum LANDiscovery {
     static func localSubnetHosts() -> [String] {
         var interfaces: [(name: String, address: String, mask: String)] = []
@@ -206,28 +207,38 @@ enum LANDiscovery {
                 NI_NUMERICHOST
             ) == 0 else { continue }
             let ip = String(cString: hostBuffer)
-            guard let maskAddress = pointer.pointee.ifa_netmask,
-                  maskAddress.pointee.sa_family == UInt8(AF_INET) else { continue }
-            var maskBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(
-                maskAddress,
-                socklen_t(maskAddress.pointee.sa_len),
-                &maskBuffer,
-                socklen_t(maskBuffer.count),
-                nil,
-                0,
-                NI_NUMERICHOST
-            ) == 0 else { continue }
-            let mask = String(cString: maskBuffer)
             if ip.hasPrefix("169.254.") || ip.hasPrefix("127.") { continue }
+            // A missing or unreadable netmask must not drop the Wi-Fi interface.
+            // The scan caps every subnet to /24 anyway, so that is the fallback.
+            var mask = "255.255.255.0"
+            if let maskAddress = pointer.pointee.ifa_netmask,
+               maskAddress.pointee.sa_family == UInt8(AF_INET) {
+                var maskBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(
+                    maskAddress,
+                    socklen_t(maskAddress.pointee.sa_len),
+                    &maskBuffer,
+                    socklen_t(maskBuffer.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                ) == 0 {
+                    let candidate = String(cString: maskBuffer)
+                    if candidate.split(separator: ".").count == 4 {
+                        mask = candidate
+                    }
+                }
+            }
             interfaces.append((name, ip, mask))
         }
 
         let preferred = interfaces.filter { $0.name.hasPrefix("en") }
-        let chosen = preferred.isEmpty ? interfaces : preferred
+        // Prefer Wi-Fi/Ethernet. Without such an interface (Wi-Fi is off and the
+        // phone only has cellular) there is no local network to probe.
+        guard !preferred.isEmpty else { return [] }
         var hosts: [String] = []
         var seen = Set<String>()
-        for iface in chosen.prefix(2) {
+        for iface in preferred.prefix(2) {
             let ipOctets = iface.address.split(separator: ".").compactMap { UInt32($0) }
             let maskOctets = iface.mask.split(separator: ".").compactMap { UInt32($0) }
             guard ipOctets.count == 4, maskOctets.count == 4 else { continue }
@@ -269,76 +280,89 @@ enum LANDiscovery {
             DispatchQueue.main.async { completion([]) }
             return
         }
-        let gate = DispatchSemaphore(value: LANProtocol.maximumConcurrentProbes)
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var found: [LANDiscoveredDevice] = []
-        for host in hosts {
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                gate.wait()
-                defer {
-                    gate.signal()
-                    group.leave()
-                }
-                if let device = probe(host: host, port: nwPort, timeout: timeout) {
-                    lock.lock()
-                    if !found.contains(where: { $0.host == device.host && $0.port == device.port }) {
-                        found.append(device)
-                    }
-                    lock.unlock()
-                }
-            }
-        }
-        group.notify(queue: .main) {
-            lock.lock()
-            let result = found.sorted { lhs, rhs in
-                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-            lock.unlock()
-            completion(result)
+        let session = LANScanSession(hosts: hosts, port: nwPort, timeout: timeout, completion: completion)
+        session.start()
+    }
+}
+
+/// Runs the subnet probes fully asynchronously on one serial queue. An earlier
+/// version blocked a worker thread on a semaphore for every probed host, which
+/// exhausted the dispatch thread pool: the Network.framework callbacks (also
+/// scheduled on the global queue) could not run, and almost every probe timed
+/// out, so no device was ever found even with local network permission granted.
+private final class LANScanSession {
+    private let queue = DispatchQueue(label: "com.tomologaming.ecosys.lan.discovery")
+    private let hosts: [String]
+    private let port: NWEndpoint.Port
+    private let timeout: TimeInterval
+    private let completion: ([LANDiscoveredDevice]) -> Void
+
+    private var nextIndex = 0
+    private var activeProbes = 0
+    private var openConnections: [ObjectIdentifier: NWConnection] = [:]
+    private var pendingTimeouts: [ObjectIdentifier: DispatchWorkItem] = [:]
+    private var found: [LANDiscoveredDevice] = []
+    private var finished = false
+
+    init(hosts: [String], port: NWEndpoint.Port, timeout: TimeInterval, completion: @escaping ([LANDiscoveredDevice]) -> Void) {
+        self.hosts = hosts
+        self.port = port
+        self.timeout = timeout
+        self.completion = completion
+    }
+
+    /// The connection handlers below capture this session strongly, so it
+    /// stays alive until the last probe is finished and `finish()` clears them.
+    func start() {
+        queue.async {
+            self.pump()
         }
     }
 
-    private static func probe(host: String, port: NWEndpoint.Port, timeout: TimeInterval) -> LANDiscoveredDevice? {
-        let semaphore = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var finished = false
-        var result: LANDiscoveredDevice?
+    private func pump() {
+        guard !finished else { return }
+        while activeProbes < LANProtocol.maximumConcurrentProbes, nextIndex < hosts.count {
+            let host = hosts[nextIndex]
+            nextIndex += 1
+            activeProbes += 1
+            startProbe(host: host)
+        }
+        if activeProbes == 0 && nextIndex >= hosts.count {
+            finish()
+        }
+    }
+
+    private func startProbe(host: String) {
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        let key = ObjectIdentifier(connection)
+        openConnections[key] = connection
+
+        let deadline = DispatchWorkItem {
+            self.completeProbe(key: key, connection: connection, device: nil)
+        }
+        pendingTimeouts[key] = deadline
+        queue.asyncAfter(deadline: .now() + timeout, execute: deadline)
+
         var buffer = Data()
 
-        func complete(_ device: LANDiscoveredDevice?) {
-            lock.lock()
-            if finished {
-                lock.unlock()
-                return
-            }
-            finished = true
-            result = device
-            lock.unlock()
-            semaphore.signal()
-        }
-
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
-
-        func receive() {
+        func receiveMore() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
                 if let data {
                     buffer.append(data)
                 }
                 if buffer.count > LANProtocol.maximumProbeResponseBytes {
-                    complete(nil)
+                    self.completeProbe(key: key, connection: connection, device: nil)
                     return
                 }
                 if let device = LANDeviceInfo.parseInfoResponse(buffer, host: host) {
-                    complete(device)
+                    self.completeProbe(key: key, connection: connection, device: device)
                     return
                 }
                 if isComplete || error != nil {
-                    complete(nil)
+                    self.completeProbe(key: key, connection: connection, device: nil)
                     return
                 }
-                receive()
+                receiveMore()
             }
         }
 
@@ -347,29 +371,51 @@ enum LANDiscovery {
             case .ready:
                 connection.send(content: LANProtocol.discoveryRequest, completion: .contentProcessed { error in
                     if error != nil {
-                        complete(nil)
-                        return
+                        self.completeProbe(key: key, connection: connection, device: nil)
+                    } else {
+                        receiveMore()
                     }
-                    receive()
                 })
             case .failed, .cancelled:
-                complete(nil)
+                self.completeProbe(key: key, connection: connection, device: nil)
             default:
                 break
             }
         }
-        connection.start(queue: DispatchQueue.global(qos: .userInitiated))
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout + 0.15) {
-            complete(nil)
-        }
-        let waitResult = semaphore.wait(timeout: .now() + timeout + 0.4)
+        connection.start(queue: queue)
+    }
+
+    private func completeProbe(key: ObjectIdentifier, connection: NWConnection, device: LANDiscoveredDevice?) {
+        // Ignores duplicate completions from timeout, state change and receive.
+        guard openConnections.removeValue(forKey: key) != nil else { return }
+        pendingTimeouts.removeValue(forKey: key)?.cancel()
         connection.stateUpdateHandler = nil
         connection.cancel()
-        guard waitResult == .success else { return nil }
-        lock.lock()
-        let device = result
-        lock.unlock()
-        return device
+        if let device, !found.contains(where: { $0.host == device.host && $0.port == device.port }) {
+            found.append(device)
+        }
+        activeProbes -= 1
+        pump()
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        for connection in openConnections.values {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
+        openConnections.removeAll()
+        for work in pendingTimeouts.values {
+            work.cancel()
+        }
+        pendingTimeouts.removeAll()
+        let result = found.sorted { lhs, rhs in
+            lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        DispatchQueue.main.async {
+            self.completion(result)
+        }
     }
 }
 
