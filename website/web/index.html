@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#07140f">
-<meta name="description" content="ecosys /web: Dateien im Browser per Web Bluetooth verschlüsselt an ein Ecosys-Gerät senden. Noise-XX-Handshake mit SAS-Code, kein Upload, kein Konto.">
-<title>ecosys /web — Dateien verschlüsselt per Bluetooth senden</title>
+<meta name="description" content="ecosys /web: Dateien im Browser per Web Bluetooth verschlüsselt an ein Ecosys-Gerät senden und von Windows oder iPhone empfangen. Noise-XX-Handshake mit SAS-Code, signierte SHA-256-Prüfung, kein Upload, kein Konto.">
+<title>ecosys /web — Dateien verschlüsselt per Bluetooth senden und empfangen</title>
 <link rel="icon" href="../favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
-<meta property="og:title" content="ecosys /web — Dateien verschlüsselt per Bluetooth senden">
-<meta property="og:description" content="Dateien im Browser auswählen und nach geprüftem Noise-XX-Handshake mit SAS-Code verschlüsselt an ein Ecosys-Gerät senden.">
+<meta property="og:title" content="ecosys /web — Dateien verschlüsselt per Bluetooth senden und empfangen">
+<meta property="og:description" content="Dateien im Browser per Web Bluetooth verschlüsselt an ein Ecosys-Gerät senden oder von Windows/iPhone empfangen – mit Noise XX, SAS-Code und signierter SHA-256-Prüfung.">
 <meta property="og:type" content="website">
 <style>
 :root{
@@ -219,6 +219,20 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
 .file-state{font-size:10.5px;color:var(--dim);margin-top:2px}
 .file-state.sent{color:var(--mint)}
 .file-state.error{color:var(--coral)}
+.mode-switch{display:inline-flex;gap:4px;padding:4px;border-radius:12px;border:1px solid var(--line);background:rgba(5,16,12,.4);margin-bottom:16px}
+.mode-switch button{border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:700;padding:8px 14px;border-radius:9px}
+.mode-switch button.active{color:#04140d;background:linear-gradient(135deg,var(--mint),var(--lime))}
+.mode-switch button:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.receive-empty{border-top:1px solid var(--line);padding:15px 0 2px;color:var(--dim);font-size:12px}
+.incoming-offer{border:1px solid rgba(61,220,151,.28);background:rgba(5,16,12,.4);border-radius:13px;padding:14px;margin-bottom:14px}
+.incoming-head{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:11px;color:var(--muted)}
+.incoming-badge{color:var(--mint);font-weight:700;letter-spacing:.6px;font-size:10.5px}
+.incoming-name{font-size:14px;font-weight:700;margin-top:8px;overflow-wrap:anywhere}
+.incoming-detail{font-size:11.5px;color:var(--muted);margin-top:5px;line-height:1.55}
+.incoming-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px}
+.received-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;align-items:center}
+.received-row .save-incoming{padding:9px 12px;min-height:38px}
+@media(max-width:680px){.received-row{grid-template-columns:1fr}.received-row .save-incoming{width:100%}}
 
 @media(max-width:940px){
   .hero{grid-template-columns:1fr}
@@ -273,12 +287,13 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
   <section class="hero" aria-labelledby="heroTitle">
     <div>
       <span class="eyebrow">ecosys /web · Browser-App</span>
-      <h1 id="heroTitle">Dateien auswählen.<br><em>Verschlüsselt senden.</em></h1>
-      <p>Wähle Dateien auf diesem Gerät aus und verbinde dich per Bluetooth mit einem Ecosys-Gerät. Der Browser führt denselben Noise-XX-Handshake wie die Apps aus, zeigt dir den SAS-Code und sendet erst nach deiner Bestätigung verschlüsselte Dateien. Alles bleibt lokal im Browser — kein Upload, kein Konto.</p>
+      <h1 id="heroTitle">Dateien auswählen.<br><em>Verschlüsselt senden &amp; empfangen.</em></h1>
+      <p>Wähle Dateien auf diesem Gerät aus und verbinde dich per Bluetooth mit einem Ecosys-Gerät – oder lass dir Dateien von Windows oder iPhone schicken. Der Browser führt denselben Noise-XX-Handshake wie die Apps aus, zeigt dir den SAS-Code zur Bestätigung und prüft jede Datei per signierter SHA-256-Prüfsumme. Alles bleibt lokal im Browser — kein Upload, kein Konto.</p>
       <div class="hero-points">
-        <span class="pill"><i></i>Dateiauswahl lokal</span>
+        <span class="pill"><i></i>Senden und Empfangen lokal</span>
         <span class="pill"><i></i>Kein Upload, kein Konto</span>
         <span class="pill"><i></i>Noise XX mit SAS-Code im Browser</span>
+        <span class="pill"><i></i>Signierte SHA-256-Prüfung</span>
       </div>
     </div>
     <div class="flow" aria-hidden="true">
@@ -300,12 +315,17 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
     <section class="panel transfer" aria-labelledby="sendTitle">
       <div class="panel-head">
         <div>
-          <h2 id="sendTitle">Dateien verschlüsselt senden</h2>
-          <p>Wähle Dateien aus. Sie verlassen dein Gerät nur verschlüsselt über eine bestätigte Noise-XX-Sitzung an das verbundene Ecosys-Gerät.</p>
+          <h2 id="sendTitle">Dateien verschlüsselt senden und empfangen</h2>
+          <p>Wähle zwischen Senden und Empfangen. Dateien laufen nur verschlüsselt über eine bestätigte Noise-XX-Sitzung mit SAS-Code und signierter SHA-256-Prüfung.</p>
         </div>
         <div class="badge" aria-live="polite"><b id="queueCount">0 Dateien</b> · <span id="queueSize">0 B</span></div>
       </div>
+      <div class="mode-switch" role="tablist" aria-label="Modus wählen">
+        <button id="modeSend" type="button" role="tab" aria-selected="true" aria-controls="sendPanel">Senden</button>
+        <button id="modeReceive" type="button" role="tab" aria-selected="false" aria-controls="receivePanel">Empfangen</button>
+      </div>
       <div id="browserBanner" class="browser-banner" role="status"></div>
+      <div id="sendPanel" role="tabpanel" aria-labelledby="modeSend">
       <label class="dropzone" id="dropzone" for="filePicker" tabindex="0" role="button" aria-label="Dateien auswählen oder hier ablegen">
         <input class="sr-only" type="file" id="filePicker" multiple>
         <span class="inner">
@@ -340,6 +360,26 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
         <div class="status-row"><span id="transferText" aria-live="polite">Bereit.</span><button class="link-btn" id="cancelTransfer" type="button" hidden>Abbrechen</button></div>
       </div>
       <p id="sendHint" style="margin:10px 0 0;color:var(--dim);font-size:11.5px">Senden ist nur nach authentifizierter Noise-XX-Sitzung und bestätigtem SAS-Code möglich. Es gibt keinen Klartext-Fallback.</p>
+      </div>
+      <div id="receivePanel" role="tabpanel" aria-labelledby="modeReceive" hidden>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:12.5px;line-height:1.6">Öffne auf dem Ecosys-Gerät (Windows oder iPhone) den Bereich <strong>Browser</strong> und wähle <strong>Datei an Browser senden</strong>. Der Browser nimmt keine Datei still an: Jedes Angebot bekommt einen Annehmen-/Ablehnen-Schritt. Nach der Prüfung speicherst du die Datei über den normalen Browser-Download.</p>
+        <div class="receive-empty" id="incomingEmpty">Noch kein eingehendes Dateiangebot. Verbinde dich zuerst per Bluetooth und bestätige den SAS-Code auf beiden Seiten.</div>
+        <div class="incoming-offer" id="incomingOffer" hidden aria-live="polite">
+          <div class="incoming-head"><span class="incoming-badge">EINGEHENDES DATEIANGEBOT</span><span id="incomingSize">0 B</span></div>
+          <div class="incoming-name" id="incomingName">—</div>
+          <div class="incoming-detail" id="incomingDetail"></div>
+          <div class="incoming-actions">
+            <button class="btn btn-secondary" id="rejectOffer" type="button">Ablehnen</button>
+            <button class="btn btn-primary" id="acceptOffer" type="button">Annehmen und empfangen</button>
+          </div>
+          <div class="transfer-status" id="incomingProgress" hidden>
+            <div class="progress" role="progressbar" aria-label="Empfangsfortschritt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="incomingProgressBarWrap"><i id="incomingProgressBar"></i></div>
+            <div class="status-row"><span id="incomingProgressText" aria-live="polite">Bereit.</span></div>
+          </div>
+        </div>
+        <div class="queue-head"><h3>Empfangene Dateien</h3></div>
+        <div class="queue" id="receivedList" aria-live="polite"><div class="empty-queue">Noch keine Dateien empfangen.</div></div>
+      </div>
     </section>
 
     <aside class="side" aria-label="Verbindung und Plattformen">
@@ -394,8 +434,8 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
           <span class="feature-ic" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M4 7.5V6a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 10v6m0 0-2.4-2.4M12 16l2.4-2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="status now">Im Browser verfügbar</span>
         </div>
-        <h3>Dateiübertragung</h3>
-        <p>Im Browser sendest du Dateien per Web Bluetooth an ein Ecosys-Gerät mit BLE-Empfänger (Windows oder iPhone/iPad). Der Browser führt den Noise-XX-Handshake aus, zeigt den SAS-Code zur Bestätigung auf beiden Seiten und sendet jede Datei in verschlüsselten 32-KiB-Blöcken mit SHA-256-Prüfung. Größe: höchstens 100 MiB pro Datei. Android nutzt RFCOMM und ist per Web Bluetooth nicht erreichbar; Tests auf echten Geräten stehen noch aus.</p>
+        <h3>Dateiübertragung in beide Richtungen</h3>
+        <p>Im Browser sendest du Dateien per Web Bluetooth an ein Ecosys-Gerät mit BLE-Empfänger (Windows oder iPhone/iPad) und empfängst Dateien von Windows oder iPhone. Der Browser führt den Noise-XX-Handshake aus, zeigt den SAS-Code zur Bestätigung auf beiden Seiten, prüft jede Datei per SHA-256 und gebundener Gerätesignatur und überträgt in verschlüsselten 32-KiB-Blöcken. Eingehende Angebote musst du im Browser ausdrücklich annehmen; gespeichert wird über den normalen Browser-Download. Größe: höchstens 100 MiB pro Datei. Android nutzt RFCOMM und ist per Web Bluetooth nicht erreichbar; Tests auf echten Geräten stehen noch aus.</p>
       </article>
       <article class="feature">
         <div class="feature-top">
@@ -455,13 +495,13 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
       <button class="icon-btn" id="closeHelp" type="button" aria-label="Dialog schließen">×</button>
     </div>
     <div class="dialog-label">Windows</div>
-    <p>Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen und eine Bluetooth-Verbindung aufbauen. Nach dem Noise-XX-Handshake und dem Vergleich des SAS-Codes auf beiden Geräten sendet der Browser die ausgewählten Dateien verschlüsselt an die Windows-App.</p>
+    <p>Chromium-Browser mit HTTPS können den Ecosys-BLE-Dienst auswählen und eine Bluetooth-Verbindung aufbauen. Nach dem Noise-XX-Handshake und dem Vergleich des SAS-Codes auf beiden Geräten sendet der Browser die ausgewählten Dateien verschlüsselt an die Windows-App – oder die Windows-App sendet über „Browser → Datei an Browser senden“ verschlüsselt an den Browser.</p>
     <div class="dialog-label">Android</div>
     <p>Die Android-App nutzt Bluetooth Classic (RFCOMM). Web Bluetooth spricht BLE und erreicht die Android-App daher nicht. Der sichere Transfer zwischen Android und Windows läuft in den nativen Apps.</p>
     <div class="dialog-label">iPhone / iPad</div>
-    <p>Safari stellt Websites kein Web Bluetooth bereit. Ein iPhone oder iPad mit aktiver Ecosys-App kann als BLE-Gerät aber von einem Chromium-Browser auf einem anderen Gerät angesprochen werden. Im Safari selbst bleibt nur „Mit iOS teilen“, um Dateien an die Ecosys-App zu übergeben.</p>
+    <p>Safari stellt Websites kein Web Bluetooth bereit. Ein iPhone oder iPad mit aktiver Ecosys-App kann als BLE-Gerät aber von einem Chromium-Browser auf einem anderen Gerät angesprochen werden – zum Senden an das iPhone und zum Empfangen von dort über „Browser → An Browser senden“. Im Safari selbst bleibt nur „Mit iOS teilen“, um Dateien an die Ecosys-App zu übergeben; direkter Empfang im iPhone-Browser ist nicht möglich.</p>
     <div class="dialog-label">Sicherheitsgrenze</div>
-    <p>Vor der Freigabe muss der Noise-XX-Handshake abgeschlossen und der SAS-Code auf beiden Seiten gleich sein. Ohne bestätigte Sitzung sendet der Browser nichts; bei Fehlern wird die Verbindung beendet, es gibt keinen Klartext-Fallback. Die Browser-Identität existiert nur im Speicher dieser Verbindung. Deine Dateiauswahl bleibt lokal; es werden keine Dateien an einen Webserver gesendet.</p>
+    <p>Vor der Freigabe muss der Noise-XX-Handshake abgeschlossen und der SAS-Code auf beiden Seiten gleich sein. Ohne bestätigte Sitzung sendet oder empfängt der Browser nichts; eingehende Dateiangebote werden nie still angenommen. Jede SHA-256-Prüfsumme ist mit dem angekündigten Geräteschlüssel signiert und wird im Browser vor der Freigabe geprüft; bei Fehlern wird die Verbindung beendet, es gibt keinen Klartext-Fallback. Die Browser-Identität existiert nur im Speicher dieser Verbindung. Deine Dateiauswahl bleibt lokal; es werden keine Dateien an einen Webserver gesendet.</p>
     <div class="dialog-label">Dokumentation</div>
     <p>Die Dokumentation steht unter <a href="https://ecosys.devs.surf/de" rel="noopener">ecosys.devs.surf/de</a> (Deutsch) und <a href="https://ecosys.devs.surf/en" rel="noopener">ecosys.devs.surf/en</a> (Englisch). Der Quelltext der Doku liegt im Repository unter <code>de/</code> und <code>en/</code>.</p>
     <div class="dialog-actions">

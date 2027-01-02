@@ -989,6 +989,16 @@ public sealed class BluetoothTransport : ITransport
         return hosts;
     }
 
+    /// <summary>
+    /// Starts the BLE GATT peripheral (and its advertisement) without running a
+    /// device scan, so a browser on /web can connect to this PC directly.
+    /// </summary>
+    public async Task EnsureBleAdvertisingAsync(CancellationToken cancellationToken = default)
+    {
+        running = true;
+        await EnsureGattServerAsync().ConfigureAwait(false);
+    }
+
     /// <summary>Scans exactly one path. Bluetooth and network results are never mixed.</summary>
     public Task<IReadOnlyList<BluetoothDeviceInfo>> ScanAsync(TransportKind path, CancellationToken cancellationToken = default) =>
         path == TransportKind.Network

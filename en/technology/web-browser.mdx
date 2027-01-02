@@ -1,0 +1,44 @@
+---
+title: "Browser app /web: sending and receiving"
+description: "Send files end-to-end encrypted from the browser to an Ecosys device and receive files from Windows or iPhone over Web Bluetooth."
+---
+The page at [ecosys.devs.surf/web](https://ecosys.devs.surf/web/) is a web app that runs without installation or an account. It can **send and receive** files over Web Bluetooth. Everything stays local in the browser; there is no upload, no cloud and no plaintext fallback. The page loads no third-party scripts or fonts.
+
+## Requirements
+- **Browser:** Chromium with Web Bluetooth (Chrome or Edge) over HTTPS. iOS Safari does not support Web Bluetooth and cannot send or receive directly.
+- **Device:** Ecosys app on Windows or iPhone/iPad, open and in the foreground. The device exposes the Ecosys BLE service as a peripheral.
+- The Android app uses Bluetooth Classic (RFCOMM) and has no BLE peripheral role. It is not reachable through `/web`.
+- Per file at most 100 MiB, at most 3,200 chunks of 32 KiB each.
+
+## Sending
+1. Open `/web`, stay in **Senden** mode and select or drop files.
+2. Choose **Bluetooth-Gerät suchen** and pick the Windows PC or iPhone in the browser dialog.
+3. The browser performs the Noise XX handshake and shows the same eight-digit SAS code as the app. Compare the code and confirm it locally on both sides.
+4. Only after successful SAS confirmation press **Senden**. Every file is sent as a signed `file.offer` with SHA-256, signature and device key, explicitly accepted by the device and acknowledged chunk by chunk.
+
+## Receiving
+1. Open the **Browser** section in the native app. It explains what to do in the browser.
+2. Switch `/web` to **Empfangen** and connect to the PC or iPhone. Compare and confirm the SAS code on both sides again.
+3. Choose **Datei an Browser senden** (Windows) or **An Browser senden** (iOS) in the app and pick a file.
+4. The browser shows the offer and never accepts silently: choose **Annehmen** or **Ablehnen**.
+5. While chunks arrive the browser shows progress and state. After the last chunk it verifies size and SHA-256 itself and checks the signing key against the connected device's `device.announce` message.
+6. Only after successful verification the **Speichern** button appears. It triggers the normal browser download. Nothing is written to disk before that click.
+
+## Security
+- **Noise XX** (`Noise_XX_25519_ChaChaPoly_BLAKE2s`) with a visibly shown SAS code, confirmed locally on both sides.
+- **Encrypted mutual confirmation** (`CONFIRM_PAIR`) before any application message; there is no plaintext fallback.
+- **Signed file checksums:** Every offer carries `signer` and an Ed25519 signature over transfer ID, file name, size, chunk count and SHA-256. The browser requires the signing key to match the authenticated device from `device.announce`. Invalid or unbound offers are rejected. Details: [Client integrity and signed files](/en/security/client-integrity).
+- **Key storage:** The browser has no protected OS key store. Noise identity and signing key are created in memory per connection and are not persisted. Each browser connection therefore looks like a new device to the peer and always requires the SAS comparison.
+- **Memory:** Received data stays in memory until it is saved or the connection ends. On failure, cancel or disconnect the buffer is discarded.
+
+## Platform limits
+- The browser is always the BLE central and cannot advertise itself. The native app must stay open and the browser must initiate the connection.
+- The apps do not list browsers as normal devices; they show a separate **Browser** section with instructions.
+- Android ↔ browser is not possible. iOS Safari cannot receive directly, but a Chromium browser on another device can connect to the iPhone app.
+- Physical-device validation (Windows 11, iPhone, Chromium browser) and an independent security audit are still outstanding.
+
+## Further documentation
+- [Protocol specification](/en/technology/protocol)
+- [Architecture](/en/technology/architecture)
+- [Client integrity and signed files](/en/security/client-integrity)
+- [Repository details: docs/web-browser-transfer.md](https://github.com/Tomologaming/ecosys/blob/main/docs/web-browser-transfer.md)

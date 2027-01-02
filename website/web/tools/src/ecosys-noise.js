@@ -1288,6 +1288,39 @@ export function base64Encode(input) {
   return output;
 }
 
+/** Strict RFC 4648 Base64 decoding with padding, identical to the Rust decoder. */
+export function base64Decode(text) {
+  if (typeof text !== 'string' || text.length === 0 || text.length % 4 !== 0
+    || !/^[A-Za-z0-9+/]+={0,2}$/.test(text)) {
+    throw new NoiseError('Invalid base64 data.', 'invalid_message');
+  }
+  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;
+  const clean = padding ? text.slice(0, -padding) : text;
+  if (clean.includes('=')) throw new NoiseError('Invalid base64 padding.', 'invalid_message');
+  const reverse = new Map();
+  for (let i = 0; i < BASE64_TABLE.length; i++) reverse.set(BASE64_TABLE[i], i);
+  const output = new Uint8Array((clean.length * 3) / 4);
+  let out = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const a = reverse.get(clean[i]);
+    const b = reverse.get(clean[i + 1]);
+    const c = i + 2 < clean.length ? reverse.get(clean[i + 2]) : 0;
+    const d = i + 3 < clean.length ? reverse.get(clean[i + 3]) : 0;
+    if (a === undefined || b === undefined || c === undefined || d === undefined) {
+      throw new NoiseError('Invalid base64 data.', 'invalid_message');
+    }
+    const triple = (a << 18) | (b << 12) | ((c || 0) << 6) | (d || 0);
+    output[out++] = (triple >>> 16) & 0xff;
+    if (i + 2 < clean.length) output[out++] = (triple >>> 8) & 0xff;
+    if (i + 3 < clean.length) output[out++] = triple & 0xff;
+  }
+  const result = output.subarray(0, out);
+  if (base64Encode(result) !== text) {
+    throw new NoiseError('Non-canonical base64 data.', 'invalid_message');
+  }
+  return result;
+}
+
 export function encodeHello(localPublicKey, { deviceName = 'ecosys web', platform = 'web', capabilities = ['hello', 'device.announce', 'file.offer', 'file.ack', 'file.finish'] } = {}, options) {
   return encodeEnvelope('hello', { deviceName, platform, capabilities }, localPublicKey, options);
 }
@@ -1410,6 +1443,7 @@ export default {
   parseEnvelope,
   encodeEnvelope,
   base64Encode,
+  base64Decode,
   encodeHello,
   encodeDeviceAnnounce,
   encodeFileOffer,

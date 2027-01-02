@@ -62,6 +62,7 @@ struct ContentView: View {
     @State private var deviceSearchHint: String?
     @State private var isDevicePickerPresented = false
     @State private var isFileImporterPresented = false
+    @State private var isBrowserFileImporterPresented = false
     @State private var isOfflineManifestImporterPresented = false
     @State private var isOfflineFileImporterPresented = false
     @State private var pendingOfflineManifestURL: URL?
@@ -145,6 +146,12 @@ struct ContentView: View {
             onCompletion: handleFileSelection
         )
         .fileImporter(
+            isPresented: $isBrowserFileImporterPresented,
+            allowedContentTypes: [.data, .content],
+            allowsMultipleSelection: true,
+            onCompletion: handleBrowserFileSelection
+        )
+        .fileImporter(
             isPresented: $isOfflineManifestImporterPresented,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
@@ -205,6 +212,7 @@ struct ContentView: View {
         }
         switch activeArea {
         case .files:
+            browserSendSection
             TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
             fileSendSection
         case .clipboard:
@@ -219,6 +227,7 @@ struct ContentView: View {
             if !transferCoordinator.isTransferFlowActive {
                 nearbySection
             }
+            browserSendSection
             securityCard
             clientIntegritySection
             deviceCard
@@ -631,7 +640,7 @@ struct ContentView: View {
                 }
 
                 EcosysSectionLabel("BEKANNTE GERÄTE")
-                if bluetooth.knownPeers.isEmpty {
+                if bluetooth.nonBrowserKnownPeers.isEmpty {
                     Text("Noch keine Geräte bekannt. Nutze „Neues Gerät suchen“, um ein Gerät zu finden und sicher zu koppeln.")
                         .font(EcosysFont.footnote)
                         .foregroundStyle(EcosysTheme.muted)
@@ -640,7 +649,7 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
                 } else {
-                    ForEach(bluetooth.knownPeers) { peer in
+                    ForEach(bluetooth.nonBrowserKnownPeers) { peer in
                         devicePickerRow(
                             name: peer.name,
                             detail: "\(platformLabel(peer.platform)) · zuletzt \(KnownPeers.describeLastSeen(now: KnownPeers.now(), lastSeen: peer.lastSeen))",
@@ -929,6 +938,379 @@ struct ContentView: View {
                 return
             }
             fileSelectionError = error.localizedDescription
+        }
+    }
+
+    private func handleBrowserFileSelection(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            fileSelectionError = nil
+            tapHaptic()
+            transferCoordinator.prepareBrowserFiles(urls)
+        case .failure(let error):
+            let nsError = error as NSError
+            if (nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError) || error is CancellationError {
+                return
+            }
+            fileSelectionError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Browser (dedicated target, never part of the normal device list)
+
+    private var browserSendSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysSectionLabel("BROWSER")
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    EcosysIconTile(
+                        symbol: "globe",
+                        tone: bluetooth.isBrowserPeerAuthenticated ? .success : .accent,
+                        size: 44
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("An Browser senden")
+                            .font(EcosysFont.bodyStrong)
+                            .foregroundStyle(ink)
+                        Text("Browser erscheinen getrennt von normalen Geräten.")
+                            .font(EcosysFont.caption)
+                            .foregroundStyle(EcosysTheme.muted)
+                    }
+                }
+
+                browserStep(1, "Lass Ecosys auf diesem iPhone im Vordergrund geöffnet.")
+                browserStep(2, "Öffne https://ecosys.devs.surf/web/ in Chrome oder Edge auf einem Computer oder Android-Handy und wechsle zu „Empfangen“.")
+                browserStep(3, "Wähle dieses iPhone im Bluetooth-Dialog und vergleiche den SAS-Code auf beiden Geräten. Bestätige ihn auf beiden Seiten.")
+                browserStep(4, "Wähle hier Dateien und tippe dann auf „An Browser senden“.")
+
+                Text("Der Browser braucht Web Bluetooth (Chromium). Safari auf dem iPhone/iPad unterstützt kein Web Bluetooth und kann nicht direkt empfangen.")
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let code = bluetooth.pendingPairingCode {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Sicherheitscode vergleichen")
+                            .font(EcosysFont.footnoteStrong)
+                            .foregroundStyle(ink)
+                        Text(code)
+                            .font(EcosysFont.code)
+                            .tracking(3)
+                            .monospacedDigit()
+                            .foregroundStyle(blue)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                            }
+                            .accessibilityLabel("Sicherheitscode \(code)")
+                        HStack(spacing: 10) {
+                            Button {
+                                tapHaptic()
+                                browserRejectSas()
+                            } label: {
+                                Text("Ablehnen")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: 14))
+                            Button {
+                                tapHaptic()
+                                browserConfirmSas()
+                            } label: {
+                                Text("Code stimmt überein")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 14))
+                        }
+                    }
+                    .padding(12)
+                    .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(EcosysTheme.line, lineWidth: 1)
+                    }
+                }
+
+                EcosysBanner(
+                    text: browserStatusText,
+                    symbol: bluetooth.isBrowserPeerAuthenticated ? "checkmark.shield.fill" : "globe",
+                    tone: browserStatusTone
+                )
+
+                if transferCoordinator.isBrowserTarget, let manifest = transferCoordinator.manifest {
+                    browserProgressContent(manifest)
+                } else {
+                    Button {
+                        tapHaptic()
+                        fileSelectionError = nil
+                        isBrowserFileImporterPresented = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder.fill.badge.plus")
+                            Text("Dateien für Browser auswählen")
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(EcosysFont.captionStrong)
+                        }
+                    }
+                    .buttonStyle(EcosysPrimaryButtonStyle())
+                    .disabled(isFileSendBusy)
+                    .accessibilityHint("Öffnet die Dateiauswahl für eine verschlüsselte Übertragung an den Browser. Gesendet wird erst nach deinem Tipp auf „An Browser senden“.")
+
+                    if let message = fileSelectionError ?? transferCoordinator.prepareError {
+                        EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                    }
+                }
+            }
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bluetooth.pendingPairingCode)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bluetooth.isBrowserPeerAuthenticated)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: transferCoordinator.state)
+        }
+    }
+
+    private func browserStep(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Text("\(number)")
+                .font(EcosysFont.captionStrong.monospacedDigit())
+                .foregroundStyle(EcosysTheme.accent)
+                .frame(width: 20, height: 20)
+                .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: Circle())
+                .accessibilityHidden(true)
+            Text(text)
+                .font(EcosysFont.footnote)
+                .foregroundStyle(EcosysTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var browserStatusText: String {
+        if bluetooth.isBrowserPeerAuthenticated {
+            return "Sicher mit Browser verbunden (Noise XX · SAS bestätigt)."
+        }
+        if bluetooth.pendingPairingCode != nil {
+            return "SAS-Code auf beiden Geräten vergleichen und bestätigen."
+        }
+        if bluetooth.isTransportConnected {
+            return bluetooth.authenticatedPeerPlatform == nil
+                ? "Verbindung im Aufbau. Warte auf die authentifizierte Browser-Anmeldung …"
+                : "Das verbundene Gerät ist kein Browser. Trenne es, um an einen Browser zu senden."
+        }
+        return "Warte auf Browser: Ecosys ist als BLE-Gerät sichtbar, solange die App im Vordergrund ist."
+    }
+
+    private var browserStatusTone: EcosysTone {
+        if bluetooth.isBrowserPeerAuthenticated { return .success }
+        if bluetooth.pendingPairingCode != nil || bluetooth.isTransportConnected { return .warning }
+        return .accent
+    }
+
+    private func browserConfirmSas() {
+        if case .awaitingSAS = transferCoordinator.state {
+            transferCoordinator.confirmSAS()
+        } else {
+            bluetooth.confirmPairing()
+        }
+    }
+
+    private func browserRejectSas() {
+        if case .awaitingSAS = transferCoordinator.state {
+            transferCoordinator.rejectSAS()
+        } else {
+            bluetooth.rejectPairing()
+            bluetooth.disconnect()
+        }
+    }
+
+    @ViewBuilder
+    private func browserProgressContent(_ manifest: ShareHandoffManifest) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(manifest.items.indices, id: \.self) { index in
+                let item = manifest.items[index]
+                let progress = index < transferCoordinator.itemProgress.count
+                    ? transferCoordinator.itemProgress[index]
+                    : TransferItemProgress(id: item.id, fileName: item.fileName, byteCount: item.byteCount, state: .pending)
+                HStack(spacing: 8) {
+                    Image(systemName: itemSymbol(progress.state))
+                        .foregroundStyle(itemTone(progress.state).foreground)
+                        .accessibilityHidden(true)
+                    Text(item.fileName)
+                        .font(EcosysFont.footnoteStrong)
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(itemStateLabel(progress.state))
+                        .font(EcosysFont.captionStrong)
+                        .foregroundStyle(itemTone(progress.state).foreground)
+                }
+            }
+
+            if transferCoordinator.state == .transferring {
+                ProgressView(value: transferCoordinator.overallProgress)
+                    .progressViewStyle(.linear)
+                    .tint(blue)
+                HStack {
+                    Text("\(transferCoordinator.percent) % · \(coordinatorDetail)")
+                        .font(EcosysFont.caption)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            } else if let detail = transferCoordinator.detailText, !detail.isEmpty {
+                Text(detail)
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            switch transferCoordinator.state {
+            case .authenticated:
+                Button {
+                    tapHaptic()
+                    transferCoordinator.beginBrowserSend()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "paperplane.fill")
+                        Text("An Browser senden")
+                        Spacer(minLength: 0)
+                        Image(systemName: "lock.fill")
+                            .font(EcosysFont.captionStrong)
+                    }
+                    .font(EcosysFont.buttonLarge)
+                }
+                .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 18))
+                .disabled(!bluetooth.isBrowserPeerAuthenticated || !bluetooth.canSend)
+                .accessibilityHint("Startet die verschlüsselte Dateiübertragung an den verbundenen Browser.")
+            case .completed:
+                EcosysBanner(text: "Der Browser hat den Empfang bestätigt und die Datei per SHA-256 geprüft.", symbol: "checkmark.shield.fill", tone: .success)
+                Button {
+                    tapHaptic()
+                    transferCoordinator.dismissFinishedTransfer()
+                } label: {
+                    Text("Schließen")
+                }
+                .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: ink))
+            case .failed(let message):
+                EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                if transferCoordinator.canRetry {
+                    HStack(spacing: 10) {
+                        Button {
+                            tapHaptic()
+                            transferCoordinator.retryTransfer()
+                        } label: {
+                            Text("Erneut versuchen")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: blue))
+                        Button {
+                            tapHaptic()
+                            transferCoordinator.cancelTransfer()
+                        } label: {
+                            Text("Auftrag abbrechen")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+                    }
+                } else {
+                    Button {
+                        tapHaptic()
+                        transferCoordinator.dismissFinishedTransfer()
+                    } label: {
+                        Text("Schließen")
+                    }
+                    .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: ink))
+                }
+            case .cancelled:
+                EcosysBanner(text: "Übertragung abgebrochen. Es wurde keine Datei als erfolgreich übertragen markiert.", symbol: "xmark.circle.fill", tone: .warning)
+                if transferCoordinator.canRetry {
+                    HStack(spacing: 10) {
+                        Button {
+                            tapHaptic()
+                            transferCoordinator.retryTransfer()
+                        } label: {
+                            Text("Erneut versuchen")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: blue))
+                        Button {
+                            tapHaptic()
+                            transferCoordinator.cancelTransfer()
+                        } label: {
+                            Text("Auftrag abbrechen")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+                    }
+                } else {
+                    Button {
+                        tapHaptic()
+                        transferCoordinator.dismissFinishedTransfer()
+                    } label: {
+                        Text("Schließen")
+                    }
+                    .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.innerCorner, foreground: ink))
+                }
+            case .transferring:
+                Button {
+                    tapHaptic()
+                    transferCoordinator.cancelTransfer()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "xmark.circle.fill")
+                        Text("Transfer abbrechen")
+                    }
+                }
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+            default:
+                Button {
+                    tapHaptic()
+                    transferCoordinator.cancelTransfer()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "xmark.circle.fill")
+                        Text("Auftrag abbrechen")
+                    }
+                }
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+            }
+        }
+    }
+
+    private var coordinatorDetail: String {
+        transferCoordinator.detailText ?? ""
+    }
+
+    private func itemSymbol(_ state: TransferItemProgress.ItemState) -> String {
+        switch state {
+        case .pending: return "circle"
+        case .active: return "arrow.up.circle.fill"
+        case .completed: return "checkmark.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        }
+    }
+
+    private func itemTone(_ state: TransferItemProgress.ItemState) -> EcosysTone {
+        switch state {
+        case .pending: return .neutral
+        case .active: return .accent
+        case .completed: return .success
+        case .failed: return .danger
+        }
+    }
+
+    private func itemStateLabel(_ state: TransferItemProgress.ItemState) -> String {
+        switch state {
+        case .pending: return "Wartet"
+        case .active: return "Aktiv"
+        case .completed: return "Fertig"
+        case .failed: return "Fehler"
         }
     }
 
@@ -1528,8 +1910,8 @@ struct ContentView: View {
                         .font(EcosysFont.bodyStrong)
                         .foregroundStyle(ink)
                     Spacer(minLength: 0)
-                    if !bluetooth.knownPeers.isEmpty {
-                        Text("\(bluetooth.knownPeers.count)")
+                    if !bluetooth.nonBrowserKnownPeers.isEmpty {
+                        Text("\(bluetooth.nonBrowserKnownPeers.count)")
                             .font(EcosysFont.captionStrong)
                             .monospacedDigit()
                             .foregroundStyle(EcosysTheme.accent)
@@ -1539,17 +1921,17 @@ struct ContentView: View {
                             .overlay {
                                 Capsule().strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
                             }
-                            .accessibilityLabel("\(bluetooth.knownPeers.count) bekannte Geräte")
+                            .accessibilityLabel("\(bluetooth.nonBrowserKnownPeers.count) bekannte Geräte")
                     }
                 }
 
-                if bluetooth.knownPeers.isEmpty {
+                if bluetooth.nonBrowserKnownPeers.isEmpty {
                     Text("Noch keine Geräte bekannt. Ein Eintrag entsteht erst nach sicherer Kopplung.")
                         .font(EcosysFont.footnote)
                         .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach(bluetooth.knownPeers) { peer in
+                    ForEach(bluetooth.nonBrowserKnownPeers) { peer in
                         knownPeerRow(peer)
                     }
 
@@ -1631,7 +2013,7 @@ struct ContentView: View {
     }
 
     private var unconfirmedPeerCount: Int {
-        bluetooth.knownPeers.filter { !$0.trusted }.count
+        bluetooth.nonBrowserKnownPeers.filter { !$0.trusted }.count
     }
 
     private var footer: some View {

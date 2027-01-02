@@ -14,8 +14,10 @@ struct TransferView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            EcosysSectionLabel("DATEIÜBERTRAGUNG")
-            outgoingCard
+            if !coordinator.isBrowserTarget {
+                EcosysSectionLabel("DATEIÜBERTRAGUNG")
+                outgoingCard
+            }
             incomingCard
         }
         .onChange(of: coordinator.state) { _, newState in

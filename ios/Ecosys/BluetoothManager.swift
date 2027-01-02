@@ -178,6 +178,32 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
+    /// True when the authenticated peer announced itself as the browser client
+    /// (`platform: "web"`). A browser connects to this iPhone as a BLE central,
+    /// so it is never listed like a normal discovered device.
+    var isBrowserPeerAuthenticated: Bool {
+        isNoiseAuthenticated && canSend && BluetoothManager.isBrowserPlatform(authenticatedPeerPlatform)
+    }
+
+    /// Known peers that are real devices, not browser sessions.
+    var nonBrowserKnownPeers: [KnownPeer] {
+        knownPeers.filter { !BluetoothManager.isBrowserPlatform($0.platform) }
+    }
+
+    /// Known browser sessions, shown only in the dedicated browser section.
+    var browserKnownPeers: [KnownPeer] {
+        knownPeers.filter { BluetoothManager.isBrowserPlatform($0.platform) }
+    }
+
+    static func isBrowserPlatform(_ raw: String?) -> Bool {
+        let value = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value == "web" || value.contains("browser")
+    }
+
+    var authenticatedPeerPlatformPublisher: AnyPublisher<String?, Never> {
+        $authenticatedPeerPlatform.eraseToAnyPublisher()
+    }
+
     /// User-facing text sends are enabled only while the authorized encrypted frame path is live.
     var canSend: Bool { canExchangeAuthenticatedFrames && secureNoiseSession != nil }
 

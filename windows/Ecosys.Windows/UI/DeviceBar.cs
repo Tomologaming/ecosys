@@ -16,6 +16,7 @@ internal static class PlatformPresentation
             "ios" or "ipados" => "iOS",
             "macos" or "osx" => "macOS",
             "linux" => "Linux",
+            "web" or "browser" => "Browser",
             "" or "unbekannt" => "Unbekannt",
             _ => char.ToUpperInvariant(key[0]) + key[1..]
         };
@@ -27,7 +28,7 @@ internal static class PlatformPresentation
         return key switch
         {
             "android" or "ios" or "ipados" => Glyph.Phone,
-            "windows" or "macos" or "linux" => Glyph.Computer,
+            "windows" or "macos" or "linux" or "web" or "browser" => Glyph.Computer,
             _ => Glyph.Devices
         };
     }

@@ -138,6 +138,13 @@ internal sealed class EcosysForm : Form
     private bool announceSentForSession;
     private string? announcedForPeerId;
     private bool updateCheckRunning;
+    private readonly GlassPanel browserCard = new();
+    private readonly StatusPill browserPill = new();
+    private readonly Label browserStatus = new();
+    private readonly Label browserDeviceLabel = new();
+    private readonly Label browserInstruction = new();
+    private readonly RoundedButton sendToBrowserButton = RoundedButton.Primary("Datei an Browser senden", Glyph.Folder);
+    private bool browserAdvertisingStarted;
     private readonly RoundedButton settingsButton = RoundedButton.Secondary("Bluetooth-Einstellungen", Glyph.Settings);
     private readonly RoundedButton wlanButton = RoundedButton.Secondary("WLAN-Einstellungen", Glyph.Wlan);
     private readonly Label versionLabel = new();
@@ -256,6 +263,7 @@ internal sealed class EcosysForm : Form
             LayoutChrome();
             if (updateSettings.AutomaticUpdates)
                 _ = CheckForUpdatesAsync(silent: true);
+            _ = EnsureBrowserAdvertisingAsync();
         };
         Resize += (_, _) => LayoutChrome();
         FormClosed += async (_, _) =>
@@ -663,6 +671,8 @@ internal sealed class EcosysForm : Form
         nearbyCard.SetEmptyText(TransportKind.Network, "Noch nicht gesucht", "Tippe auf „Netzwerk“, um Ecosys-Geräte im selben WLAN zu suchen.");
         nearbyCard.SetCount(TransportKind.Bluetooth, "Noch nicht gesucht");
         nearbyCard.SetCount(TransportKind.Network, "Noch nicht gesucht");
+        browserCard.Visible = true;
+        page.AddItem(BuildBrowserCard(), 16);
         nearbyCard.Visible = deviceSearchVisible;
         page.AddItem(nearbyCard, 16);
         page.AddItem(peersCard, 16);
@@ -673,6 +683,207 @@ internal sealed class EcosysForm : Form
             "Verbinde beide Geräte mit demselben WLAN (schnell) oder aktiviere Bluetooth. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
         page.AddItem(bluetoothHint, 0);
         return page;
+    }
+
+    private GlassPanel BuildBrowserCard()
+    {
+        browserCard.Height = 300;
+        browserCard.AccessibleName = "An Browser senden";
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Computer,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var title = NewCardLabel("An Browser senden", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "Der Browser unter /web ist kein Ecosys-Gerät in der Liste: Er verbindet sich zu diesem PC, sobald du die Anleitung dort befolgst.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(520, 34));
+        subtitle.AutoEllipsis = false;
+
+        browserPill.ShowDot = true;
+        browserPill.SetState("WARTET AUF BROWSER", StatusTone.Warning);
+        browserPill.AccessibleDescription = "Zeigt den Zustand der Browser-Verbindung.";
+
+        browserDeviceLabel.Font = Theme.BodyStrong;
+        browserDeviceLabel.ForeColor = Theme.Ink;
+        browserDeviceLabel.BackColor = Color.Transparent;
+        browserDeviceLabel.AutoSize = false;
+        browserDeviceLabel.AutoEllipsis = true;
+        browserDeviceLabel.UseMnemonic = false;
+        browserDeviceLabel.Location = new Point(24, 96);
+        browserDeviceLabel.Size = new Size(600, 22);
+        browserDeviceLabel.Text = $"Gerät in der Browser-Auswahl: Ecosys ({SafeDeviceName()})";
+
+        browserInstruction.Font = Theme.BodySmall;
+        browserInstruction.ForeColor = Theme.Muted;
+        browserInstruction.BackColor = Color.Transparent;
+        browserInstruction.AutoSize = false;
+        browserInstruction.AutoEllipsis = false;
+        browserInstruction.UseMnemonic = false;
+        browserInstruction.Location = new Point(24, 126);
+        browserInstruction.Size = new Size(700, 92);
+        browserInstruction.Text =
+            "1. Öffne in Chrome oder Edge auf einem Gerät mit Bluetooth https://ecosys.devs.surf/web/ .\n" +
+            "2. Wähle dort „Empfangen“ und dann dieses Gerät „Ecosys“ im Bluetooth-Dialog aus.\n" +
+            "3. Vergleiche den achtstelligen SAS-Code auf beiden Seiten und bestätige ihn auf beiden Geräten.\n" +
+            "4. Wähle hier „Datei an Browser senden“ – der Browser muss jede Datei zuerst annehmen.";
+
+        browserStatus.Font = Theme.BodySmall;
+        browserStatus.ForeColor = Theme.Muted;
+        browserStatus.BackColor = Color.Transparent;
+        browserStatus.AutoSize = false;
+        browserStatus.AutoEllipsis = true;
+        browserStatus.UseMnemonic = false;
+        browserStatus.Location = new Point(24, 230);
+        browserStatus.Size = new Size(600, 22);
+        browserStatus.Text = "Noch kein Browser verbunden. Ecosys ist im Bluetooth sichtbar.";
+
+        sendToBrowserButton.Size = new Size(230, 40);
+        sendToBrowserButton.Enabled = false;
+        sendToBrowserButton.AccessibleName = "Datei an Browser senden";
+        sendToBrowserButton.AccessibleDescription = "Öffnet die Dateiauswahl und sendet die Datei verschlüsselt an den bereits verbundenen Browser, der sie zuerst annehmen muss.";
+        sendToBrowserButton.Location = new Point(24, 256);
+
+        browserCard.Controls.Add(badge);
+        browserCard.Controls.Add(title);
+        browserCard.Controls.Add(subtitle);
+        browserCard.Controls.Add(browserPill);
+        browserCard.Controls.Add(browserDeviceLabel);
+        browserCard.Controls.Add(browserInstruction);
+        browserCard.Controls.Add(browserStatus);
+        browserCard.Controls.Add(sendToBrowserButton);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, browserCard.ClientSize.Width);
+            browserPill.Location = new Point(Math.Max(24, width - 24 - browserPill.Width), 26);
+            var headerWidth = Math.Max(160, width - 80 - 24 - browserPill.Width - 16);
+            subtitle.Width = headerWidth;
+            var contentWidth = Math.Max(200, width - 48);
+            browserDeviceLabel.Width = contentWidth;
+            browserInstruction.Width = contentWidth;
+            browserStatus.Width = contentWidth;
+            browserCard.Height = sendToBrowserButton.Bottom + 20;
+        }
+
+        browserCard.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return browserCard;
+    }
+
+    private static bool IsBrowserPlatform(string? platform)
+    {
+        var key = (platform ?? string.Empty).Trim().ToLowerInvariant();
+        return key is "web" or "browser";
+    }
+
+    private bool BrowserConnected =>
+        transport.CanSendSecurePayload && IsBrowserPlatform(ConnectedPlatformKey ?? connectedPlatform);
+
+    private IReadOnlyList<KnownPeer> NormalKnownPeers =>
+        peers.List.Where(peer => !IsBrowserPlatform(peer.Platform)).ToList();
+
+    private async Task EnsureBrowserAdvertisingAsync()
+    {
+        if (browserAdvertisingStarted || disposed)
+            return;
+        browserAdvertisingStarted = true;
+        try
+        {
+            await transport.EnsureBleAdvertisingAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            browserAdvertisingStarted = false;
+            if (IsUiAlive)
+            {
+                AddLog($"Browser-Bluetooth konnte nicht gestartet werden: {ex.Message}");
+                SetStatus("Browser-Bluetooth konnte nicht gestartet werden");
+            }
+            return;
+        }
+        if (IsUiAlive)
+            UpdateBrowserCard();
+    }
+
+    private void UpdateBrowserCard()
+    {
+        if (!IsUiAlive)
+            return;
+        var secure = transport.CanSendSecurePayload;
+        var browser = BrowserConnected;
+        if (browser)
+        {
+            browserPill.SetState("BROWSER VERBUNDEN", StatusTone.Success);
+            var name = string.IsNullOrWhiteSpace(connectedName) ? "Browser" : connectedName;
+            browserStatus.Text = $"Sicher mit {name} verbunden. Wähle eine Datei bis 100 MB; der Browser muss sie zuerst annehmen.";
+        }
+        else if (transport.IsConnected && !secure)
+        {
+            browserPill.SetState("SAS BESTÄTIGEN", StatusTone.Warning);
+            browserStatus.Text = "Ein Gerät baut die Verbindung auf. Vergleiche den SAS-Code auf beiden Seiten und bestätige ihn.";
+        }
+        else if (secure)
+        {
+            browserPill.SetState("ANDERES GERÄT VERBUNDEN", StatusTone.Neutral);
+            browserStatus.Text = $"Die sichere Verbindung gehört zu {connectedName ?? "einem anderen Gerät"}, nicht zu einem Browser.";
+        }
+        else
+        {
+            browserPill.SetState("WARTET AUF BROWSER", StatusTone.Warning);
+            browserStatus.Text = "Noch kein Browser verbunden. Ecosys ist im Bluetooth sichtbar.";
+        }
+        var canSend = browser && CanTransferFiles() && fileTransfers?.CanStartSend == true;
+        sendToBrowserButton.Enabled = canSend;
+        toolTip.SetToolTip(sendToBrowserButton, browser
+            ? "Öffnet die Dateiauswahl und sendet verschlüsselt an den Browser."
+            : "Erst muss sich ein Browser über die /web-Seite sicher verbinden und der SAS-Code bestätigt werden.");
+        browserDeviceLabel.Text = $"Gerät in der Browser-Auswahl: Ecosys ({SafeDeviceName()})";
+    }
+
+    private async Task SendFileToBrowserAsync()
+    {
+        if (disposed || !IsUiAlive || fileTransfers is null || noiseIdentity is null)
+            return;
+        if (!BrowserConnected)
+        {
+            SetStatus("Kein Browser sicher verbunden");
+            AddLog("Dateiversand an Browser abgebrochen: kein Browser sicher verbunden");
+            return;
+        }
+        if (!CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            SetStatus("Sichere Dateiübertragung ist nicht verfügbar");
+            AddLog("Dateiversand an Browser abgebrochen: sichere Übertragung nicht verfügbar");
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Datei an Browser senden",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Alle Dateien (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        if (!BrowserConnected || !CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            SetStatus("Browser-Verbindung ist nicht mehr verfügbar");
+            AddLog("Dateiversand an Browser abgebrochen: Verbindung nicht mehr verfügbar");
+            return;
+        }
+        SetStatus("Datei wird an Browser gesendet …");
+        AddLog($"Datei an Browser ausgewählt: {Path.GetFileName(dialog.FileName)}");
+        await fileTransfers.StartSendAsync(dialog.FileName);
     }
 
     private ScrollPage BuildClipboardPage()
@@ -1871,6 +2082,8 @@ internal sealed class EcosysForm : Form
     {
         if (!pages.TryGetValue(page, out var target))
             return;
+        if (page == PageId.Devices && !disposed)
+            _ = EnsureBrowserAdvertisingAsync();
 
         CloseDeviceSwitcher();
         activePage = page;
@@ -1925,6 +2138,7 @@ internal sealed class EcosysForm : Form
             };
             chooseFileButton.Click += async (_, _) => await ChooseFileAsync();
         }
+        sendToBrowserButton.Click += async (_, _) => await SendFileToBrowserAsync();
 
         nfcSendButton.Click += async (_, _) => await SendFileViaNfcAsync();
 
@@ -2319,7 +2533,7 @@ internal sealed class EcosysForm : Form
         foreach (var device in networkDevices)
             AddDiscoveredChoice(choices, seen, device, TransportKind.Network);
 
-        foreach (var peer in peers.List)
+        foreach (var peer in NormalKnownPeers)
         {
             if (!seen.Add(peer.Id))
                 continue;
@@ -2431,6 +2645,7 @@ internal sealed class EcosysForm : Form
         UpdateChannelPill();
         RefreshFileTransferUi();
         UpdatePeerIntegrityUi();
+        UpdateBrowserCard();
         UpdateDeviceBar();
         RefreshDeviceSwitcherIfOpen();
         LayoutStatusBar();
@@ -4554,7 +4769,7 @@ internal sealed class EcosysForm : Form
 
     private void RefreshPeers()
     {
-        peersCard.Refresh(peers.List, null);
+        peersCard.Refresh(NormalKnownPeers, null);
         if (pages.TryGetValue(PageId.Devices, out var devicesPage))
             devicesPage.Relayout();
         UpdateDeviceBar();

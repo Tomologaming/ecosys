@@ -106,6 +106,7 @@
             "pages": [
               "de/technology/protocol",
               "de/technology/architecture",
+              "de/technology/web-browser",
               "de/technology/build-and-test"
             ]
           },
@@ -155,6 +156,7 @@
             "pages": [
               "en/technology/protocol",
               "en/technology/architecture",
+              "en/technology/web-browser",
               "en/technology/build-and-test"
             ]
           },

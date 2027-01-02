@@ -72,6 +72,10 @@ final class ShareTransferCoordinator: ObservableObject {
     /// Explicit send path chosen by the user. Nil until the user chooses
     /// Bluetooth or Netzwerk; there is no automatic fallback or preselection.
     @Published private(set) var selectedRoute: EcosysSearchRoute?
+    /// True while the active job targets a browser that connected to this
+    /// iPhone's BLE peripheral (platform "web"). Browser jobs never start a
+    /// normal device scan and never auto-send.
+    @Published private(set) var isBrowserTarget = false
 
     let bluetooth: BluetoothManager
     private let outboxStore: ShareInboxStore?
@@ -220,6 +224,17 @@ final class ShareTransferCoordinator: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] sessionID in
                 Task { @MainActor [weak self] in self?.handleAuthenticatedSession(sessionID) }
+            }
+            .store(in: &cancellables)
+
+        bluetooth.authenticatedPeerPlatformPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] platform in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isBrowserTarget,
+                          BluetoothManager.isBrowserPlatform(platform) else { return }
+                    self.handleAuthenticatedSession(self.bluetooth.authenticatedSessionID)
+                }
             }
             .store(in: &cancellables)
 
@@ -387,8 +402,54 @@ final class ShareTransferCoordinator: ObservableObject {
         }
     }
 
-    private func activateJob(_ job: ClaimedShareJob) {
+    /// Stages files picked for the browser and waits for the explicitly
+    /// authenticated browser session. Nothing is sent until the user taps
+    /// "An Browser senden".
+    func prepareBrowserFiles(_ urls: [URL]) {
+        guard !isPreparingFiles else { return }
+        prepareError = nil
+        guard !urls.isEmpty else {
+            prepareError = "Es wurden keine Dateien ausgewählt."
+            return
+        }
+        guard activeJob == nil, incomingOffer == nil, incomingReceiver == nil else {
+            prepareError = "Es läuft bereits eine Übertragung. Bitte schließe sie zuerst ab."
+            return
+        }
+        if bluetooth.isTransportConnected && !bluetooth.isBrowserPeerAuthenticated {
+            let platform = bluetooth.authenticatedPeerPlatform
+            if platform != nil && !BluetoothManager.isBrowserPlatform(platform) {
+                prepareError = "Es ist bereits ein anderes Gerät verbunden. Trenne es zuerst, um an einen Browser zu senden."
+                return
+            }
+        }
+        isPreparingFiles = true
+        Task { @MainActor [weak self] in
+            let staged: InAppStageResult = await Task.detached(priority: .userInitiated) {
+                do {
+                    let store = try ShareInboxStore.applicationSupportStore()
+                    let job = try ShareOutgoingJobBuilder.stageFiles(urls: urls, store: store, limits: .app)
+                    return .success(job)
+                } catch {
+                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    return .failure(message)
+                }
+            }.value
+            guard let self else { return }
+            self.isPreparingFiles = false
+            switch staged {
+            case .success(let job):
+                self.prepareError = nil
+                self.activateJob(job, browserTarget: true)
+            case .failure(let message):
+                self.prepareError = message
+            }
+        }
+    }
+
+    private func activateJob(_ job: ClaimedShareJob, browserTarget: Bool = false) {
         activeJob = job
+        isBrowserTarget = browserTarget
         selectedRoute = nil
         manifest = job.manifest
         completedItemIDs = []
@@ -409,11 +470,51 @@ final class ShareTransferCoordinator: ObservableObject {
         persistState(.claimed)
         beginLiveActivity(jobID: job.manifest.transferId, status: .connecting, detail: "Dateien werden vorbereitet")
         let jobID = job.manifest.transferId
+        if browserTarget {
+            detailText = "\(job.manifest.items.count) Datei(en) für den Browser vorbereitet. Warte auf die sichere Browser-Verbindung."
+            updateBrowserConnectionState()
+            return
+        }
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard let self, self.activeJob?.manifest.transferId == jobID, self.state == .claimed else { return }
             self.beginScanForDevice()
         }
+    }
+
+    /// Mirrors the live browser session into the normal transfer state machine
+    /// without ever starting a normal Bluetooth/network device scan.
+    private func updateBrowserConnectionState() {
+        guard isBrowserTarget, let job = activeJob else { return }
+        manifest = job.manifest
+        totalBytes = job.manifest.totalBytes
+        buildItemProgress()
+        if bluetooth.isBrowserPeerAuthenticated && canSendFileData {
+            let name = sanitizedPeerName(bluetooth.authenticatedPeerName ?? "Browser", fallback: "Browser")
+            peerName = name
+            state = .authenticated(name)
+            detailText = "Sichere Noise-XX-Sitzung mit dem Browser authentifiziert. Tippe auf „An Browser senden“, um die Übertragung zu starten."
+            updateLiveActivity(status: .readyToShare, detail: "Bereit für Browser", force: true)
+            return
+        }
+        if let code = bluetooth.pendingPairingCode {
+            peerName = "Browser"
+            state = .awaitingSAS(code: code, deviceName: "Browser")
+            detailText = "Vergleiche den SAS-Code auf beiden Geräten. Bestätige nur, wenn beide Geräte exakt denselben Code anzeigen."
+            updateLiveActivity(status: .awaitingConfirmation, detail: "SAS-Code auf beiden Geräten vergleichen", force: true)
+            return
+        }
+        if bluetooth.isTransportConnected {
+            peerName = "Browser"
+            state = .connecting("Browser")
+            detailText = "Browser verbunden. Noise-XX-Handshake und SAS-Prüfung laufen …"
+            updateLiveActivity(status: .connecting, detail: "Browser-Verbindung wird geprüft", force: true)
+            return
+        }
+        peerName = "Browser"
+        state = .scanning
+        detailText = "Warte auf Browser: Öffne https://ecosys.devs.surf/web/ in Chrome oder Edge und wähle dieses iPhone."
+        updateLiveActivity(status: .connecting, detail: "Warte auf Browser-Verbindung", force: true)
     }
 
     private func beginScanForDevice(resetRoute: Bool = false) {
@@ -442,6 +543,7 @@ final class ShareTransferCoordinator: ObservableObject {
     /// Explicit user choice of the send path. Starts only the discovery for
     /// that path and never falls back to the other transport.
     func chooseRoute(_ route: EcosysSearchRoute) {
+        guard !isBrowserTarget else { return }
         guard activeJob != nil else { return }
         switch state {
         case .scanning, .deviceSelected, .failed, .cancelled:
@@ -519,7 +621,9 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func handlePairingCode(_ code: String?) {
         guard activeJob != nil, let code else { return }
-        let deviceName = sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
+        let deviceName = isBrowserTarget
+            ? "Browser"
+            : sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
         state = .awaitingSAS(code: code, deviceName: deviceName)
         persistState(.awaitingSAS)
         errorMessage = nil
@@ -530,7 +634,9 @@ final class ShareTransferCoordinator: ObservableObject {
 
     func confirmSAS() {
         guard case .awaitingSAS = state else { return }
-        let deviceName = sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
+        let deviceName = isBrowserTarget
+            ? "Browser"
+            : sanitizedPeerName(peerName ?? bluetooth.connectedName ?? "Ecosys-iPhone")
         bluetooth.confirmPairing()
         state = .connecting(deviceName)
         persistState(.connecting)
@@ -558,8 +664,27 @@ final class ShareTransferCoordinator: ObservableObject {
         beginSendingActiveJob()
     }
 
+    /// Explicit user action for a browser target. Starts the signed offer flow
+    /// over the already authenticated browser session; no automatic send.
+    func beginBrowserSend() {
+        guard isBrowserTarget, activeJob != nil, outgoingMachine == nil else { return }
+        guard bluetooth.isBrowserPeerAuthenticated, canSendOutgoingFileData else {
+            failOutgoing("Der Browser ist nicht sicher verbunden; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
+            return
+        }
+        if case .authenticated = state {} else {
+            let name = sanitizedPeerName(bluetooth.authenticatedPeerName ?? "Browser", fallback: "Browser")
+            peerName = name
+            state = .authenticated(name)
+        }
+        errorMessage = nil
+        canRetry = false
+        beginSendingActiveJob()
+    }
+
     /// Lets the user pick another nearby device before the first file is sent.
     func rescanForDevice() {
+        guard !isBrowserTarget else { return }
         guard case .authenticated = state, activeJob != nil, outgoingMachine == nil else { return }
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
@@ -586,6 +711,31 @@ final class ShareTransferCoordinator: ObservableObject {
     private func handleAuthenticatedSession(_ sessionID: UUID?) {
         guard let sessionID else { return }
         guard activeJob != nil, outgoingMachine == nil else { return }
+        if isBrowserTarget {
+            // The browser connects as a BLE central to this iPhone's peripheral
+            // role. It is identified by its authenticated "web" platform.
+            guard bluetooth.isBrowserPeerAuthenticated else { return }
+            guard IOSFileTransferAuthorization.canExchangeFileData(
+                canSend: bluetooth.canSend,
+                isNoiseAuthenticated: bluetooth.isNoiseAuthenticated,
+                areApplicationFramesReady: bluetooth.areApplicationFramesReady,
+                hasAuthenticatedSession: bluetooth.authenticatedSessionID == sessionID
+            ) else {
+                return
+            }
+            connectionTimeoutTask?.cancel()
+            connectionTimeoutTask = nil
+            let name = sanitizedPeerName(bluetooth.authenticatedPeerName ?? "Browser", fallback: "Browser")
+            peerName = name
+            state = .authenticated(name)
+            persistState(.authenticated)
+            errorMessage = nil
+            canRetry = false
+            detailText = "Sichere Noise-XX-Sitzung mit dem Browser authentifiziert. Tippe auf „An Browser senden“, um die Übertragung zu starten."
+            updateLiveActivity(status: .readyToShare, detail: "Bereit für Browser", force: true)
+            bluetooth.stopScan()
+            return
+        }
         // Only accept a session that uses the explicitly selected send path.
         guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return }
         guard IOSFileTransferAuthorization.canExchangeFileData(
@@ -850,9 +1000,15 @@ final class ShareTransferCoordinator: ObservableObject {
         state = .completed
         errorMessage = nil
         canRetry = false
-        detailText = "Alle Dateien wurden sicher übertragen und vom Empfänger per authentifizierter Abschlussbestätigung bestätigt."
+        detailText = isBrowserTarget
+            ? "Alle Dateien wurden an den Browser übertragen und per authentifizierter Abschlussbestätigung bestätigt."
+            : "Alle Dateien wurden sicher übertragen und vom Empfänger per authentifizierter Abschlussbestätigung bestätigt."
         finishLiveActivity(status: .completed, detail: "Alle Dateien übertragen", keepVisibleFor: 4)
         bluetooth.stopScan()
+        if isBrowserTarget {
+            // Keep the browser connection open so the user can select more files.
+            return
+        }
         if bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil {
             bluetooth.disconnect()
         }
@@ -1152,7 +1308,12 @@ final class ShareTransferCoordinator: ObservableObject {
     }
 
     /// Outgoing file data may only flow over the explicitly selected route.
+    /// A browser session is valid only when the authenticated peer is the
+    /// browser for a browser-targeted job.
     private var canSendOutgoingFileData: Bool {
+        if isBrowserTarget {
+            return canSendFileData && bluetooth.isBrowserPeerAuthenticated
+        }
         guard let selectedRoute, bluetooth.activeTransportRoute == selectedRoute else { return false }
         return canSendFileData
     }
@@ -1528,6 +1689,26 @@ final class ShareTransferCoordinator: ObservableObject {
 
     func retryTransfer() {
         guard let job = activeJob else { return }
+        if isBrowserTarget {
+            cancelSenderTimeout()
+            connectionTimeoutTask?.cancel()
+            connectionTimeoutTask = nil
+            currentChunkSource?.close()
+            currentChunkSource = nil
+            outgoingMachine = nil
+            outgoingOffer = nil
+            currentItemIndex = nil
+            currentChunkAcknowledgedBytes = 0
+            errorMessage = nil
+            canRetry = false
+            completedItemIDs = []
+            transferredBytes = 0
+            totalBytes = job.manifest.totalBytes
+            buildItemProgress()
+            detailText = "Erneuter Versuch: Warte auf die sichere Browser-Verbindung."
+            updateBrowserConnectionState()
+            return
+        }
         cancelSenderTimeout()
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
@@ -1565,6 +1746,7 @@ final class ShareTransferCoordinator: ObservableObject {
             errorMessage = nil
             canRetry = false
             selectedRoute = nil
+            isBrowserTarget = false
         default:
             break
         }
