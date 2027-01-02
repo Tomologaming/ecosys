@@ -181,7 +181,7 @@ Ecosys takes a fail-closed approach:
 - [Security status (M2)](docs/security-m2-fail-closed.md) and [secure session engine](docs/secure-session-engine-m2.md)
 - [Windows client core](docs/windows-noise-core.md) and [Windows installer](docs/windows-installer.md)
 - [Android Noise/JNI](docs/android-noise-jni.md), [iOS Noise core](docs/ios-noise-core.md) and [iOS Share-Sheet file transfer](docs/ios-share-sheet-file-transfer.md)
-- [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
+- [Known devices](docs/known-devices.md), [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
 - [Protocol specification](protocol/README.md), [messages](protocol/messages.md) and [versioning](protocol/versioning.md)
 - [Roadmap](docs/roadmap.md), [fuzzing](docs/fuzzing.md) and [CHANGELOG](CHANGELOG.md)
 

@@ -1,13 +1,16 @@
 //! Transport-independent security primitives for Ecosys.
 //!
-//! This crate deliberately does not implement Bluetooth or file-system access.
-//! Platform shells provide an opaque byte stream and protected secret storage.
+//! This crate deliberately does not implement Bluetooth access or general
+//! file-system access. Platform shells provide an opaque byte stream and
+//! protected secret storage. The only file the core writes is the caller-chosen
+//! known-device metadata document (public data only, never private keys).
 //! Application data must only be sent through an authorized SecureSession.
 
 pub mod ble_fragment;
 pub mod frame;
 pub mod file_transfer;
 pub mod hello;
+pub mod known_devices;
 pub mod message;
 pub mod noise;
 pub mod pairing;
@@ -19,6 +22,7 @@ pub mod ios_ffi;
 pub mod windows_ffi;
 
 pub use hello::HelloPayload;
+pub use known_devices::{KeyStatus, KnownDevice, KnownDevices, RememberOutcome};
 pub use message::{MessageKind, ValidatedMessage};
 pub use noise::{generate_static_keypair, GeneratedIdentity, HandshakeRole, NoiseHandshake, PendingSession, ECOSYS_SERVICE_UUID_BYTES};
 pub use pairing::PairingCode;

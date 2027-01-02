@@ -14,7 +14,8 @@ internal sealed class NoisePairingCoordinator : IDisposable
     private readonly NoiseIdentityStore identityStore;
     private readonly SecureSessionGate gate;
     private readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> send;
-    private readonly Func<string, CancellationToken, Task<bool>> requestApproval;
+    private readonly Func<string, string?, CancellationToken, Task<bool>> requestApproval;
+    private readonly Func<byte[], string?>? describePairingWarning;
     private readonly SemaphoreSlim serial = new(1, 1);
     private CancellationTokenSource? timeout;
     private NativeNoise.NoiseHandshake? handshake;
@@ -23,6 +24,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
     private bool localConfirmed;
     private bool remoteConfirmed;
     private string? peerDeviceId;
+    private byte[]? peerStaticKey;
     private bool disposed;
 
     public event EventHandler<string>? StatusChanged;
@@ -35,13 +37,18 @@ internal sealed class NoisePairingCoordinator : IDisposable
     /// <summary>Noise-key-bound `noise-...` ID of the authenticated peer, or null before authentication.</summary>
     public string? PeerDeviceId => session is not null ? peerDeviceId : null;
 
+    /// <summary>Copy of the authenticated peer's 32-byte Noise static public key, or null before authentication.</summary>
+    public byte[]? CopyPeerStaticKey() =>
+        session is not null && peerStaticKey is not null ? peerStaticKey.ToArray() : null;
+
     public NoisePairingCoordinator(
         NativeNoise core,
         NoiseIdentityMaterial identity,
         NoiseIdentityStore identityStore,
         SecureSessionGate gate,
         Func<ReadOnlyMemory<byte>, CancellationToken, Task> send,
-        Func<string, CancellationToken, Task<bool>> requestApproval)
+        Func<string, string?, CancellationToken, Task<bool>> requestApproval,
+        Func<byte[], string?>? describePairingWarning = null)
     {
         this.core = core ?? throw new ArgumentNullException(nameof(core));
         this.identity = identity ?? throw new ArgumentNullException(nameof(identity));
@@ -49,6 +56,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
         this.gate = gate ?? throw new ArgumentNullException(nameof(gate));
         this.send = send ?? throw new ArgumentNullException(nameof(send));
         this.requestApproval = requestApproval ?? throw new ArgumentNullException(nameof(requestApproval));
+        this.describePairingWarning = describePairingWarning;
     }
 
     public async Task StartInitiatorAsync(CancellationToken cancellationToken = default)
@@ -239,6 +247,7 @@ internal sealed class NoisePairingCoordinator : IDisposable
 
         var remoteKey = pending.RemoteStaticKey;
         byte[] pins = [];
+        string? pairingWarning = null;
         try
         {
             pins = identityStore.LoadTrustedKeysFlat();
@@ -262,6 +271,11 @@ internal sealed class NoisePairingCoordinator : IDisposable
                 AuthorizeIfReady();
                 return;
             }
+
+            // A changed key never matches the pinned keys above, so it always
+            // falls through to the explicit SAS confirmation. The warning tells
+            // the user why this known device asks for a new comparison.
+            pairingWarning = describePairingWarning?.Invoke(remoteKey);
         }
         finally
         {
@@ -270,8 +284,10 @@ internal sealed class NoisePairingCoordinator : IDisposable
         }
 
         gate.OnPairingPending();
-        Report("Neues Gerät: SAS-Code auf beiden Geräten vergleichen und nur bei Übereinstimmung bestätigen.");
-        var approved = await requestApproval(pending.PairingCode, timeout?.Token ?? cancellationToken)
+        Report(pairingWarning is null
+            ? "Neues Gerät: SAS-Code auf beiden Geräten vergleichen und nur bei Übereinstimmung bestätigen."
+            : "Geänderter Schlüssel: SAS-Code auf beiden Geräten vergleichen und nur bei Übereinstimmung neu bestätigen.");
+        var approved = await requestApproval(pending.PairingCode, pairingWarning, timeout?.Token ?? cancellationToken)
             .ConfigureAwait(false);
         if (!approved)
         {
@@ -315,11 +331,13 @@ internal sealed class NoisePairingCoordinator : IDisposable
             completing.Dispose();
         }
         peerDeviceId = null;
+        peerStaticKey = null;
         byte[]? remoteKey = null;
         try
         {
             remoteKey = session.RemoteStaticKey;
             peerDeviceId = NativeNoise.DeriveDeviceId(remoteKey);
+            peerStaticKey = remoteKey.ToArray();
         }
         catch
         {
@@ -402,6 +420,11 @@ internal sealed class NoisePairingCoordinator : IDisposable
         remoteConfirmed = false;
         initiatorRole = false;
         peerDeviceId = null;
+        if (peerStaticKey is not null)
+        {
+            CryptographicOperations.ZeroMemory(peerStaticKey);
+            peerStaticKey = null;
+        }
     }
 
     public async Task AbortAsync()

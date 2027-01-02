@@ -61,6 +61,9 @@ struct ContentView: View {
     @State private var showsDeviceSearch = false
     @State private var deviceSearchHint: String?
     @State private var isDevicePickerPresented = false
+    @State private var renameTarget: KnownDevice?
+    @State private var renameText = ""
+    @State private var forgetTarget: KnownDevice?
     @State private var isFileImporterPresented = false
     @State private var fileSelectionError: String?
     @State private var pendingOpenURLs: [URL] = []
@@ -90,6 +93,10 @@ struct ContentView: View {
 
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
+                            if let message = bluetooth.knownDeviceMessage {
+                                EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
                             areaContent
                             footer
                         }
@@ -153,6 +160,35 @@ struct ContentView: View {
         .sheet(isPresented: $isDevicePickerPresented) {
             devicePickerSheet
         }
+        .alert("Gerät umbenennen", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("Name", text: $renameText)
+            Button("Speichern") {
+                if let target = renameTarget {
+                    bluetooth.renameKnownDevice(target, to: renameText)
+                }
+                renameTarget = nil
+            }
+            Button("Abbrechen", role: .cancel) { renameTarget = nil }
+        } message: {
+            Text("Der neue Name wird nur auf diesem Gerät gespeichert.")
+        }
+        .alert("Gerät vergessen?", isPresented: Binding(
+            get: { forgetTarget != nil },
+            set: { if !$0 { forgetTarget = nil } }
+        )) {
+            Button("Vergessen", role: .destructive) {
+                if let target = forgetTarget {
+                    bluetooth.forgetKnownDevice(target)
+                }
+                forgetTarget = nil
+            }
+            Button("Abbrechen", role: .cancel) { forgetTarget = nil }
+        } message: {
+            Text("„\(forgetTarget?.name ?? "Dieses Gerät")“ wird entfernt und der Bestätigungsschlüssel gelöscht. Beim nächsten Verbinden ist wieder ein Sicherheitscode nötig.")
+        }
     }
 
     // MARK: - Areas
@@ -175,6 +211,7 @@ struct ContentView: View {
             if !transferCoordinator.isTransferFlowActive {
                 nearbySection
             }
+            knownDevicesSection
             securityCard
             deviceCard
             knownPeersSection
@@ -450,6 +487,10 @@ struct ContentView: View {
                     .foregroundStyle(EcosysTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if let message = bluetooth.knownDeviceMessage {
+                    EcosysBanner(text: message, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                }
+
                 EcosysSectionLabel("VERBUNDEN / AUSGEWÄHLT")
                 HStack(spacing: 12) {
                     EcosysIconTile(symbol: deviceBarSymbol, tone: deviceBarTone, size: 40)
@@ -503,8 +544,8 @@ struct ContentView: View {
                 }
 
                 EcosysSectionLabel("BEKANNTE GERÄTE")
-                if bluetooth.knownPeers.isEmpty {
-                    Text("Noch keine Geräte bekannt. Nutze „Neues Gerät suchen“, um ein Gerät zu finden und sicher zu koppeln.")
+                if bluetooth.knownDevices.isEmpty {
+                    Text("Noch keine bestätigten Geräte. Nutze „Neues Gerät suchen“, um ein Gerät zu finden und sicher zu koppeln.")
                         .font(EcosysFont.footnote)
                         .foregroundStyle(EcosysTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -512,6 +553,13 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
                 } else {
+                    ForEach(bluetooth.knownDevices) { device in
+                        knownDevicePickerRow(device)
+                    }
+                }
+
+                if !bluetooth.knownPeers.isEmpty {
+                    EcosysSectionLabel("FRÜHERE VERBINDUNGEN")
                     ForEach(bluetooth.knownPeers) { peer in
                         devicePickerRow(
                             name: peer.name,
@@ -576,6 +624,67 @@ struct ContentView: View {
                 foreground: EcosysTheme.accent,
                 fillsWidth: false
             ))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(EcosysTheme.line, lineWidth: 1)
+        }
+    }
+
+    private func knownDevicePickerRow(_ device: KnownDevice) -> some View {
+        let connected = bluetooth.authenticatedPeerDeviceID == device.id
+            || (bluetooth.isTransportConnected && deviceBarName == device.name)
+        return HStack(spacing: 12) {
+            EcosysIconTile(
+                symbol: connected ? "checkmark.seal.fill" : "checkmark.seal",
+                tone: connected ? .success : .accent,
+                size: 38
+            )
+            VStack(alignment: .leading, spacing: 3) {
+                Text(device.name)
+                    .font(EcosysFont.bodyStrong)
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                Text(knownDeviceDetail(device))
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Button("Umbenennen") {
+                    tapHaptic()
+                    startRename(device)
+                }
+                Button("Vergessen", role: .destructive) {
+                    tapHaptic()
+                    forgetTarget = device
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(EcosysTheme.muted)
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Aktionen für \(device.name)")
+            .accessibilityHint("Öffnet Umbenennen und Vergessen für dieses bekannte Gerät.")
+            Button {
+                tapHaptic()
+                isDevicePickerPresented = false
+                bluetooth.connectKnownDevice(device)
+            } label: {
+                Text(connected ? "Verbunden" : "Verbinden")
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(
+                cornerRadius: EcosysTheme.innerCorner,
+                foreground: EcosysTheme.accent,
+                fillsWidth: false
+            ))
+            .disabled(connected)
+            .accessibilityHint("Verbindet direkt mit \(device.name). Der Sicherheitscode wird auf beiden Geräten angezeigt.")
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1233,6 +1342,10 @@ struct ContentView: View {
                                 .strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
                         }
                         .accessibilityLabel("Sicherheitscode \(code)")
+                    if let warning = bluetooth.keyChangeWarning {
+                        EcosysBanner(text: warning, symbol: "exclamationmark.triangle.fill", tone: .danger)
+                            .accessibilityLabel("Warnung: \(warning)")
+                    }
                     Text("Bestätige nur, wenn du die Verbindung selbst auf dem anderen Gerät gestartet hast. Stimmt der Code nicht überein oder lehnst du ab, wird die Verbindung sofort beendet.")
                         .font(EcosysFont.caption)
                         .foregroundStyle(EcosysTheme.muted)
@@ -1390,9 +1503,138 @@ struct ContentView: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bluetooth.lastMessage)
     }
 
-    private var knownPeersSection: some View {
+    private var knownDevicesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             EcosysSectionLabel("BEKANNTE GERÄTE")
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Bestätigte Geräte")
+                        .font(EcosysFont.bodyStrong)
+                        .foregroundStyle(ink)
+                    Spacer(minLength: 0)
+                    if !bluetooth.knownDevices.isEmpty {
+                        Text("\(bluetooth.knownDevices.count)")
+                            .font(EcosysFont.captionStrong)
+                            .monospacedDigit()
+                            .foregroundStyle(EcosysTheme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color(uiColor: EcosysTheme.accentSurfaceColor), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color(uiColor: EcosysTheme.accentLineColor), lineWidth: 1)
+                            }
+                            .accessibilityLabel("\(bluetooth.knownDevices.count) bestätigte Geräte")
+                    }
+                }
+
+                if bluetooth.knownDevices.isEmpty {
+                    Text("Noch keine bestätigten Geräte. Nach der ersten sicheren Kopplung erscheint das Gerät hier und lässt sich ohne neue Suche direkt verbinden.")
+                        .font(EcosysFont.footnote)
+                        .foregroundStyle(EcosysTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(bluetooth.knownDevices) { device in
+                        knownDeviceRow(device)
+                    }
+                }
+
+                Text("„Verbinden“ nutzt zuerst die zuletzt verwendete Adresse und sucht danach kurz im Netzwerk nach dem Gerät. Der Sicherheitscode wird auf beiden Geräten angezeigt. Ändert sich der Schlüssel eines Geräts, warnt Ecosys und verlangt eine neue Bestätigung.")
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: bluetooth.knownDevices)
+    }
+
+    private func knownDeviceRow(_ device: KnownDevice) -> some View {
+        let connected = bluetooth.authenticatedPeerDeviceID == device.id
+        return HStack(spacing: 12) {
+            EcosysIconTile(
+                symbol: connected ? "checkmark.seal.fill" : "checkmark.seal",
+                tone: connected ? .success : .accent,
+                size: 38
+            )
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(device.name)
+                    .font(EcosysFont.footnoteStrong)
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                Text(knownDeviceDetail(device))
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                tapHaptic()
+                bluetooth.connectKnownDevice(device)
+            } label: {
+                Text(connected ? "Verbunden" : "Verbinden")
+            }
+            .buttonStyle(EcosysSecondaryButtonStyle(
+                cornerRadius: EcosysTheme.innerCorner,
+                foreground: EcosysTheme.accent,
+                fillsWidth: false
+            ))
+            .disabled(connected)
+            .accessibilityHint("Verbindet direkt mit \(device.name), zuerst über die gespeicherte Adresse und danach mit einer kurzen Suche.")
+
+            Menu {
+                Button("Umbenennen") {
+                    tapHaptic()
+                    startRename(device)
+                }
+                Button("Vergessen", role: .destructive) {
+                    tapHaptic()
+                    forgetTarget = device
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(EcosysTheme.muted)
+                    .frame(width: 36, height: 36)
+            }
+            .accessibilityLabel("Aktionen für \(device.name)")
+            .accessibilityHint("Öffnet Umbenennen und Vergessen für dieses bekannte Gerät.")
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(EcosysTheme.line, lineWidth: 1)
+        }
+    }
+
+    private func knownDeviceDetail(_ device: KnownDevice) -> String {
+        var parts = [platformLabel(device.platform)]
+        if let address = device.lastAddress, !address.isEmpty {
+            if address.hasPrefix("lan:") {
+                parts.append("WLAN")
+            } else if address.hasPrefix("ble:") {
+                parts.append("Bluetooth")
+            }
+        }
+        parts.append("zuletzt \(KnownPeers.describeLastSeen(now: KnownPeers.now(), lastSeen: device.lastConnectedAt))")
+        return parts.joined(separator: " · ")
+    }
+
+    private func startRename(_ device: KnownDevice) {
+        renameText = device.name
+        renameTarget = device
+    }
+
+    private var knownPeersSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysSectionLabel("FRÜHERE VERBINDUNGEN")
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {

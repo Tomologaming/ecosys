@@ -36,7 +36,7 @@ public sealed class BluetoothTransport : ITransport
     private NativeNoise? noiseCore;
     private NoiseIdentityMaterial? noiseIdentity;
     private NoiseIdentityStore? noiseIdentityStore;
-    private Func<string, CancellationToken, Task<bool>>? requestPairingApproval;
+    private Func<string, string?, CancellationToken, Task<bool>>? requestPairingApproval;
     private bool running;
     private bool legacyPayloadWarningReported;
     private readonly SemaphoreSlim bleReceiveLock = new(1, 1);
@@ -55,6 +55,8 @@ public sealed class BluetoothTransport : ITransport
     public bool CanSendSecurePayload => sessionGate.CanExchangeApplicationData && noiseCoordinator?.IsAuthenticated == true;
     /// <summary>The current Noise-key-bound peer ID, or null until the secure session is authenticated.</summary>
     public string? AuthenticatedPeerDeviceId => CanSendSecurePayload ? noiseCoordinator?.PeerDeviceId : null;
+    /// <summary>Copy of the authenticated peer's 32-byte Noise static public key, or null.</summary>
+    public byte[]? AuthenticatedPeerStaticKey => CanSendSecurePayload ? noiseCoordinator?.CopyPeerStaticKey() : null;
     /// <summary>Envelope limit for both RFCOMM and fragmented BLE application frames.</summary>
     public int MaximumSecurePayloadBytes => 60 * 1024;
     public bool IsBleConnection => gattTx is not null || (gattServerRx is not null && activeGattClient is not null);
@@ -77,7 +79,8 @@ public sealed class BluetoothTransport : ITransport
         NativeNoise core,
         NoiseIdentityMaterial identity,
         NoiseIdentityStore identityStore,
-        Func<string, CancellationToken, Task<bool>> approval)
+        Func<string, string?, CancellationToken, Task<bool>> approval,
+        Func<byte[], string?>? describePairingWarning = null)
     {
         noiseCoordinator?.Dispose();
         noiseCore = core ?? throw new ArgumentNullException(nameof(core));
@@ -90,7 +93,8 @@ public sealed class BluetoothTransport : ITransport
             noiseIdentityStore,
             sessionGate,
             SendNoiseMessageAsync,
-            requestPairingApproval);
+            requestPairingApproval,
+            describePairingWarning);
         noiseCoordinator.StatusChanged += (_, message) => ReportStatus(message);
         noiseCoordinator.Authenticated += (_, _) =>
         {

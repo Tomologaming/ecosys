@@ -297,6 +297,15 @@ internal class LanTransport(
     @Volatile override var authenticatedPeerDeviceId: String? = null
         private set
 
+    /** Confirmed Noise static public key of the authenticated peer; cleared on disconnect. */
+    @Volatile override var authenticatedPeerStaticKey: ByteArray? = null
+        private set
+
+    @Volatile private var peerLanAddress: String? = null
+
+    override val lastUsedAddress: String?
+        get() = peerLanAddress
+
     override val isConnected: Boolean
         get() = socket?.let { it.isConnected && !it.isClosed } == true
 
@@ -419,6 +428,8 @@ internal class LanTransport(
         closeSession()
         runCatching { socket?.close() }
         socket = connected
+        val peerPort = if (initiator) connected.port else LanDiscovery.PORT
+        peerLanAddress = "lan:$host:$peerPort"
         peerName = displayName ?: "Ecosys-Gerät"
         val input: InputStream = bufferedInput ?: BufferedInputStream(connected.getInputStream())
         val output = connected.getOutputStream()
@@ -449,6 +460,7 @@ internal class LanTransport(
                     ?: throw IllegalStateException("Authenticated peer device ID is unavailable.")
                 secureSession = established
                 authenticatedPeerDeviceId = peerId
+                authenticatedPeerStaticKey = established.remoteStaticKey().copyOf()
                 sessionGate.onApplicationFramesReady()
                 onPeerAuthenticated(peerId)
                 onState("Noise XX authentifiziert · verschlüsselte Netzwerk-Frames bereit")
@@ -541,6 +553,8 @@ internal class LanTransport(
 
     private fun closeSession() {
         authenticatedPeerDeviceId = null
+        authenticatedPeerStaticKey = null
+        peerLanAddress = null
         runCatching { secureSession?.close() }
         secureSession = null
     }

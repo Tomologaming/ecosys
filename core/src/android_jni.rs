@@ -14,7 +14,9 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 use crate::{
     file_transfer::{FileOffer, FileTransferReceiver},
-    generate_static_keypair, CoreError, HandshakeRole, InMemoryTrustStore,
+    generate_static_keypair,
+    known_devices::{KeyStatus, KnownDevice, KnownDevices, RememberOutcome},
+    CoreError, HandshakeRole, InMemoryTrustStore,
     NoiseHandshake, PendingSession, SecureSession, TrustStore,
 };
 
@@ -629,6 +631,192 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeFreeSessio
     if handle != 0 {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(handle as *mut SecureSession));
+        }));
+    }
+}
+
+// ---------------------------------------------------------- known devices
+//
+// The Android shell opens the store at an app-private file inside its user
+// profile (`filesDir/known-devices.json`). The same Rust store and JSON format
+// are used on every platform.
+
+fn with_known_devices<R>(handle: jlong, operation: impl FnOnce(&mut KnownDevices) -> R) -> Option<R> {
+    if handle == 0 { return None; }
+    unsafe { Some(operation(&mut *(handle as *mut KnownDevices))) }
+}
+
+fn jstring_text(env: &mut JNIEnv, value: &JString) -> Option<String> {
+    if value.is_null() { return None; }
+    let text: String = env.get_string(value).ok()?.into();
+    Some(text)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeOpen(
+    mut env: JNIEnv,
+    _this: JObject,
+    path: JString,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let path = jstring_text(&mut env, &path)?;
+        let store = if path.trim().is_empty() {
+            KnownDevices::in_memory()
+        } else {
+            KnownDevices::open(path)
+        };
+        Some(Box::into_raw(Box::new(store)) as jlong)
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeList(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let json = with_known_devices(handle, |store| store.snapshot_json())?;
+        Some(string(&mut env, &json))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeKeyStatus(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    public_key: JByteArray,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id = jstring_text(&mut env, &id)?;
+        let key_raw = bytes(&mut env, public_key).ok()?;
+        let key: [u8; 32] = key_raw.try_into().ok()?;
+        let status = with_known_devices(handle, |store| store.key_status(&id, &key))?;
+        Some(match status {
+            KeyStatus::Unknown => 0,
+            KeyStatus::Matches => 1,
+            KeyStatus::Changed => 2,
+        })
+    })).ok().flatten().unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeRemember(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    name: JString,
+    platform: JString,
+    public_key: JByteArray,
+    address: JString,
+    now_ms: jlong,
+    replace_changed_key: jboolean,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id = jstring_text(&mut env, &id)?;
+        let name = jstring_text(&mut env, &name)?;
+        let platform = jstring_text(&mut env, &platform)?;
+        let address = if address.is_null() { None } else { Some(jstring_text(&mut env, &address)?) };
+        let key_raw = bytes(&mut env, public_key).ok()?;
+        let key: [u8; 32] = key_raw.try_into().ok()?;
+        let device = KnownDevice {
+            id,
+            name,
+            platform,
+            public_key: key,
+            last_address: address,
+            last_connected_at: now_ms,
+        };
+        let outcome = with_known_devices(handle, |store| store.remember(device, replace_changed_key != 0))?;
+        Some(match outcome {
+            Ok(RememberOutcome::Added) => 0,
+            Ok(RememberOutcome::Updated) => 1,
+            Ok(RememberOutcome::Unchanged) => 2,
+            Ok(RememberOutcome::KeyChangedRequiresConfirmation) => 3,
+            Err(CoreError::TrustStore(_)) => {
+                // A full store is reported as a storage failure; the caller
+                // must not drop confirmed devices silently.
+                return Some(4);
+            }
+            Err(_) => -2,
+        })
+    })).ok().flatten().unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeRename(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    name: JString,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id = jstring_text(&mut env, &id)?;
+        let name = jstring_text(&mut env, &name)?;
+        if id.trim().is_empty() || name.trim().is_empty() { return Some(2); }
+        let result = with_known_devices(handle, |store| store.rename(&id, &name))?;
+        Some(match result {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(_) => 3,
+        })
+    })).ok().flatten().unwrap_or(2)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeForget(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id = jstring_text(&mut env, &id)?;
+        if id.trim().is_empty() { return Some(2); }
+        let result = with_known_devices(handle, |store| store.forget(&id))?;
+        Some(match result {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(_) => 3,
+        })
+    })).ok().flatten().unwrap_or(2)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeRecordConnection(
+    mut env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+    id: JString,
+    address: JString,
+    now_ms: jlong,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let id = jstring_text(&mut env, &id)?;
+        if id.trim().is_empty() { return Some(2); }
+        let address = if address.is_null() { None } else { Some(jstring_text(&mut env, &address)?) };
+        let result = with_known_devices(handle, |store| store.record_connection(&id, address.as_deref(), now_ms))?;
+        Some(match result {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(_) => 3,
+        })
+    })).ok().flatten().unwrap_or(2)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeKnownDevices_nativeFree(
+    _env: JNIEnv,
+    _this: JObject,
+    handle: jlong,
+) {
+    if handle != 0 {
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(handle as *mut KnownDevices));
         }));
     }
 }

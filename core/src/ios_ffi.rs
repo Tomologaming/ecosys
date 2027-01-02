@@ -15,6 +15,7 @@ use crate::{
     ble_fragment::{BleFrameReassembler, BleFrameWriter},
     file_transfer::{ChunkDisposition, FileOffer, FileTransferReceiver},
     generate_static_keypair,
+    known_devices::{KeyStatus, KnownDevice, KnownDevices, RememberOutcome},
     message::{
         device_id_from_static_key, encode_clipboard_set, encode_clipboard_state,
         encode_delivery_receipt,
@@ -961,6 +962,234 @@ pub unsafe extern "C" fn ecosys_ios_ble_reassembler_push(
 
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_ble_reassembler_free(handle: *mut EcosysIOSBleReassembler) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+/// Persistent known-device store (public metadata only, never private keys).
+/// The caller supplies a path inside the current user profile. The store writes
+/// atomically on every successful mutation and decodes tolerantly.
+pub struct EcosysKnownDevices {
+    inner: KnownDevices,
+}
+
+unsafe fn input_text(ptr: *const u8, len: usize) -> Result<String, i32> {
+    let bytes = input(ptr, len)?;
+    std::str::from_utf8(bytes)
+        .map(|value| value.to_owned())
+        .map_err(|_| INVALID_ARGUMENT)
+}
+
+/// Opens or creates the store at `path` (UTF-8). An empty path creates an
+/// in-memory store. Missing or damaged files yield an empty store.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_new(
+    path: *const u8,
+    path_len: usize,
+) -> *mut EcosysKnownDevices {
+    match catch_unwind(AssertUnwindSafe(|| unsafe {
+        let inner = if path_len == 0 {
+            KnownDevices::in_memory()
+        } else {
+            let text = input_text(path, path_len).ok()?;
+            KnownDevices::open(text)
+        };
+        Some(Box::into_raw(Box::new(EcosysKnownDevices { inner })))
+    })) {
+        Ok(Some(handle)) => handle,
+        _ => ptr::null_mut(),
+    }
+}
+
+/// Writes the JSON array of known devices (newest connection first).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_list(
+    handle: *const EcosysKnownDevices,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || output.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        *output = EcosysIOSBuffer::default();
+        let json = (*handle).inner.snapshot_json();
+        *output = into_buffer(json.into_bytes());
+        Ok(())
+    })
+}
+
+/// Compares a 32-byte Noise static key with the stored known device.
+/// `status_out`: 0 = unknown ID, 1 = key matches, 2 = key changed.
+/// Return: 0 = ok, 1 = invalid argument.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_key_status(
+    handle: *const EcosysKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    public_key: *const u8,
+    status_out: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || public_key.is_null() || status_out.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let id = input_text(id, id_len)?;
+        let mut key = [0u8; 32];
+        key.copy_from_slice(slice::from_raw_parts(public_key, 32));
+        *status_out = match (*handle).inner.key_status(&id, &key) {
+            KeyStatus::Unknown => 0,
+            KeyStatus::Matches => 1,
+            KeyStatus::Changed => 2,
+        };
+        Ok(())
+    })
+}
+
+/// Adds or updates a device after a confirmed Noise session.
+/// `address` may be null or empty. `replace_changed_key` must be 1 only after
+/// the user saw the key-change warning and confirmed the new SAS.
+/// `outcome_out`: 0 = added, 1 = updated, 2 = unchanged,
+/// 3 = key changed and confirmation required (nothing written).
+/// Return: 0 = ok, 1 = invalid argument, 2 = storage failure.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_remember(
+    handle: *mut EcosysKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    name: *const u8,
+    name_len: usize,
+    platform: *const u8,
+    platform_len: usize,
+    public_key: *const u8,
+    address: *const u8,
+    address_len: usize,
+    now_ms: i64,
+    replace_changed_key: u8,
+    outcome_out: *mut u8,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || public_key.is_null() || outcome_out.is_null() || replace_changed_key > 1 {
+            return Err(INVALID_ARGUMENT);
+        }
+        let id = input_text(id, id_len)?;
+        let name = input_text(name, name_len)?;
+        let platform = input_text(platform, platform_len)?;
+        let address = if address_len == 0 {
+            None
+        } else {
+            Some(input_text(address, address_len)?)
+        };
+        let mut key = [0u8; 32];
+        key.copy_from_slice(slice::from_raw_parts(public_key, 32));
+        let device = KnownDevice {
+            id,
+            name,
+            platform,
+            public_key: key,
+            last_address: address,
+            last_connected_at: now_ms,
+        };
+        match (*handle).inner.remember(device, replace_changed_key == 1) {
+            Ok(outcome) => {
+                *outcome_out = match outcome {
+                    RememberOutcome::Added => 0,
+                    RememberOutcome::Updated => 1,
+                    RememberOutcome::Unchanged => 2,
+                    RememberOutcome::KeyChangedRequiresConfirmation => 3,
+                };
+                Ok(())
+            }
+            Err(_) => Err(CORE_FAILURE),
+        }
+    })
+}
+
+/// Renames a known device. An empty name is rejected.
+/// Return: 0 = renamed, 1 = not found or unchanged, 2 = invalid argument, 3 = storage failure.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_rename(
+    handle: *mut EcosysKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    name: *const u8,
+    name_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let id = input_text(id, id_len)?;
+        let name = input_text(name, name_len)?;
+        if id.trim().is_empty() || name.trim().is_empty() {
+            return Err(INVALID_ARGUMENT);
+        }
+        match (*handle).inner.rename(&id, &name) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(1),
+            Err(_) => Err(3),
+        }
+    })
+}
+
+/// Removes a known device. The Noise key pin stays managed by the platform.
+/// Return: 0 = removed, 1 = not found, 2 = invalid argument, 3 = storage failure.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_forget(
+    handle: *mut EcosysKnownDevices,
+    id: *const u8,
+    id_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let id = input_text(id, id_len)?;
+        if id.trim().is_empty() {
+            return Err(INVALID_ARGUMENT);
+        }
+        match (*handle).inner.forget(&id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(1),
+            Err(_) => Err(3),
+        }
+    })
+}
+
+/// Records a successful connection: last connected time and optional address.
+/// Return: 0 = updated, 1 = not found, 2 = invalid argument, 3 = storage failure.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_record_connection(
+    handle: *mut EcosysKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    address: *const u8,
+    address_len: usize,
+    now_ms: i64,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let id = input_text(id, id_len)?;
+        if id.trim().is_empty() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let address = if address_len == 0 {
+            None
+        } else {
+            Some(input_text(address, address_len)?)
+        };
+        match (*handle).inner.record_connection(&id, address.as_deref(), now_ms) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(1),
+            Err(_) => Err(3),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_known_devices_free(handle: *mut EcosysKnownDevices) {
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }

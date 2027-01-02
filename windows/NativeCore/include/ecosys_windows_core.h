@@ -17,7 +17,40 @@ typedef struct EcosysWindowsBuffer {
     size_t len;
 } EcosysWindowsBuffer;
 
+typedef struct EcosysKnownDevices EcosysWindowsKnownDevices;
+
 uint32_t ecosys_windows_abi_version(void);
+
+/* Persistent known-device store (public metadata only, never private keys).
+ * Status codes: remember: 0 ok, 1 invalid, 2 storage. outcome_out: 0 added,
+ * 1 updated, 2 unchanged, 3 key changed requires confirmation. list: 0 ok,
+ * 1 invalid. key_status: 0 ok, 1 invalid; status_out 0 unknown, 1 matches,
+ * 2 changed. rename/forget/record: 0 ok, 1 not found/unchanged, 2 invalid,
+ * 3 storage. */
+EcosysWindowsKnownDevices *ecosys_windows_known_devices_new(
+    const uint8_t *path, size_t path_len);
+int32_t ecosys_windows_known_devices_list(
+    const EcosysWindowsKnownDevices *handle, EcosysWindowsBuffer *output);
+int32_t ecosys_windows_known_devices_key_status(
+    const EcosysWindowsKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *public_key, uint8_t *status_out);
+int32_t ecosys_windows_known_devices_remember(
+    EcosysWindowsKnownDevices *handle,
+    const uint8_t *id, size_t id_len,
+    const uint8_t *name, size_t name_len,
+    const uint8_t *platform, size_t platform_len,
+    const uint8_t *public_key,
+    const uint8_t *address, size_t address_len,
+    int64_t now_ms, uint8_t replace_changed_key, uint8_t *outcome_out);
+int32_t ecosys_windows_known_devices_rename(
+    EcosysWindowsKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *name, size_t name_len);
+int32_t ecosys_windows_known_devices_forget(
+    EcosysWindowsKnownDevices *handle, const uint8_t *id, size_t id_len);
+int32_t ecosys_windows_known_devices_record_connection(
+    EcosysWindowsKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *address, size_t address_len, int64_t now_ms);
+void ecosys_windows_known_devices_free(EcosysWindowsKnownDevices *handle);
 int32_t ecosys_windows_identity_generate(uint8_t *public_key_out, uint8_t *private_key_out);
 
 EcosysWindowsHandshake *ecosys_windows_handshake_new(

@@ -12,6 +12,7 @@ open Bluetooth sockets or access platform storage directly.
 - HKDF-BLAKE2s eight-digit SAS derivation.
 - Encrypted mutual `CONFIRM_PAIR`; unknown peers require both local and remote confirmation.
 - `TrustStore` abstraction; the in-memory implementation is for tests only.
+- Persistent known-device store (`known_devices.rs`): device ID, display name, platform, confirmed 32-byte Noise public key, last used address and last connection time. Writes a caller-chosen JSON file inside the user profile atomically, decodes tolerantly, is bounded to 64 entries, supports rename, forget, connection recording and key-change detection, and never stores private keys. Exposed through the iOS/Windows C ABI (`*_known_devices_*`) and Android JNI (`NativeKnownDevices`). See `docs/known-devices.md`.
 - Authorized Noise transport encryption and authenticated decryption.
 - Terminal `SecureSession` close behavior: malformed inbound frames or authentication failures drop transport cipher states; later operations return `SessionClosed`.
 - Encrypted frame helpers that combine Noise AEAD with the bounded two-byte big-endian frame format.
@@ -33,7 +34,7 @@ The Rust session owns schema validation, sender binding, bounded per-session rep
 - Clipboard sharing, file-transfer resume and an explicit file-cancel message.
 - Physical-device and recovery validation for Android, iOS and Windows protected identity/trust storage.
 - Per-peer retry/rate limiting and platform lifecycle orchestration.
-- Persistent peer metadata and cross-platform pairing UX improvements.
+- Cross-platform pairing UX improvements; platform UI validation for the new known-device store on real devices.
 - File-transfer chunk acknowledgements, explicit cancel/resume and cross-platform physical file tests.
 - Fuzz targets, property tests, MITM/interoperability harness and independent cryptographic review.
 

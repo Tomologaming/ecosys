@@ -199,6 +199,12 @@ protocol IOSNoiseKeychainBackend {
     /// Returns false only when the item already exists.
     func add(service: String, account: String, data: Data) throws -> Bool
     func readAll(service: String) throws -> [Data]
+    /// Removes one item. Test backends that do not support removal keep the default.
+    func remove(service: String, account: String) throws -> Bool
+}
+
+extension IOSNoiseKeychainBackend {
+    func remove(service: String, account: String) throws -> Bool { false }
 }
 
 private final class IOSKeychainBackend: IOSNoiseKeychainBackend {
@@ -264,6 +270,19 @@ private final class IOSKeychainBackend: IOSNoiseKeychainBackend {
             return [one]
         }
         throw IOSNoiseError.invalidIdentity
+    }
+
+    func remove(service: String, account: String) throws -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound {
+            return status == errSecSuccess
+        }
+        throw IOSNoiseError.keychain(status)
     }
 }
 
@@ -363,6 +382,16 @@ final class IOSNoiseIdentityStore {
         }
         let account = publicKey.map { String(format: "%02x", $0) }.joined()
         _ = try backend.add(service: trustService, account: account, data: publicKey)
+    }
+
+    /// Removes one old pin when the user forgets a known device. The next
+    /// connection then requires a fresh SAS confirmation on both devices.
+    func forgetTrustedKey(_ publicKey: Data) throws {
+        guard publicKey.count == 32 else {
+            throw IOSNoiseError.invalidIdentity
+        }
+        let account = publicKey.map { String(format: "%02x", $0) }.joined()
+        _ = try backend.remove(service: trustService, account: account)
     }
 
     private func identity(from record: Data) throws -> IOSNoiseIdentity {
