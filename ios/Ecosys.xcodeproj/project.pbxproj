@@ -78,6 +78,9 @@
  100000000000000000000071 /* ContinuityCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000047 /* ContinuityCameraView.swift */; };
  100000000000000000000072 /* ContinuityCameraProtocol.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000050 /* ContinuityCameraProtocol.swift */; };
  100000000000000000000073 /* ContinuityCameraTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000048 /* ContinuityCameraTests.swift */; };
+ 100000000000000000000074 /* TransferResumeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000051 /* TransferResumeStore.swift */; };
+ 100000000000000000000075 /* TransferResumeStore.swift in Tests */ = {isa = PBXBuildFile; fileRef = 200000000000000000000051 /* TransferResumeStore.swift */; };
+ 100000000000000000000076 /* IOSFileResumeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000052 /* IOSFileResumeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* PBXFileReference section */
@@ -131,6 +134,8 @@
  200000000000000000000047 /* ContinuityCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraView.swift; sourceTree = "<group>"; };
  200000000000000000000048 /* ContinuityCameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraTests.swift; sourceTree = "<group>"; };
  200000000000000000000050 /* ContinuityCameraProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuityCameraProtocol.swift; sourceTree = "<group>"; };
+ 200000000000000000000051 /* TransferResumeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferResumeStore.swift; sourceTree = "<group>"; };
+ 200000000000000000000052 /* IOSFileResumeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSFileResumeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* PBXFrameworksBuildPhase section */
@@ -170,6 +175,7 @@
  200000000000000000000050,
  200000000000000000000046,
  200000000000000000000047,
+ 200000000000000000000051,
  ); path = Ecosys; sourceTree = "<group>"; };
  400000000000000000000005 = {isa = PBXGroup; children = (
  200000000000000000000011,
@@ -189,6 +195,7 @@
  200000000000000000000041,
  200000000000000000000043,
  200000000000000000000048,
+ 200000000000000000000052,
  ); path = EcosysTests; sourceTree = "<group>"; };
  400000000000000000000006 = {isa = PBXGroup; children = (
  200000000000000000000025,
@@ -258,7 +265,8 @@
  100000000000000000000064,
  100000000000000000000069,
  100000000000000000000070,
- 100000000000000000000071
+ 100000000000000000000071,
+ 100000000000000000000074
  ); runOnlyForDeploymentPostprocessing = 0; };
  600000000000000000000004 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
  100000000000000000000009,
@@ -298,6 +306,8 @@
  100000000000000000000057,
  100000000000000000000061,
  100000000000000000000065,
+ 100000000000000000000075,
+ 100000000000000000000076,
  100000000000000000000058,
  100000000000000000000062,
  100000000000000000000072,

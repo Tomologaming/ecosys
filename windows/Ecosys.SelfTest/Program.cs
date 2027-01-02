@@ -136,6 +136,78 @@ Check("received files never overwrite an existing file",
     FileTransferRules.NonCollidingPath("Empfang", "foto.jpg", usedNames.Contains) ==
     Path.Combine("Empfang", "foto (2).jpg"));
 
+// ------------------------------------------------------- file resume store
+var resumeRoot = Path.Combine(Path.GetTempPath(), "ecosys-selftest-" + Guid.NewGuid().ToString("N"));
+var resumeQuarantine = Path.Combine(resumeRoot, "Quarantine");
+var resumeStore = new TransferResumeStore(resumeQuarantine, Path.Combine(resumeRoot, "Resume"));
+var resumeSender = "noise-" + new string('a', 64);
+var foreignSender = "noise-" + new string('b', 64);
+var resumeOfferOk = FileTransferRules.TryCreateOffer("t-resume", "bericht.pdf", 65536, 2, emptySha, out var resumeOffer);
+var resumePartial = Path.Combine(resumeQuarantine, "partial.part");
+Directory.CreateDirectory(resumeQuarantine);
+File.WriteAllBytes(resumePartial, new byte[FileTransferRules.ChunkBytes]);
+var resumeNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+var resumeRecord = new IncomingResumeRecord
+{
+    TransferId = "t-resume",
+    FileName = "bericht.pdf",
+    Size = 65536,
+    Chunks = 2,
+    Sha256 = emptySha,
+    ReceivedChunks = 1,
+    SenderId = resumeSender,
+    PartialPath = resumePartial,
+    UpdatedAtMs = resumeNow
+};
+Check("resume record validates and matches the bound device, transfer ID and file",
+    resumeOfferOk && resumeOffer is not null &&
+    resumeStore.ValidateIncoming(resumeRecord, resumeOffer) &&
+    resumeRecord.MatchesOffer(resumeOffer!, resumeSender) &&
+    !resumeRecord.MatchesOffer(resumeOffer!, foreignSender) &&
+    resumeRecord.BytesReceived == FileTransferRules.ChunkBytes &&
+    !resumeStore.IsContainedPartialPath(Path.Combine(resumeRoot, "outside.part")) &&
+    resumeStore.IsContainedPartialPath(resumePartial) &&
+    TransferResumeStore.IsValidSenderId(resumeSender) &&
+    !TransferResumeStore.IsValidSenderId("device-1"));
+resumeStore.SaveIncoming(resumeRecord);
+Check("resume store persists and reloads a partial record",
+    resumeStore.FindIncoming("t-resume") is { ReceivedChunks: 1 } reloaded &&
+    reloaded.PartialPath == resumePartial &&
+    resumeStore.PartialFileMatches(reloaded) &&
+    resumeStore.ListIncoming().Count == 1);
+var changedSize = FileTransferRules.TryCreateOffer("t-resume", "bericht.pdf", 65537, 3, emptySha, out var changedOffer) &&
+    changedOffer is not null && !resumeRecord.MatchesOffer(changedOffer, resumeSender);
+Check("changed size or digest never matches a saved partial",
+    changedSize &&
+    !resumeRecord.MatchesOffer(new IncomingFileOffer("t-resume", "bericht.pdf", 65536, 2, new string('0', 64)), resumeSender));
+var outgoingRecord = new OutgoingResumeRecord
+{
+    TransferId = "t-send-resume",
+    FilePath = resumePartial,
+    FileName = "bericht.pdf",
+    Size = 65536,
+    Chunks = 2,
+    Sha256 = emptySha,
+    SenderId = resumeSender,
+    ConfirmedChunks = 1,
+    UpdatedAtMs = resumeNow
+};
+resumeStore.SaveOutgoing(outgoingRecord);
+Check("resume store finds an interrupted outgoing job for the same file and peer",
+    resumeStore.FindOutgoingForFile(resumePartial, 65536, emptySha, resumeSender)?.TransferId == "t-send-resume" &&
+    resumeStore.FindOutgoingForFile(resumePartial, 65536, emptySha, foreignSender) is null &&
+    !resumeStore.ValidateOutgoing(new OutgoingResumeRecord
+    {
+        TransferId = "t-send-resume", FilePath = resumePartial, FileName = "bericht.pdf", Size = 65536,
+        Chunks = 3, Sha256 = emptySha, SenderId = resumeSender, ConfirmedChunks = 1, UpdatedAtMs = resumeNow
+    }));
+resumeStore.Prune(resumeNow + (long)IncomingResumeRecord.MaxAge.TotalMilliseconds + 1);
+Check("expired resume records and partial files are pruned after 7 days",
+    resumeStore.FindIncoming("t-resume") is null &&
+    resumeStore.FindOutgoing("t-send-resume") is null &&
+    !File.Exists(resumePartial));
+try { Directory.Delete(resumeRoot, recursive: true); } catch { }
+
 // ------------------------------------------------------ secure session gate
 var secureGate = new SecureSessionGate();
 Check("application-data gate starts closed", !secureGate.CanExchangeApplicationData);

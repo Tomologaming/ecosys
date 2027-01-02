@@ -174,7 +174,8 @@ uses RFCOMM only, so Android-to-iOS file transfer remains impossible.
 
 ### file.accept / file.reject / file.cancel
 
-Payload: `{ "transferId": "8f6c..." }`.
+Payload: `{ "transferId": "8f6c..." }`. `file.accept` MAY additionally carry
+`"offset": <u32>` (see Resume below).
 
 - After showing the offer, the receiver sends `file.accept` only after explicit local user
   consent, or `file.reject`/`file.cancel` to decline. The legacy `file.reject` alias is
@@ -246,9 +247,22 @@ Payload: `{ "transferId": "8f6c..." }`.
   default) with a new `messageId` for every envelope and the same transfer ID/chunk
   index/data. Exhaustion fails the file and sends `file.cancel` if the authenticated session
   is still available.
-- Resume: there is no mid-file resume in this protocol slice. A relaunch/disconnect marks
-  the persisted job interrupted/failed and permits a clean retry from the start of unfinished
-  files only.
+- Resume: an accepted incoming transfer persists a resume record (transfer ID, file name,
+  size, chunk count, SHA-256, received chunk count, bound sender device ID, partial file path,
+  last update time) and its private quarantine `.part` file. After a disconnect, standby, app
+  close or restart the sender offers the same transfer ID with the unchanged file description.
+  The receiver resumes only when the authenticated sender ID, transfer ID, file name, size,
+  chunk count and SHA-256 match the record and the partial file has the exact expected length;
+  it replays the persisted prefix through the Rust receiver (re-hashing without rewriting) and
+  replies `file.accept` with optional `offset` set to the number of persisted chunks. The
+  sender starts at chunk `offset` and sends only the missing chunks; final SHA-256 and size
+  are still verified over the complete file. A foreign device, changed size/hash or changed
+  file name never resumes an old partial file: the receiver deletes the record and partial
+  file and asks the user again with a normal offer. A failed final check also deletes them.
+  `offset` is optional and older peers ignore it, so a missing offset means chunk 0 (fresh
+  start). `offset` must be `0..=3200` in `file.accept`. Records older than 7 days are pruned
+  together with their partial files; the user can discard an interrupted transfer at any time.
+  Platforms never open a partial or verified file automatically.
 
 ### file.error
 

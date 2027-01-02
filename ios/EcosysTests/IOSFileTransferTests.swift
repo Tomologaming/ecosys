@@ -116,16 +116,25 @@ final class IOSFileTransferTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: published.path))
     }
 
-    func testPurgeStaleQuarantineFilesRemovesOnlyPartFiles() throws {
+    func testPurgeStaleQuarantineFilesRemovesOnlyExpiredPartFiles() throws {
         let directory = try IOSFileQuarantineReceiver.quarantineDirectory()
         let stale = directory.appendingPathComponent("stale-\(UUID().uuidString).part")
+        let fresh = directory.appendingPathComponent("fresh-\(UUID().uuidString).part")
         let keep = directory.appendingPathComponent("keep-\(UUID().uuidString).tmp")
-        defer { try? FileManager.default.removeItem(at: keep) }
+        defer {
+            try? FileManager.default.removeItem(at: fresh)
+            try? FileManager.default.removeItem(at: keep)
+        }
         try Data([1, 2, 3]).write(to: stale)
-        try Data([4, 5, 6]).write(to: keep)
+        try Data([4, 5, 6]).write(to: fresh)
+        try Data([7, 8, 9]).write(to: keep)
+        // Mark one partial as older than the 7-day retention period.
+        let old = Date().addingTimeInterval(-8 * 24 * 60 * 60)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: stale.path)
 
         IOSFileQuarantineReceiver.purgeStaleQuarantineFiles()
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: keep.path))
     }
 
@@ -140,7 +149,13 @@ final class IOSFileTransferTests: XCTestCase {
         XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: offerData), .offer(offer))
 
         let acceptData = try IOSFileMessageEncoder.accept(localPublicKey: localKey, transferID: offer.transferID)
-        XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: acceptData), .accept(transferID: offer.transferID))
+        XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: acceptData), .accept(transferID: offer.transferID, offset: 0))
+
+        let resumeAcceptData = try IOSFileMessageEncoder.accept(localPublicKey: localKey, transferID: offer.transferID, offset: 2)
+        XCTAssertEqual(
+            IOSFileTransferWireParser.parse(envelopeData: resumeAcceptData),
+            .accept(transferID: offer.transferID, offset: 2)
+        )
 
         let rejectData = try IOSFileMessageEncoder.reject(localPublicKey: localKey, transferID: offer.transferID)
         XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: rejectData), .reject(transferID: offer.transferID))

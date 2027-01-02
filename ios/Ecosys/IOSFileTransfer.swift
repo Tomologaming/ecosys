@@ -25,18 +25,22 @@ final class IOSFileQuarantineReceiver {
 
     private let offer: IOSIncomingFileOffer
     private let capacityProvider: (URL) -> Int64?
+    private let resumePartialURL: URL?
     private var core: OpaquePointer?
     private var quarantineURL: URL?
     private var handle: FileHandle?
     private var accepted = false
     private var completed = false
+    private var receivedChunksCount: UInt32 = 0
 
     init(
         offer: IOSIncomingFileOffer,
-        capacityProvider: @escaping (URL) -> Int64? = IOSFileQuarantineReceiver.defaultAvailableCapacity
+        capacityProvider: @escaping (URL) -> Int64? = IOSFileQuarantineReceiver.defaultAvailableCapacity,
+        resumePartialURL: URL? = nil
     ) throws {
         self.offer = offer
         self.capacityProvider = capacityProvider
+        self.resumePartialURL = resumePartialURL
         let transfer = Data(offer.transferID.utf8)
         let name = Data(offer.fileName.utf8)
         let digest = Data(offer.sha256.utf8)
@@ -57,10 +61,28 @@ final class IOSFileQuarantineReceiver {
     }
 
     var isAccepted: Bool { accepted }
+    /// Number of chunks already accepted and persisted in the quarantine file.
+    var receivedChunks: UInt32 { receivedChunksCount }
+    /// Path of the active or suspended partial file.
+    var partialFileURL: URL? { quarantineURL }
+
+    /// Bytes already persisted in the partial file for this offer.
+    static func expectedPartialBytes(forChunks chunks: UInt32, offer: IOSIncomingFileOffer) -> UInt64 {
+        let raw = UInt64(chunks) * UInt64(IOSFileTransferRules.chunkBytes)
+        return min(raw, offer.size)
+    }
 
     /// Call only after the user has accepted the offer in the UI.
     func accept() throws {
+        try accept(resumeFromChunks: 0)
+    }
+
+    /// Accepts the offer and either creates a fresh `.part` file or resumes the
+    /// persisted partial file. On resume the existing prefix is replayed through
+    /// the Rust receiver (hashing only, no new bytes written) before appending.
+    func accept(resumeFromChunks: UInt32) throws {
         guard let core, !accepted, !completed else { throw StoreError.notAccepted }
+        let resuming = resumeFromChunks > 0
         do {
             let directory = try Self.quarantineDirectory()
             let required = Int64(offer.size) + 1024 * 1024
@@ -72,14 +94,67 @@ final class IOSFileQuarantineReceiver {
             } catch {
                 throw StoreError.invalidOffer
             }
+
+            if resumeFromChunks > 0 {
+                guard resumeFromChunks <= offer.chunks,
+                      let partial = resumePartialURL else {
+                    throw StoreError.invalidOffer
+                }
+                let resolved = partial.standardizedFileURL.resolvingSymlinksInPath()
+                let root = directory.standardizedFileURL.resolvingSymlinksInPath()
+                guard resolved.path.hasPrefix(root.path + "/"), resolved.pathExtension == "part" else {
+                    throw StoreError.invalidOffer
+                }
+                let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values?.isRegularFile == true,
+                      let size = values?.fileSize,
+                      UInt64(size) == Self.expectedPartialBytes(forChunks: resumeFromChunks, offer: offer) else {
+                    throw StoreError.invalidChunk
+                }
+                let reader = try FileHandle(forReadingFrom: resolved)
+                defer { try? reader.close() }
+                for index in 0..<resumeFromChunks {
+                    guard let length = IOSFileTransferRules.chunkLength(forFileSize: offer.size, index: index) else {
+                        throw StoreError.invalidChunk
+                    }
+                    let chunk = try reader.read(upToCount: length) ?? Data()
+                    guard chunk.count == length else { throw StoreError.invalidChunk }
+                    var disposition: UInt8 = 0
+                    let result = chunk.withUnsafeBytes { raw in
+                        ecosys_ios_file_receiver_accept_chunk_ex(
+                            core, index,
+                            raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count,
+                            &disposition
+                        )
+                    }
+                    guard result == 0, disposition == 0 else { throw StoreError.invalidChunk }
+                }
+                let writer = try FileHandle(forUpdating: resolved)
+                try writer.seekToEnd()
+                self.quarantineURL = resolved
+                self.handle = writer
+                self.receivedChunksCount = resumeFromChunks
+                self.accepted = true
+                return
+            }
+
             let url = directory.appendingPathComponent(UUID().uuidString + ".part", isDirectory: false)
             guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [
                 .protectionKey: ShareHandoffConstants.fileProtection
             ]) else { throw StoreError.ioFailure }
             self.quarantineURL = url
             self.handle = try FileHandle(forWritingTo: url)
+            self.receivedChunksCount = 0
             self.accepted = true
+        } catch let error as StoreError where resuming && error == .insufficientSpace {
+            // Keep an existing partial file when only free space is missing.
+            suspend()
+            throw error
         } catch {
+            let preserved = resuming ? resumePartialURL : nil
+            if let preserved {
+                try? FileManager.default.removeItem(at: preserved)
+            }
             discard()
             throw error
         }
@@ -119,11 +194,23 @@ final class IOSFileQuarantineReceiver {
         }
         do {
             try handle.write(contentsOf: bytes)
+            receivedChunksCount = index + 1
             return true
         } catch {
             discard()
             throw StoreError.ioFailure
         }
+    }
+
+    /// Closes the open file and Rust state on interruption (disconnect, standby,
+    /// app close) but keeps the `.part` file so a later connection can resume.
+    func suspend() {
+        try? handle?.synchronize()
+        try? handle?.close()
+        handle = nil
+        closeCore()
+        accepted = false
+        completed = true
     }
 
     /// Verify the Rust-side byte count and SHA-256, then publish into app-private
@@ -204,19 +291,21 @@ final class IOSFileQuarantineReceiver {
         return values?.volumeAvailableCapacity.map { Int64($0) }
     }
 
-    /// No partial-file resume is part of the initial protocol. On a fresh app
-    /// launch every leftover `.part` file is therefore deleted so no stale
-    /// quarantine data can later be mistaken for an active transfer.
-    nonisolated static func purgeStaleQuarantineFiles() {
+    /// Removes only orphaned `.part` files older than the resume retention
+    /// period. Valid resumable partials are kept and managed by the resume store.
+    nonisolated static func purgeStaleQuarantineFiles(maxAge: TimeInterval = 7 * 24 * 60 * 60) {
         guard let directory = try? quarantineDirectory(),
               let entries = try? FileManager.default.contentsOfDirectory(
                 at: directory,
-                includingPropertiesForKeys: nil,
+                includingPropertiesForKeys: [.contentModificationDateKey],
                 options: []
               ) else {
             return
         }
+        let cutoff = Date().addingTimeInterval(-maxAge)
         for entry in entries where entry.pathExtension == "part" {
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, modified >= cutoff { continue }
             try? FileManager.default.removeItem(at: entry)
         }
     }
@@ -263,8 +352,9 @@ final class IOSFileQuarantineReceiver {
     }
 
     deinit {
+        // Close handles only; accepted partial files stay on disk for resume
+        // until the resume store prunes/discards them explicitly.
         if let handle { try? handle.close() }
-        if let quarantineURL { try? FileManager.default.removeItem(at: quarantineURL) }
         if let core { ecosys_ios_file_receiver_free(core) }
     }
 }
@@ -295,11 +385,21 @@ enum IOSFileMessageEncoder {
     static func accept(
         localPublicKey: Data,
         transferID: String,
+        offset: UInt32 = 0,
         messageID: String = IOSFileTransferRules.randomMessageID()
     ) throws -> Data {
-        try encode(
+        guard offset <= IOSFileTransferRules.maxChunks else {
+            throw IOSNoiseError.invalidBuffer
+        }
+        var payload: [String: Any] = ["transferId": transferID]
+        // Older peers ignore unknown fields; they always accept from chunk 0.
+        // Omit offset 0 so the fresh acceptance matches the legacy wire shape.
+        if offset > 0 {
+            payload["offset"] = NSNumber(value: offset)
+        }
+        return try encode(
             type: "file.accept",
-            payload: ["transferId": transferID],
+            payload: payload,
             messageID: messageID,
             localPublicKey: localPublicKey
         )

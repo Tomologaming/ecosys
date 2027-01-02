@@ -18,8 +18,9 @@ use crate::{
     message::{
         device_id_from_static_key, encode_clipboard_set, encode_clipboard_state,
         encode_delivery_receipt,
-        encode_file_accept, encode_file_chunk, encode_file_complete, encode_file_message,
-        encode_file_offer, encode_file_reject, encode_text_message, encode_video_message,
+        encode_file_accept, encode_file_accept_offset, encode_file_chunk, encode_file_complete,
+        encode_file_message, encode_file_offer, encode_file_reject, encode_text_message,
+        encode_video_message,
     },
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
     session::SecureSession,
@@ -564,6 +565,28 @@ pub unsafe extern "C" fn ecosys_ios_encode_file_accept(
     })
 }
 
+/// Encode a `file.accept` that tells the sender to resume at `offset_chunks`.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_file_accept_offset(
+    local_static_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    transfer_id: *const u8, transfer_id_len: usize,
+    offset_chunks: u32,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let encoded = core_status(encode_file_accept_offset(id, key, timestamp_ms, transfer, offset_chunks))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
 /// Encode the single response that declines an offered file transfer.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_encode_file_reject(
@@ -757,6 +780,19 @@ pub unsafe extern "C" fn ecosys_ios_file_receiver_accept_chunk_ex(
             ChunkDisposition::Accepted => 0,
             ChunkDisposition::Duplicate => 1,
         };
+        Ok(())
+    })
+}
+
+/// Report how many chunks this receiver has accepted (the resume offset).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_file_receiver_received_chunks(
+    handle: *const EcosysIOSFileReceiver,
+    chunks_out: *mut u32,
+) -> i32 {
+    status(|| unsafe {
+        if handle.is_null() || chunks_out.is_null() { return Err(INVALID_ARGUMENT); }
+        *chunks_out = (*handle).inner.received_chunks();
         Ok(())
     })
 }
@@ -1249,6 +1285,63 @@ mod tests {
             assert_eq!(ecosys_ios_file_receiver_finish(receiver), 0);
             ecosys_ios_file_receiver_free(receiver);
         }
+    }
+
+    #[test]
+    fn ffi_receiver_resumes_from_persisted_prefix_and_encoder_carries_offset() {
+        let data = vec![8u8; MAX_FILE_CHUNK_BYTES + 9];
+        let digest = digest_hex(&data);
+        let transfer = b"transfer-resume";
+        let name = b"large.bin";
+        unsafe {
+            let receiver = ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 2, digest.as_ptr(), digest.len(),
+            );
+            assert!(!receiver.is_null());
+            assert_eq!(ecosys_ios_file_receiver_accept(receiver), OK);
+            let mut disposition: u8 = 0;
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                receiver, 0, data.as_ptr(), MAX_FILE_CHUNK_BYTES, &mut disposition
+            ), OK);
+            assert_eq!(disposition, 0);
+            let mut chunks: u32 = 0;
+            assert_eq!(ecosys_ios_file_receiver_received_chunks(receiver, &mut chunks), OK);
+            assert_eq!(chunks, 1);
+            ecosys_ios_file_receiver_free(receiver);
+
+            let resumed = ecosys_ios_file_receiver_new(
+                transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
+                data.len() as u64, 2, digest.as_ptr(), digest.len(),
+            );
+            assert_eq!(ecosys_ios_file_receiver_accept(resumed), OK);
+            // Replay the persisted prefix chunk without appending new bytes.
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                resumed, 0, data.as_ptr(), MAX_FILE_CHUNK_BYTES, &mut disposition
+            ), OK);
+            assert_eq!(disposition, 0);
+            assert_eq!(ecosys_ios_file_receiver_accept_chunk_ex(
+                resumed, 1, data[MAX_FILE_CHUNK_BYTES..].as_ptr(), data.len() - MAX_FILE_CHUNK_BYTES, &mut disposition
+            ), OK);
+            assert_eq!(disposition, 0);
+            assert_eq!(ecosys_ios_file_receiver_finish(resumed), OK);
+            ecosys_ios_file_receiver_free(resumed);
+        }
+
+        let key = [4u8; 32];
+        let id = b"m-resume";
+        let mut output = EcosysIOSBuffer::default();
+        let status = unsafe {
+            ecosys_ios_encode_file_accept_offset(
+                key.as_ptr(), id.as_ptr(), id.len(), 5,
+                transfer.as_ptr(), transfer.len(), 1, &mut output,
+            )
+        };
+        assert_eq!(status, OK);
+        let encoded = unsafe { buffer_bytes(output) };
+        let parsed = ValidatedMessage::parse(&encoded).unwrap();
+        assert_eq!(parsed.kind, MessageKind::FileAccept);
+        assert_eq!(parsed.payload["offset"], 1);
     }
 
     #[test]

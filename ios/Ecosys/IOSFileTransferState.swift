@@ -128,6 +128,8 @@ final class IOSFileChunkSource {
 enum IOSFileSenderEvent: Equatable, Sendable {
     case start
     case accepted
+    /// Receiver already persisted `offset` chunks and asks to continue there.
+    case acceptedOffset(offset: UInt32)
     case ack(index: UInt32)
     case complete(sha256: String)
     case timeout
@@ -201,17 +203,10 @@ struct IOSFileSenderStateMachine: Equatable {
             return .sendOffer
 
         case .accepted:
-            switch phase {
-            case .awaitingAccept:
-                if offer.chunks == 0 {
-                    phase = .awaitingComplete(attempts: 1)
-                    return .sendFinish
-                }
-                phase = .awaitingAck(index: 0, attempts: 1)
-                return .sendChunk(index: 0)
-            default:
-                return .none
-            }
+            return handleAccepted(offset: 0)
+
+        case .acceptedOffset(let offset):
+            return handleAccepted(offset: offset)
 
         case .ack(let index):
             guard case .awaitingAck(let expected, _) = phase else { return .none }
@@ -295,6 +290,22 @@ struct IOSFileSenderStateMachine: Equatable {
                 return .failed("connection_lost")
             }
         }
+    }
+
+    /// Accepts an offer with a resume offset in chunks. Offsets above the
+    /// offered chunk count fail closed as a protocol error.
+    private mutating func handleAccepted(offset: UInt32) -> IOSFileSenderEffect {
+        guard case .awaitingAccept = phase else { return .none }
+        guard offset <= offer.chunks else {
+            phase = .failed(code: "protocol_error")
+            return .failed("protocol_error")
+        }
+        if offset >= offer.chunks {
+            phase = .awaitingComplete(attempts: 1)
+            return .sendFinish
+        }
+        phase = .awaitingAck(index: offset, attempts: 1)
+        return .sendChunk(index: offset)
     }
 }
 
@@ -384,7 +395,7 @@ struct PersistedTransferState: Codable, Equatable, Sendable {
 
 /// Protected, atomic persistence for the active outgoing transfer.
 final class TransferStateStore {
-    static let interruptMessage = "Die App wurde während des Transfers beendet. Das Protokoll unterstützt keine Wiederaufnahme mitten in einer Datei. Der Auftrag kann erneut gestartet werden."
+    static let interruptMessage = "Die App wurde während des Transfers beendet. Bereits empfangene Teile bleiben gespeichert und können in der Liste „Abgebrochene Übertragungen“ fortgesetzt oder verworfen werden."
 
     let fileURL: URL
     private let directoryURL: URL

@@ -1,0 +1,61 @@
+---
+title: "Abgebrochenen Dateiversand fortsetzen"
+description: "Wie Ecosys Teildateien speichert und einen unterbrochenen Dateiversand mit demselben Gerät, derselben Transfer-ID und derselben Prüfsumme fortsetzt."
+---
+Ecosys kann einen unterbrochenen Dateiversand fortsetzen, statt wieder beim
+ersten Block zu beginnen. Der Ablauf bleibt in der authentifizierten
+Noise-XX-Sitzung mit SAS-Bestätigung und Senderbindung: `file.offer`,
+`file.accept`, `file.chunk`, `file.ack`, `file.finish` und `file.complete`.
+Größe und SHA-256 werden weiterhin über die ganze Datei geprüft, bevor sie
+abgelegt wird.
+
+## Gespeicherter Empfangszustand
+Nach ausdrücklicher Zustimmung speichert der Empfänger einen dauerhaften
+Datensatz und die private Teildatei (`.part`) im Quarantäneordner. Der
+Datensatz enthält Transfer-ID, Dateiname, Größe, SHA-256, Anzahl erhaltener
+Blöcke, die gebundene Geräte-ID des Absenders (`noise-…`), den Pfad der
+Teildatei und den Zeitpunkt der letzten Aktualisierung. Jeder angenommene Block
+aktualisiert den Datensatz atomar.
+
+## Ablauf
+1. Nach Netzausfall, Standby, App-Schließen oder Neustart bleiben Teildatei und
+   Datensatz bis zu 7 Tage erhalten.
+2. Der Absender bietet dieselbe Transfer-ID erneut mit unverändertem Namen,
+   Größe, Blockanzahl und SHA-256 an.
+3. Der Empfänger setzt nur fort, wenn authentifizierte Absender-ID,
+   Transfer-ID, Dateiname, Größe, Blockanzahl, SHA-256 und die exakte Länge der
+   Teildatei passen.
+4. `file.accept` enthält das optionale Feld `offset` mit der Anzahl bereits
+   gespeicherter Blöcke. Frisch ist es nicht enthalten oder `0`.
+5. Der Empfänger hasht den gespeicherten Anfang über den Rust-Kern neu und
+   hängt nur die fehlenden Blöcke an. Der Absender beginnt bei Block `offset`.
+6. Die abschließende SHA-256-/Größenprüfung und `file.finish` / `file.complete`
+   bleiben gleich. Danach werden Datensatz und Teildatei gelöscht.
+
+Ältere Gegenstellen ignorieren `offset` und nehmen ab Block 0 an; gemischte
+Versionen bleiben kompatibel.
+
+## Sicherheit
+- Fortsetzen nur mit demselben gebundenen Geräteschlüssel und derselben
+  Transfer-ID.
+- Ein fremdes Gerät mit derselben Transfer-ID übernimmt keinen alten
+  Zwischenstand.
+- Hat sich die Datei geändert (Größe, Blockanzahl, Name oder SHA-256), wird der
+  Zwischenstand gelöscht und der Nutzer erneut gefragt.
+- Scheitert die Endprüfung, wird die Teildatei gelöscht und nie abgelegt.
+- Nur ausdrückliche Zustimmung legt eine Teildatei an. Eine geprüfte Datei wird
+  nur verschoben, nie automatisch geöffnet.
+- Keine neuen Entitlements oder App Groups; Sideload mit kostenloser Apple-ID
+  bleibt möglich.
+
+## Oberfläche und Aufräumen
+Windows und iOS zeigen abgebrochene Übertragungen mit Dateiname, Fortschritt
+sowie **Fortsetzen** und **Verwerfen** (englisch **Resume**, **Discard**). Beim
+Senden einer Datei, die zu einem abgebrochenen Sendeauftrag passt, bietet die
+App das Fortsetzen mit derselben Transfer-ID an. Datensätze älter als 7 Tage und
+verwaiste Teildateien werden automatisch entfernt; der Nutzer kann jeden
+Eintrag jederzeit verwerfen.
+
+Android, CLI, Linux und macOS nutzen die Wiederaufnahme noch nicht. CLI, Linux
+und macOS liegen in getrennten offenen Pull Requests und nicht auf dem
+aktuellen `main`-Stand; die Rust-Kern-API steht für sie bereit.

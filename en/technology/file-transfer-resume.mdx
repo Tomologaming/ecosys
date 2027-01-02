@@ -1,0 +1,57 @@
+---
+title: "Resume interrupted file transfers"
+description: "How Ecosys persists partial files and continues an interrupted file transfer with the same device, transfer ID and checksum."
+---
+Ecosys can continue an interrupted file transfer instead of starting again from
+the first chunk. The wire flow stays inside the authenticated Noise XX session
+with SAS confirmation and sender binding: `file.offer`, `file.accept`,
+`file.chunk`, `file.ack`, `file.finish` and `file.complete`. Size and SHA-256
+are still checked over the complete file before it is published.
+
+## Persisted receiver state
+After explicit consent the receiver stores a durable record and the private
+partial `.part` file in its quarantine folder. The record contains the transfer
+ID, file name, size, SHA-256, number of received chunks, the bound sender
+device ID (`noise-…`), the partial file path and the last update time. Each
+accepted chunk updates the record atomically.
+
+## Resume flow
+1. After a network drop, standby, app close or restart the partial file and
+   record stay in place for up to 7 days.
+2. The sender offers the same transfer ID again with unchanged name, size,
+   chunks and SHA-256.
+3. The receiver resumes only if the authenticated sender ID, transfer ID, file
+   name, size, chunk count, SHA-256 and the exact partial file length match.
+4. `file.accept` carries an optional `offset` field with the number of chunks
+   already stored. A fresh accept omits it or sends `0`.
+5. The receiver re-hashes the stored prefix through the Rust core, then appends
+   only the missing chunks. The sender starts at chunk `offset`.
+6. The final whole-file SHA-256 and size check and the `file.finish` /
+   `file.complete` handshake are unchanged. The record and partial file are
+   then deleted.
+
+Older peers ignore `offset` and accept from chunk 0, so mixed versions remain
+compatible.
+
+## Security
+- Resume requires the same bound device key and the same transfer ID.
+- A foreign device with the same transfer ID never resumes an old partial file.
+- If the file changed (size, chunk count, name or SHA-256), the old partial
+  state is deleted and the user is asked again.
+- A failed final check deletes the partial file and never publishes it.
+- Only explicit user consent creates a partial file. A verified file is moved,
+  never opened automatically.
+- No new entitlements or App Groups are used; free Apple ID sideload keeps
+  working.
+
+## UI and cleanup
+Windows and iOS list interrupted transfers with file name, progress and
+**Resume** and **Discard** buttons (German: **Fortsetzen**, **Verwerfen**).
+When sending a file that matches an interrupted outgoing job, the app offers
+to resume with the same transfer ID. Records older than 7 days and orphaned
+partial files are removed automatically, and the user can discard any entry at
+any time.
+
+Android, CLI, Linux and macOS do not use this resume flow yet. CLI, Linux and
+macOS live in separate open pull requests and are not on the current `main`
+branch; the Rust core API is ready for them.

@@ -629,9 +629,17 @@ internal sealed class MessageComposerDialog : EcosysDialog
 /// <summary>Explicit consent prompt for one incoming file offer. Enter rejects by default.</summary>
 internal sealed class FileOfferDialog : EcosysDialog
 {
-    public FileOfferDialog(IncomingFileOffer offer, string senderName)
-        : base("Datei empfangen", new Size(540, 442))
+    private static bool English => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en";
+    private static string L(string german, string english) => English ? english : german;
+
+    public FileOfferDialog(IncomingFileOffer offer, string senderName, uint resumeChunks = 0)
+        : base(L("Datei empfangen", "Receive file"), new Size(540, 442))
     {
+        var resuming = resumeChunks > 0;
+        var resumeBytes = resuming
+            ? Math.Min((long)resumeChunks * FileTransferRules.ChunkBytes, offer.Size)
+            : 0;
+        var resumePercent = offer.Size <= 0 ? 0 : (int)Math.Clamp(resumeBytes * 100 / offer.Size, 0, 100);
         var badge = new IconBadge
         {
             Glyph = Glyph.Folder,
@@ -642,7 +650,7 @@ internal sealed class FileOfferDialog : EcosysDialog
 
         var eyebrow = new Label
         {
-            Text = "EINGEHENDE DATEI",
+            Text = resuming ? L("ABGEBROCHENE DATEI", "INTERRUPTED FILE") : "EINGEHENDE DATEI",
             Font = Theme.Section,
             ForeColor = Theme.Accent,
             BackColor = Color.Transparent,
@@ -651,7 +659,7 @@ internal sealed class FileOfferDialog : EcosysDialog
         };
         var heading = new Label
         {
-            Text = "Datei annehmen?",
+            Text = resuming ? L("Übertragung fortsetzen?", "Resume transfer?") : "Datei annehmen?",
             Font = Theme.Heading,
             ForeColor = Theme.Ink,
             BackColor = Color.Transparent,
@@ -664,7 +672,9 @@ internal sealed class FileOfferDialog : EcosysDialog
         var sender = string.IsNullOrWhiteSpace(senderName) ? "Das andere Gerät" : senderName.Trim();
         var body = new Label
         {
-            Text = $"{sender} möchte dir eine Datei senden. Nimm nur Dateien an, die du erwartest.",
+            Text = resuming
+                ? $"{sender} hat die Übertragung dieser Datei abgebrochen. Ein Zwischenstand mit {resumePercent} % ist gespeichert und kann fortgesetzt werden."
+                : $"{sender} möchte dir eine Datei senden. Nimm nur Dateien an, die du erwartest.",
             Font = Theme.Body,
             ForeColor = Theme.Muted,
             BackColor = Color.Transparent,
@@ -697,7 +707,9 @@ internal sealed class FileOfferDialog : EcosysDialog
         };
         var fileMeta = new Label
         {
-            Text = $"{FileTransferRules.FormatSize(offer.Size)} · {offer.Chunks} Chunk{(offer.Chunks == 1 ? "" : "s")} · SHA-256-geprüft",
+            Text = resuming
+                ? $"{FileTransferRules.FormatSize(offer.Size)} · {resumeChunks} Chunk{(resumeChunks == 1 ? "" : "s")} vorhanden ({resumePercent} %) · SHA-256-geprüft"
+                : $"{FileTransferRules.FormatSize(offer.Size)} · {offer.Chunks} Chunk{(offer.Chunks == 1 ? "" : "s")} · SHA-256-geprüft",
             Font = Theme.BodySmall,
             ForeColor = Theme.Muted,
             BackColor = Color.Transparent,
@@ -712,7 +724,10 @@ internal sealed class FileOfferDialog : EcosysDialog
 
         var note = new Label
         {
-            Text = "Erst nach deiner Zustimmung wird eine private Teil-Datei angelegt. Ecosys speichert die Datei nur, wenn Größe und SHA-256 stimmen; sonst wird sie gelöscht.",
+            Text = resuming
+                ? L("Nur die fehlenden Blöcke werden gesendet. Die ganze Datei wird am Ende weiterhin per SHA-256 und Größe geprüft.",
+                    "Only the missing blocks are sent. Size and SHA-256 are still verified over the complete file at the end.")
+                : "Erst nach deiner Zustimmung wird eine private Teil-Datei angelegt. Ecosys speichert die Datei nur, wenn Größe und SHA-256 stimmen; sonst wird sie gelöscht.",
             Font = Theme.BodySmall,
             ForeColor = Theme.Faint,
             BackColor = Color.Transparent,
@@ -728,12 +743,14 @@ internal sealed class FileOfferDialog : EcosysDialog
         reject.AccessibleName = "Datei ablehnen";
         reject.AccessibleDescription = "Lehnt das Dateiangebot ab. Es wird keine Datei gespeichert.";
 
-        var accept = RoundedButton.Primary("Annehmen", Glyph.Check);
+        var accept = RoundedButton.Primary(resuming ? L("Fortsetzen", "Resume") : "Annehmen", Glyph.Check);
         accept.Size = new Size(150, 42);
         accept.Location = new Point(ClientSize.Width - 28 - accept.Width, 376);
         accept.DialogResult = DialogResult.Yes;
-        accept.AccessibleName = "Datei annehmen";
-        accept.AccessibleDescription = "Nimmt das Dateiangebot an. Die Datei wird geprüft und im Downloads-Ordner gespeichert.";
+        accept.AccessibleName = resuming ? L("Übertragung fortsetzen", "Resume transfer") : "Datei annehmen";
+        accept.AccessibleDescription = resuming
+            ? "Setzt die Übertragung ab dem gespeicherten Block fort."
+            : "Nimmt das Dateiangebot an. Die Datei wird geprüft und im Downloads-Ordner gespeichert.";
 
         // Enter must never accept an incoming file by accident.
         AcceptButton = reject;
@@ -748,6 +765,68 @@ internal sealed class FileOfferDialog : EcosysDialog
         Controls.Add(reject);
         Controls.Add(accept);
         Shown += (_, _) => reject.Focus();
+    }
+}
+
+/// <summary>
+/// Asks whether an interrupted outgoing transfer of the same unchanged file
+/// should continue with the same transfer ID or start fresh.
+/// Yes = resume, No = start fresh, Cancel = do not send.
+/// </summary>
+internal sealed class ResumeSendDialog : EcosysDialog
+{
+    private static bool English => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en";
+    private static string L(string german, string english) => English ? english : german;
+
+    public ResumeSendDialog(string fileName, long size, uint confirmedChunks)
+        : base(L("Übertragung fortsetzen", "Resume transfer"), new Size(540, 330))
+    {
+        var badge = new IconBadge { Glyph = Glyph.Sync, Size = new Size(44, 44), Location = new Point(28, 64) };
+        badge.SetTone(StatusTone.Warning);
+        var heading = new Label
+        {
+            Text = L("Abgebrochene Übertragung gefunden", "Interrupted transfer found"),
+            Font = Theme.Heading,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(88, 66),
+            Size = new Size(424, 30)
+        };
+        var percent = size <= 0 ? 0 : (int)Math.Clamp((long)confirmedChunks * FileTransferRules.ChunkBytes * 100 / size, 0, 100);
+        var body = new Label
+        {
+            Text = $"{fileName} · {FileTransferRules.FormatSize(size)} · {L("zuletzt gesendet", "last sent")}: {confirmedChunks} Chunk{(confirmedChunks == 1 ? "" : "s")} ({percent} %). {L("Du kannst mit demselben Gerät fortsetzen; nur fehlende Blöcke werden gesendet.", "You can resume with the same device; only missing blocks are sent.")}",
+            Font = Theme.Body,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            UseMnemonic = false,
+            Location = new Point(28, 128),
+            Size = new Size(484, 86)
+        };
+        var cancel = RoundedButton.Secondary(L("Abbrechen", "Cancel"));
+        cancel.Size = new Size(112, 42);
+        cancel.Location = new Point(28, 258);
+        cancel.DialogResult = DialogResult.Cancel;
+        var fresh = RoundedButton.Secondary(L("Neu beginnen", "Start fresh"));
+        fresh.Size = new Size(150, 42);
+        fresh.Location = new Point(ClientSize.Width - 28 - 150 - 12 - 150, 258);
+        fresh.DialogResult = DialogResult.No;
+        var resume = RoundedButton.Primary(L("Fortsetzen", "Resume"), Glyph.Sync);
+        resume.Size = new Size(150, 42);
+        resume.Location = new Point(ClientSize.Width - 28 - resume.Width, 258);
+        resume.DialogResult = DialogResult.Yes;
+        AcceptButton = cancel;
+        CancelButton = cancel;
+        Controls.Add(badge);
+        Controls.Add(heading);
+        Controls.Add(body);
+        Controls.Add(cancel);
+        Controls.Add(fresh);
+        Controls.Add(resume);
+        Shown += (_, _) => cancel.Focus();
     }
 }
 

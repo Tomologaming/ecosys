@@ -385,7 +385,18 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
                 return Err(CoreError::InvalidMessage);
             }
         }
-        MessageKind::FileAccept | MessageKind::FileReject | MessageKind::FileCancel => {
+        MessageKind::FileAccept => {
+            valid_transfer_id_field(payload)?;
+            // Optional resume offset in chunks. Older peers ignore unknown
+            // fields and therefore always accept from chunk 0.
+            if let Some(offset) = payload.get("offset") {
+                let offset = offset.as_u64().ok_or(CoreError::InvalidMessage)?;
+                if offset > MAX_FILE_CHUNKS as u64 {
+                    return Err(CoreError::InvalidMessage);
+                }
+            }
+        }
+        MessageKind::FileReject | MessageKind::FileCancel => {
             valid_transfer_id_field(payload)?;
         }
         MessageKind::FileChunk => {
@@ -633,6 +644,31 @@ pub fn encode_file_accept(
     transfer_id: &str,
 ) -> Result<Vec<u8>, CoreError> {
     encode_file_response("file.accept", message_id, local_static_key, timestamp, transfer_id)
+}
+
+/// Encode a consent response that also tells the sender how many chunks were
+/// already persisted for this transfer. The sender continues at `offset_chunks`.
+pub fn encode_file_accept_offset(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    timestamp: i64,
+    transfer_id: &str,
+    offset_chunks: u32,
+) -> Result<Vec<u8>, CoreError> {
+    if offset_chunks > MAX_FILE_CHUNKS {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    encode_envelope(
+        "file.accept",
+        message_id,
+        &sender,
+        timestamp,
+        serde_json::json!({
+            "transferId": transfer_id,
+            "offset": offset_chunks,
+        }),
+    )
 }
 
 /// Encode the single response that declines an offered file transfer.
@@ -1048,6 +1084,15 @@ mod tests {
 
         let accept = encode_file_accept("m2", &key, 2, "t-1").unwrap();
         assert_eq!(ValidatedMessage::parse(&accept).unwrap().kind, MessageKind::FileAccept);
+        let resumed = encode_file_accept_offset("m2b", &key, 2, "t-1", 2).unwrap();
+        let parsed_resume = ValidatedMessage::parse(&resumed).unwrap();
+        assert_eq!(parsed_resume.kind, MessageKind::FileAccept);
+        assert_eq!(parsed_resume.payload["offset"], 2);
+        assert!(encode_file_accept_offset("m2c", &key, 2, "t-1", MAX_FILE_CHUNKS + 1).is_err());
+        let bad_offset = envelope("file.accept", r#"{"transferId":"t-1","offset":-1}"#);
+        assert!(ValidatedMessage::parse(&bad_offset).is_err());
+        let too_large = envelope("file.accept", r#"{"transferId":"t-1","offset":99999}"#);
+        assert!(ValidatedMessage::parse(&too_large).is_err());
         let reject = encode_file_reject("m3", &key, 3, "t-1").unwrap();
         assert_eq!(ValidatedMessage::parse(&reject).unwrap().kind, MessageKind::FileReject);
 

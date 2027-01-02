@@ -759,7 +759,7 @@ final class ShareSheetTransferModel: ObservableObject {
         switch message {
         case .offer:
             return
-        case .accept(let transferID):
+        case .accept(let transferID, _):
             handleIncomingAccept(transferID)
         case .reject(let transferID), .cancel(let transferID):
             handleIncomingCancel(transferID)
