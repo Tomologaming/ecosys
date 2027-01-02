@@ -1,0 +1,62 @@
+---
+title: "Linux-App (GNOME / Adwaita)"
+description: "Dateien mit Ecosys-Geräten im lokalen Netz über die native Linux-App für GTK4 und libadwaita senden und empfangen."
+---
+Die Linux-App liegt im Ordner `linux/` und nutzt direkt den gemeinsamen Rust-Kern in `core/`. Sie ersetzt keine bestehenden Plattformen: Windows und iOS bleiben unverändert, die Linux-App spricht denselben LAN-Weg (TCP-Port 53318, Noise XX, SAS, `ecosys/1`-Nachrichten und den bestehenden `file.*`-Ablauf).
+
+## Funktionen
+
+- **Empfangen:** Die App wartet auf Ecosys-Geräte im lokalen Netz, beantwortet Suchanfragen und nimmt Noise-Verbindungen als Responder an. Der SAS-Code erscheint immer in einem Dialog und muss bestätigt werden. Dateiangebote werden mit Name, Größe und Absender angezeigt; erst nach deiner Zustimmung werden Daten geschrieben.
+- **Senden:** Geräte im IPv4-`/24`-Netz suchen, eines auswählen, SAS-Code auf beiden Geräten vergleichen und bestätigen, dann Dateien senden. Dateien lassen sich ins Fenster ziehen oder mit Strg+O auswählen.
+- **Prüfsummen:** Jede empfangene Datei landet zuerst in einer privaten Quarantänedatei. Jeder Block wird vom Rust-Kern geprüft, am Ende werden Größe und SHA-256 geprüft. Bei Abweichung wird die Teildatei gelöscht und ein Fehler angezeigt. Dateinamen werden bereinigt und können den Zielordner nicht verlassen.
+- **GNOME-Stil:** libadwaita mit GTK4, Headerbar, Seitenleiste für Geräte, Dateiliste, Systemdesign hell/dunkel, Toasts, Tastenkürzel und Ziehen-und-Ablegen. Der Fortschritt hat zusätzlich zum Balken eine Prozentangabe in Textform.
+- **Sprachen:** Deutsch und Englisch über `--lang de|en` oder die Systemsprache.
+
+## Abhängigkeiten und Bauen
+
+Benötigt werden Rust 1.80 oder neuer sowie GTK 4.10 und libadwaita 1.5 (Entwicklungspakete).
+
+**Ubuntu 24.04 / Debian 13:**
+~~~bash
+sudo apt-get install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+~~~
+
+**Fedora 40+:**
+~~~bash
+sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel
+~~~
+
+**Arch Linux:**
+~~~bash
+sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita
+~~~
+
+~~~bash
+cd linux
+cargo test --no-default-features   # Protokoll, Transport, Dateien, Texte – ohne GTK
+cargo build --release              # GTK4/libadwaita-App -> target/release/ecosys-linux
+sudo make install                  # oder: make install PREFIX="$HOME/.local"
+./target/release/ecosys-linux --lang de
+~~~
+
+`make install` installiert `ecosys-linux`, die Desktop-Datei `de.devs.ecosys.Ecosys.desktop`, die Metainfo-Datei und das Icon. Der GitHub-Workflow `.github/workflows/build-linux.yml` baut und paketiert das Projekt automatisch als `.tar.gz`.
+
+## Bedienung
+
+1. Ecosys auf beiden Geräten im selben WLAN starten.
+2. Auf Linux in der Seitenleiste ein Gerät suchen (Strg+R) und verbinden oder vom anderen Gerät verbinden lassen. SAS-Code auf beiden Geräten vergleichen und auf beiden bestätigen.
+3. Dateien ins Fenster ziehen oder mit Strg+O auswählen, dann mit Strg+S senden.
+4. Auf dem Empfangsgerät das Dateiangebot annehmen. Standardmäßig landet die Datei in `~/Downloads/Ecosys`; der Ordner lasst sich unter „Zielordner“ ändern.
+
+Tastenkürzel: Strg+O (Dateien), Strg+R (Suchen), Strg+S (Senden), Strg+D (Trennen), Strg+W (Schließen), Strg+Q (Beenden).
+
+Die App lauscht auf TCP-Port **53318**. Bei aktiver Firewall muss eingehendes TCP 53318 im lokalen Netz erlaubt sein, zum Beispiel mit `sudo ufw allow 53318/tcp`.
+
+## Sicherheit und Grenzen
+
+- Identität und gepinnte Peer-Schlüssel liegen unter `~/.local/share/ecosys-linux` (`identity.json`, `trusted_peers.json`) mit Dateimodus `0600`. Sie sind **nicht** durch Hardware oder Keyring geschützt. Eine beschädigte Identitätsdatei wird gemeldet und nie still ersetzt.
+- Die Suche (`GET /ecosys/info`) ist wie unter Windows und iOS unauthentifizierte Metadaten und berechtigt nie zu einer Übertragung.
+- Kein Klartext-Rückfallweg: Alle Datei- und Steuernachrichten laufen durch die Noise-XX-Sitzung. Ein ungültiger Frame oder eine fehlgeschlagene Authentifizierung schließt die Sitzung.
+- Die Linux-Oberfläche verlangt immer eine SAS-Bestätigung, auch bei bekannten Geräten.
+- Grenzen des Protokolls: 100 MiB pro Datei, 3200 Blöcke à 32 KiB, eine aktive Verbindung, ein eingehender und ein ausgehender Transfer gleichzeitig. Nur IPv4-`/24`-Netze werden durchsucht; Bluetooth wird unter Linux nicht unterstützt.
+- Ein physischer Test mit Windows- oder iOS-Geräten sowie das Bauen und Starten unter echtem GTK stehen noch aus.

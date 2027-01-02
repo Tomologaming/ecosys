@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ecosys
+Name[de]=Ecosys
+Comment=Secure local file transfer between Ecosys devices
+Comment[de]=Sicherer Dateiaustausch mit Ecosys-Geräten im lokalen Netz
+Exec=ecosys-linux %U
+Icon=de.devs.ecosys.Ecosys
+Terminal=false
+Categories=Network;FileTransfer;GTK;
+Keywords=file transfer;send;receive;share;Ecosys;Datei;Senden;Empfangen;
+StartupNotify=true
