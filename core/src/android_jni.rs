@@ -409,6 +409,7 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFile
     mut env: JNIEnv,
     _this: JObject,
     local_key: JByteArray,
+    local_private_key: JByteArray,
     message_id: JString,
     timestamp_ms: jlong,
     transfer_id: JString,
@@ -419,6 +420,7 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFile
 ) -> jbyteArray {
     catch_unwind(AssertUnwindSafe(|| {
         let key = key32(&mut env, local_key)?;
+        let private = key32(&mut env, local_private_key)?;
         let id: String = env.get_string(&message_id).ok()?.into();
         let transfer: String = env.get_string(&transfer_id).ok()?.into();
         let name: String = env.get_string(&file_name).ok()?.into();
@@ -431,9 +433,124 @@ pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeFile
             chunks: chunks as u32,
             sha256: digest,
         };
-        let encoded = crate::message::encode_file_offer(&id, &key, timestamp_ms, &offer).ok()?;
+        let encoded = crate::message::encode_file_offer(&id, &key, &private, timestamp_ms, &offer).ok()?;
         Some(byte_array(&mut env, &encoded))
     })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeDeviceSigningPublicKey(
+    mut env: JNIEnv, _this: JObject, local_private_key: JByteArray,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let private = key32(&mut env, local_private_key)?;
+        let key = crate::security::device_signing_public_key_hex(&private);
+        Some(string(&mut env, &key))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeEncodeDeviceAnnounce(
+    mut env: JNIEnv,
+    _this: JObject,
+    local_key: JByteArray,
+    local_private_key: JByteArray,
+    message_id: JString,
+    timestamp_ms: jlong,
+    device_name: JString,
+    platform: JString,
+    official_version: JString,
+    official_artifact_sha256: JString,
+    official_signature: JString,
+) -> jbyteArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key = key32(&mut env, local_key)?;
+        let private = key32(&mut env, local_private_key)?;
+        let id: String = env.get_string(&message_id).ok()?.into();
+        let device_name: String = env.get_string(&device_name).ok()?.into();
+        let platform: String = env.get_string(&platform).ok()?.into();
+        let version: String = env.get_string(&official_version).ok()?.into();
+        let artifact: String = env.get_string(&official_artifact_sha256).ok()?.into();
+        let signature: String = env.get_string(&official_signature).ok()?.into();
+        let claim = if version.is_empty() {
+            None
+        } else {
+            Some(crate::message::OfficialBuildClaim {
+                version,
+                artifact_sha256: if artifact.is_empty() { None } else { Some(artifact) },
+                signature,
+            })
+        };
+        let encoded = crate::message::encode_device_announce(
+            &id, &key, &private, timestamp_ms, &device_name, &platform, claim.as_ref(),
+        ).ok()?;
+        Some(byte_array(&mut env, &encoded))
+    })).ok().flatten().unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeVerifyEd25519(
+    mut env: JNIEnv, _this: JObject, public_key_hex: JString, message: JByteArray, signature_hex: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let key: String = env.get_string(&public_key_hex).ok()?.into();
+        let message = bytes(&mut env, message).ok()?;
+        let signature: String = env.get_string(&signature_hex).ok()?.into();
+        Some(if crate::security::verify_ed25519_hex(&key, &message, &signature).is_ok() { 1 } else { 0 })
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeVerifyOfficialClaim(
+    mut env: JNIEnv, _this: JObject, platform: JString, version: JString,
+    artifact_sha256: JString, signature_hex: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let platform: String = env.get_string(&platform).ok()?.into();
+        let version: String = env.get_string(&version).ok()?.into();
+        let artifact: String = env.get_string(&artifact_sha256).ok()?.into();
+        let signature: String = env.get_string(&signature_hex).ok()?.into();
+        Some(if crate::security::verify_official_claim(&platform, &version, &artifact, &signature).is_ok() { 1 } else { 0 })
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeVerifyFileSignature(
+    mut env: JNIEnv, _this: JObject,
+    signer_hex: JString, transfer_id: JString, file_name: JString,
+    size: jlong, chunks: jint, sha256: JString, signature_hex: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        if size < 0 || chunks < 0 { return None; }
+        let signer: String = env.get_string(&signer_hex).ok()?.into();
+        let transfer: String = env.get_string(&transfer_id).ok()?.into();
+        let name: String = env.get_string(&file_name).ok()?.into();
+        let digest: String = env.get_string(&sha256).ok()?.into();
+        let signature: String = env.get_string(&signature_hex).ok()?.into();
+        Some(if crate::security::verify_file_descriptor_signature(
+            &signer, &transfer, &name, size as u64, chunks as u32, &digest, &signature,
+        ).is_ok() { 1 } else { 0 })
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeVerifyDeviceAnnounce(
+    mut env: JNIEnv, _this: JObject, device_id: JString, signing_key_hex: JString, signature_hex: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let device_id: String = env.get_string(&device_id).ok()?.into();
+        let signing_key: String = env.get_string(&signing_key_hex).ok()?.into();
+        let signature: String = env.get_string(&signature_hex).ok()?.into();
+        Some(if crate::security::verify_device_announce(&device_id, &signing_key, &signature).is_ok() { 1 } else { 0 })
+    })).ok().flatten().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_tomologaming_ecosys_NativeNoise_nativeProjectPublicKey(
+    mut env: JNIEnv, _this: JObject,
+) -> jstring {
+    let key = crate::security::PROJECT_PUBLIC_KEY_HEX;
+    string(&mut env, key)
 }
 
 #[no_mangle]

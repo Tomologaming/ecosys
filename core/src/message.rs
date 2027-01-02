@@ -71,6 +71,7 @@ pub enum MessageKind {
     VideoStart,
     VideoFrame,
     VideoStop,
+    DeviceAnnounce,
 }
 
 impl MessageKind {
@@ -99,6 +100,7 @@ impl MessageKind {
             "video.start" => Ok(Self::VideoStart),
             "video.frame" => Ok(Self::VideoFrame),
             "video.stop" => Ok(Self::VideoStop),
+            "device.announce" => Ok(Self::DeviceAnnounce),
             _ => Err(CoreError::InvalidMessage),
         }
     }
@@ -172,7 +174,7 @@ impl ValidatedMessage {
         }
 
         let kind = MessageKind::parse(&envelope.message_type)?;
-        validate_payload(kind, &envelope.payload)?;
+        validate_payload(kind, &envelope.payload, &envelope.sender)?;
 
         Ok(Self {
             kind,
@@ -200,6 +202,10 @@ fn valid_identifier(value: &str) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
         })
+}
+
+pub fn is_valid_device_id(value: &str) -> bool {
+    valid_identifier(value)
 }
 
 fn required_string<'a>(payload: &'a Value, key: &str, max_bytes: usize) -> Result<&'a str, CoreError> {
@@ -344,8 +350,46 @@ fn valid_transfer_id_field(payload: &Value) -> Result<&str, CoreError> {
     Ok(transfer_id)
 }
 
-fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError> {
+fn validate_payload(kind: MessageKind, payload: &Value, sender: &str) -> Result<(), CoreError> {
     match kind {
+        MessageKind::DeviceAnnounce => {
+            required_string(payload, "deviceName", MAX_DEVICE_NAME_BYTES)?;
+            required_string(payload, "platform", 16)?;
+            let signing_key = required_string(payload, "signingKey", 64)?;
+            let binding = required_string(payload, "signingKeySignature", 128)?;
+            if !crate::security::is_hex(signing_key, 32)
+                || !crate::security::is_hex(binding, 64)
+                || crate::security::verify_device_announce(sender, signing_key, binding).is_err()
+            {
+                return Err(CoreError::InvalidMessage);
+            }
+            let official = payload.get("official").and_then(Value::as_bool)
+                .ok_or(CoreError::InvalidMessage)?;
+            if let Some(version) = payload.get("officialVersion") {
+                let version = version.as_str().ok_or(CoreError::InvalidMessage)?;
+                if version.is_empty() || version.len() > 32 || version.chars().any(char::is_control) {
+                    return Err(CoreError::InvalidMessage);
+                }
+            }
+            if let Some(artifact) = payload.get("officialArtifactSha256") {
+                let artifact = artifact.as_str().ok_or(CoreError::InvalidMessage)?;
+                if !artifact.is_empty() && !crate::security::is_hex(artifact, 32) {
+                    return Err(CoreError::InvalidMessage);
+                }
+            }
+            if let Some(signature) = payload.get("officialSignature") {
+                let signature = signature.as_str().ok_or(CoreError::InvalidMessage)?;
+                if !signature.is_empty() && !crate::security::is_hex(signature, 64) {
+                    return Err(CoreError::InvalidMessage);
+                }
+            }
+            if official {
+                let version = payload.get("officialVersion").and_then(Value::as_str)
+                    .ok_or(CoreError::InvalidMessage)?;
+                required_string(payload, "officialSignature", 128)?;
+                let _ = version;
+            }
+        }
         MessageKind::Hello => {
             required_string(payload, "deviceName", MAX_DEVICE_NAME_BYTES)?;
             required_string(payload, "platform", 16)?;
@@ -368,7 +412,7 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
         MessageKind::ClipboardState => validate_clipboard_state(payload)?,
         MessageKind::ClipboardSet => validate_clipboard_set(payload)?,
         MessageKind::FileOffer => {
-            valid_transfer_id_field(payload)?;
+            let transfer_id = valid_transfer_id_field(payload)?;
             let name = required_string(payload, "fileName", MAX_FILE_NAME_BYTES)?;
             if !valid_file_name(name) { return Err(CoreError::InvalidMessage); }
             let size = payload.get("size").and_then(Value::as_u64).ok_or(CoreError::InvalidMessage)?;
@@ -384,6 +428,16 @@ fn validate_payload(kind: MessageKind, payload: &Value) -> Result<(), CoreError>
                 || !valid_file_digest(digest) {
                 return Err(CoreError::InvalidMessage);
             }
+            // Every file offer carries a device signature over its SHA-256
+            // descriptor. Unsigned files fail closed.
+            let signer = required_string(payload, "signer", 64)?;
+            let signature = required_string(payload, "signature", 128)?;
+            if !crate::security::is_hex(signer, 32) || !crate::security::is_hex(signature, 64) {
+                return Err(CoreError::InvalidMessage);
+            }
+            crate::security::verify_file_descriptor_signature(
+                signer, transfer_id, name, size, chunks as u32, digest, signature,
+            )?;
         }
         MessageKind::FileAccept | MessageKind::FileReject | MessageKind::FileCancel => {
             valid_transfer_id_field(payload)?;
@@ -598,20 +652,28 @@ pub fn encode_clipboard_state(
     )
 }
 
-/// Encode a bounded `file.start` offer using the local Noise public key.
-///
-/// The offer is validated with the same rules as the receiver state machine
-/// before the envelope is parsed again by the inbound validator.
+/// Encode a bounded `file.offer` using the local Noise keypair. The SHA-256
+/// descriptor is signed with the device signing key derived from the local
+/// Noise static private key and bound to the authenticated device ID.
 pub fn encode_file_offer(
     message_id: &str,
     local_static_key: &[u8; 32],
+    local_noise_private_key: &[u8; 32],
     timestamp: i64,
     offer: &FileOffer,
 ) -> Result<Vec<u8>, CoreError> {
     offer.validate()?;
     let sender = device_id_from_static_key(local_static_key);
+    let (signer, signature) = crate::security::sign_file_descriptor(
+        local_noise_private_key,
+        &offer.transfer_id,
+        &offer.file_name,
+        offer.size,
+        offer.chunks,
+        &offer.sha256,
+    )?;
     encode_envelope(
-        "file.start",
+        "file.offer",
         message_id,
         &sender,
         timestamp,
@@ -621,8 +683,65 @@ pub fn encode_file_offer(
             "size": offer.size,
             "chunks": offer.chunks,
             "sha256": offer.sha256,
+            "signer": signer,
+            "signature": signature,
         }),
     )
+}
+
+/// Official build claim embedded in a `device.announce` message. The
+/// signature is issued by the release workflow with the project key; clients
+/// verify it with the embedded project public key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OfficialBuildClaim {
+    pub version: String,
+    pub artifact_sha256: Option<String>,
+    pub signature: String,
+}
+
+/// Encode the automatic post-authentication `device.announce` message. It
+/// carries the device's Ed25519 signing key (bound to the Noise device ID),
+/// whether the build is official and the project signature over that claim.
+pub fn encode_device_announce(
+    message_id: &str,
+    local_static_key: &[u8; 32],
+    local_noise_private_key: &[u8; 32],
+    timestamp: i64,
+    device_name: &str,
+    platform: &str,
+    official: Option<&OfficialBuildClaim>,
+) -> Result<Vec<u8>, CoreError> {
+    if device_name.is_empty() || device_name.len() > MAX_DEVICE_NAME_BYTES
+        || platform.is_empty() || platform.len() > 16
+        || device_name.chars().any(char::is_control) || platform.chars().any(char::is_control)
+    {
+        return Err(CoreError::InvalidMessage);
+    }
+    let sender = device_id_from_static_key(local_static_key);
+    let (signing_key, binding) = crate::security::sign_device_announce(local_noise_private_key, &sender)?;
+    let mut payload = serde_json::json!({
+        "deviceName": device_name,
+        "platform": platform,
+        "signingKey": signing_key,
+        "signingKeySignature": binding,
+        "official": official.is_some(),
+    });
+    if let Some(claim) = official {
+        if claim.version.is_empty() || claim.version.len() > 32
+            || !crate::security::is_hex(&claim.signature, 64)
+        {
+            return Err(CoreError::InvalidMessage);
+        }
+        payload["officialVersion"] = serde_json::Value::String(claim.version.clone());
+        payload["officialSignature"] = serde_json::Value::String(claim.signature.clone());
+        if let Some(artifact) = &claim.artifact_sha256 {
+            if !artifact.is_empty() && !crate::security::is_hex(artifact, 32) {
+                return Err(CoreError::InvalidMessage);
+            }
+            payload["officialArtifactSha256"] = serde_json::Value::String(artifact.clone());
+        }
+    }
+    encode_envelope("device.announce", message_id, &sender, timestamp, payload)
 }
 
 /// Encode the single consent response that accepts an offered file transfer.
@@ -822,10 +941,21 @@ mod tests {
         assert!(ValidatedMessage::parse(many.as_bytes()).is_err());
     }
 
+    fn signed_offer_fields(transfer_id: &str, file_name: &str, size: u64, chunks: u32, digest: &str) -> String {
+        let (signer, signature) = crate::security::sign_file_descriptor(
+            &[9u8; 32], transfer_id, file_name, size, chunks, digest,
+        ).unwrap();
+        format!("\"signer\":\"{signer}\",\"signature\":\"{signature}\"")
+    }
+
     #[test]
     fn validates_bounded_file_transfer_envelopes() {
-        let start = br#"{"protocol":"ecosys/1","type":"file.start","messageId":"m","sender":"d","timestamp":1,"payload":{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
-        assert_eq!(ValidatedMessage::parse(start).unwrap().kind, MessageKind::FileOffer);
+        let digest = "a".repeat(64);
+        let signed = signed_offer_fields("transfer-1", "photo.jpg", 32768, 1, &digest);
+        let start = format!("{{\"protocol\":\"ecosys/1\",\"type\":\"file.start\",\"messageId\":\"m\",\"sender\":\"d\",\"timestamp\":1,\"payload\":{{\"transferId\":\"transfer-1\",\"fileName\":\"photo.jpg\",\"size\":32768,\"chunks\":1,\"sha256\":\"{digest}\",{signed}}}}}");
+        assert_eq!(ValidatedMessage::parse(start.as_bytes()).unwrap().kind, MessageKind::FileOffer);
+        let unsigned = br#"{"protocol":"ecosys/1","type":"file.offer","messageId":"m","sender":"d","timestamp":1,"payload":{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#;
+        assert!(ValidatedMessage::parse(unsigned).is_err());
 
         let chunk = br#"{"protocol":"ecosys/1","type":"file.chunk","messageId":"m2","sender":"d","timestamp":2,"payload":{"transferId":"transfer-1","index":0,"data":"AQID"}}"#;
         assert_eq!(ValidatedMessage::parse(chunk).unwrap().kind, MessageKind::FileChunk);
@@ -1036,7 +1166,7 @@ mod tests {
             sha256: digest.clone(),
         };
 
-        let start = encode_file_offer("m1", &key, 1, &offer).unwrap();
+        let start = encode_file_offer("m1", &key, &key, 1, &offer).unwrap();
         let parsed = ValidatedMessage::parse(&start).unwrap();
         assert_eq!(parsed.kind, MessageKind::FileOffer);
         assert_eq!(parsed.sender, device_id_from_static_key(&key));
@@ -1072,9 +1202,9 @@ mod tests {
             chunks: 0,
             sha256: empty_digest.into(),
         };
-        assert!(encode_file_offer("m", &key, 1, &offer).is_ok());
+        assert!(encode_file_offer("m", &key, &key, 1, &offer).is_ok());
         offer.file_name = "../foto.jpg".into();
-        assert!(encode_file_offer("m", &key, 1, &offer).is_err());
+        assert!(encode_file_offer("m", &key, &key, 1, &offer).is_err());
 
         assert!(encode_file_chunk("m", &key, 1, "t-1", 0, &[]).is_err());
         assert!(encode_file_chunk("m", &key, 1, "t-1", 0, &vec![7u8; MAX_FILE_CHUNK_BYTES + 1]).is_err());
@@ -1088,7 +1218,7 @@ mod tests {
             chunks: 0,
             sha256: empty_digest.into(),
         };
-        assert!(encode_file_offer("bad id", &key, 1, &valid).is_err());
+        assert!(encode_file_offer("bad id", &key, &key, 1, &valid).is_err());
     }
 
     #[test]
@@ -1100,15 +1230,12 @@ mod tests {
 
     #[test]
     fn validates_new_file_protocol_messages_and_legacy_aliases() {
-        let offer = envelope(
-            "file.offer",
-            r#"{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
-        );
+        let digest = "a".repeat(64);
+        let signed = signed_offer_fields("transfer-1", "photo.jpg", 32768, 1, &digest);
+        let payload = format!("{{\"transferId\":\"transfer-1\",\"fileName\":\"photo.jpg\",\"size\":32768,\"chunks\":1,\"sha256\":\"{digest}\",{signed}}}");
+        let offer = envelope("file.offer", &payload);
         assert_eq!(ValidatedMessage::parse(&offer).unwrap().kind, MessageKind::FileOffer);
-        let legacy_start = envelope(
-            "file.start",
-            r#"{"transferId":"transfer-1","fileName":"photo.jpg","size":32768,"chunks":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
-        );
+        let legacy_start = envelope("file.start", &payload);
         assert_eq!(ValidatedMessage::parse(&legacy_start).unwrap().kind, MessageKind::FileOffer);
 
         let accept = envelope("file.accept", r#"{"transferId":"transfer-1"}"#);
@@ -1154,6 +1281,10 @@ mod tests {
     fn outbound_file_encoder_derives_sender_and_round_trips_through_validator() {
         let local_key = [9u8; 32];
         let expected_sender = device_id_from_static_key(&local_key);
+        let digest = "a".repeat(64);
+        let (signer, signature) = crate::security::sign_file_descriptor(
+            &local_key, "transfer-1", "photo.jpg", 32768, 1, &digest,
+        ).unwrap();
         let offer = encode_file_message(
             "file.offer",
             "f-1",
@@ -1164,7 +1295,9 @@ mod tests {
                 "fileName": "photo.jpg",
                 "size": 32768,
                 "chunks": 1,
-                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                "sha256": digest,
+                "signer": signer,
+                "signature": signature
             }),
         )
         .unwrap();

@@ -96,6 +96,7 @@
             "pages": [
               "de/security/encryption",
               "de/security/pairing-and-identity",
+              "de/security/client-integrity",
               "de/security/limits"
             ]
           },
@@ -144,6 +145,7 @@
             "pages": [
               "en/security/encryption",
               "en/security/pairing-and-identity",
+              "en/security/client-integrity",
               "en/security/limits"
             ]
           },

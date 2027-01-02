@@ -17,11 +17,13 @@ use crate::{
     generate_static_keypair,
     message::{
         device_id_from_static_key, encode_clipboard_set, encode_clipboard_state,
-        encode_delivery_receipt,
+        encode_delivery_receipt, encode_device_announce,
         encode_file_accept, encode_file_chunk, encode_file_complete, encode_file_message,
         encode_file_offer, encode_file_reject, encode_text_message, encode_video_message,
+        OfficialBuildClaim,
     },
     noise::{HandshakeRole, NoiseHandshake, PendingSession},
+    security,
     session::SecureSession,
     CoreError, InMemoryTrustStore,
 };
@@ -109,7 +111,7 @@ fn core_status<T>(result: Result<T, CoreError>) -> Result<T, i32> {
 /// ABI version for Swift/C compatibility checks.
 #[no_mangle]
 pub extern "C" fn ecosys_ios_abi_version() -> u32 {
-    1
+    2
 }
 
 /// Generate a long-term Noise identity. The caller must persist the private
@@ -514,6 +516,7 @@ pub unsafe extern "C" fn ecosys_ios_encode_delivery_receipt(
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_ios_encode_file_offer(
     local_static_key: *const u8,
+    local_noise_private_key: *const u8,
     message_id: *const u8, message_id_len: usize,
     timestamp_ms: i64,
     transfer_id: *const u8, transfer_id_len: usize,
@@ -523,9 +526,10 @@ pub unsafe extern "C" fn ecosys_ios_encode_file_offer(
     output: *mut EcosysIOSBuffer,
 ) -> i32 {
     status(|| unsafe {
-        if local_static_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        if local_static_key.is_null() || local_noise_private_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
         *output = EcosysIOSBuffer::default();
         let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let private: &[u8; 32] = slice::from_raw_parts(local_noise_private_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
         let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
         let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
         let name = std::str::from_utf8(input(file_name, file_name_len)?).map_err(|_| INVALID_ARGUMENT)?;
@@ -537,8 +541,160 @@ pub unsafe extern "C" fn ecosys_ios_encode_file_offer(
             chunks,
             sha256: digest.to_owned(),
         };
-        let encoded = core_status(encode_file_offer(id, key, timestamp_ms, &offer))?;
+        let encoded = core_status(encode_file_offer(id, key, private, timestamp_ms, &offer))?;
         *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// Encode the automatic post-authentication `device.announce` message.
+/// An empty `official_version` announces an unofficial build.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_encode_device_announce(
+    local_static_key: *const u8,
+    local_noise_private_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64,
+    device_name: *const u8, device_name_len: usize,
+    platform: *const u8, platform_len: usize,
+    official_version: *const u8, official_version_len: usize,
+    official_artifact_sha256: *const u8, official_artifact_sha256_len: usize,
+    official_signature: *const u8, official_signature_len: usize,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_static_key.is_null() || local_noise_private_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let key: &[u8; 32] = slice::from_raw_parts(local_static_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let private: &[u8; 32] = slice::from_raw_parts(local_noise_private_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        let id = std::str::from_utf8(input(message_id, message_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let name = std::str::from_utf8(input(device_name, device_name_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let platform = std::str::from_utf8(input(platform, platform_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let version = std::str::from_utf8(input(official_version, official_version_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let artifact = std::str::from_utf8(input(official_artifact_sha256, official_artifact_sha256_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let signature = std::str::from_utf8(input(official_signature, official_signature_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let claim = if version.is_empty() {
+            None
+        } else {
+            Some(OfficialBuildClaim {
+                version: version.to_owned(),
+                artifact_sha256: if artifact.is_empty() { None } else { Some(artifact.to_owned()) },
+                signature: signature.to_owned(),
+            })
+        };
+        let encoded = core_status(encode_device_announce(
+            id, key, private, timestamp_ms, name, platform, claim.as_ref(),
+        ))?;
+        *output = into_buffer(encoded);
+        Ok(())
+    })
+}
+
+/// 64 lowercase hex characters: the device Ed25519 signing public key derived
+/// from the local Noise static private key.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_device_signing_public_key(
+    local_noise_private_key: *const u8,
+    output: *mut EcosysIOSBuffer,
+) -> i32 {
+    status(|| unsafe {
+        if local_noise_private_key.is_null() || output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = EcosysIOSBuffer::default();
+        let private: &[u8; 32] = slice::from_raw_parts(local_noise_private_key, 32).try_into().map_err(|_| INVALID_ARGUMENT)?;
+        *output = into_buffer(security::device_signing_public_key_hex(private).into_bytes());
+        Ok(())
+    })
+}
+
+/// Generic Ed25519 verification (lowercase hex public key and signature).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_verify_ed25519(
+    public_key_hex: *const u8, public_key_hex_len: usize,
+    message: *const u8, message_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        let key = std::str::from_utf8(input(public_key_hex, public_key_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let message = input(message, message_len)?;
+        let signature = std::str::from_utf8(input(signature_hex, signature_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        if security::verify_ed25519_hex(key, message, signature).is_ok() { Ok(()) } else { Err(CORE_FAILURE) }
+    })
+}
+
+/// Verify an official build claim against the project public key embedded in
+/// the shared core.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_verify_official_claim(
+    platform: *const u8, platform_len: usize,
+    version: *const u8, version_len: usize,
+    artifact_sha256: *const u8, artifact_sha256_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        let platform = std::str::from_utf8(input(platform, platform_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let version = std::str::from_utf8(input(version, version_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let artifact = std::str::from_utf8(input(artifact_sha256, artifact_sha256_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let signature = std::str::from_utf8(input(signature_hex, signature_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        if security::verify_official_claim(platform, version, artifact, signature).is_ok() { Ok(()) } else { Err(CORE_FAILURE) }
+    })
+}
+
+/// Verify the device signature over a file offer descriptor. The caller must
+/// also compare `signer_hex` with the pinned signing key of the Noise peer.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_verify_file_signature(
+    signer_hex: *const u8, signer_hex_len: usize,
+    transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize,
+    size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        let signer = std::str::from_utf8(input(signer_hex, signer_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let transfer = std::str::from_utf8(input(transfer_id, transfer_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let name = std::str::from_utf8(input(file_name, file_name_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let digest = std::str::from_utf8(input(sha256, sha256_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let signature = std::str::from_utf8(input(signature_hex, signature_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        if security::verify_file_descriptor_signature(signer, transfer, name, size, chunks, digest, signature).is_ok() { Ok(()) } else { Err(CORE_FAILURE) }
+    })
+}
+
+/// Verify the binding signature of a `device.announce` message.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_verify_device_announce(
+    device_id: *const u8, device_id_len: usize,
+    signing_key_hex: *const u8, signing_key_hex_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        let device_id = std::str::from_utf8(input(device_id, device_id_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let signing_key = std::str::from_utf8(input(signing_key_hex, signing_key_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        let signature = std::str::from_utf8(input(signature_hex, signature_hex_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        if security::verify_device_announce(device_id, signing_key, signature).is_ok() { Ok(()) } else { Err(CORE_FAILURE) }
+    })
+}
+
+/// Verify a detached project signature (for update manifests and packages).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_verify_project_signature(
+    data: *const u8, data_len: usize,
+    signature_text: *const u8, signature_text_len: usize,
+) -> i32 {
+    status(|| unsafe {
+        let data = input(data, data_len)?;
+        let signature = std::str::from_utf8(input(signature_text, signature_text_len)?).map_err(|_| INVALID_ARGUMENT)?;
+        if security::verify_detached_signature(security::PROJECT_PUBLIC_KEY_HEX, data, signature).is_ok() { Ok(()) } else { Err(CORE_FAILURE) }
+    })
+}
+
+/// 64 lowercase hex characters: the project signing public key embedded in
+/// the shared core.
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_ios_project_public_key(output: *mut EcosysIOSBuffer) -> i32 {
+    status(|| unsafe {
+        if output.is_null() { return Err(INVALID_ARGUMENT); }
+        *output = into_buffer(security::PROJECT_PUBLIC_KEY_HEX.as_bytes().to_vec());
         Ok(())
     })
 }
@@ -1198,7 +1354,14 @@ mod tests {
         let key = [3u8; 32];
         let id = b"file-1";
         let kind = b"file.offer";
-        let payload = br#"{"transferId":"transfer-1","fileName":"foto.jpg","size":0,"chunks":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#;
+        let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let (signer, signature) = crate::security::sign_file_descriptor(
+            &key, "transfer-1", "foto.jpg", 0, 0, digest,
+        ).unwrap();
+        let payload = format!(
+            "{{\"transferId\":\"transfer-1\",\"fileName\":\"foto.jpg\",\"size\":0,\"chunks\":0,\"sha256\":\"{digest}\",\"signer\":\"{signer}\",\"signature\":\"{signature}\"}}"
+        );
+        let payload = payload.as_bytes();
         let mut output = EcosysIOSBuffer::default();
         unsafe {
             let result = ecosys_ios_encode_file_message(

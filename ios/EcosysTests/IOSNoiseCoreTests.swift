@@ -159,16 +159,29 @@ final class IOSNoiseCoreTests: XCTestCase {
         let timestamp: Int64 = 1_700_000_000_000
 
         let offer = try IOSNoiseMessageEncoder.fileOffer(
-            localPublicKey: key, messageID: "m-offer", timestampMs: timestamp,
+            localPublicKey: key, localPrivateKey: Data(identity.privateKey), messageID: "m-offer", timestampMs: timestamp,
             transferID: "t-1", fileName: "photo.jpg", size: UInt64(content.count), chunks: chunks, sha256: digest
         )
         let offerJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: offer) as? [String: Any])
-        XCTAssertEqual(offerJSON["type"] as? String, "file.start")
+        XCTAssertEqual(offerJSON["type"] as? String, "file.offer")
         let offerPayload = try XCTUnwrap(offerJSON["payload"] as? [String: Any])
         XCTAssertEqual(offerPayload["transferId"] as? String, "t-1")
         XCTAssertEqual(offerPayload["fileName"] as? String, "photo.jpg")
         XCTAssertEqual((offerPayload["chunks"] as? NSNumber)?.uint32Value, chunks)
         XCTAssertEqual(offerPayload["sha256"] as? String, digest)
+        let signer = try XCTUnwrap(offerPayload["signer"] as? String)
+        let signature = try XCTUnwrap(offerPayload["signature"] as? String)
+        XCTAssertTrue(IOSClientIntegrity.isLowercaseHex(signer, bytes: 32))
+        XCTAssertTrue(IOSClientIntegrity.isLowercaseHex(signature, bytes: 64))
+        XCTAssertTrue(IOSClientIntegrity.verifyFileSignature(
+            signer: signer, transferID: "t-1", fileName: "photo.jpg",
+            size: UInt64(content.count), chunks: chunks, sha256: digest, signature: signature
+        ))
+        XCTAssertFalse(IOSClientIntegrity.verifyFileSignature(
+            signer: signer, transferID: "t-2", fileName: "photo.jpg",
+            size: UInt64(content.count), chunks: chunks, sha256: digest, signature: signature
+        ))
+        XCTAssertNotEqual(signer, IOSClientIntegrity.signingPublicKey(noisePrivateKey: Data(identity.privateKey)) ?? "")
 
         let accept = try IOSNoiseMessageEncoder.fileAccept(
             localPublicKey: key, messageID: "m-accept", timestampMs: timestamp, transferID: "t-1"

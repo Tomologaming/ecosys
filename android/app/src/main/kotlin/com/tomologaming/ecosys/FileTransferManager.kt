@@ -26,6 +26,8 @@ internal class FileTransferManager(
     private val nativeNoise: NativeNoise?,
     private val identityProvider: () -> NoiseIdentityMaterial?,
     private val sendPayload: (ByteArray) -> Boolean,
+    /** Signing key pinned for the authenticated Noise peer; null until announced. */
+    private val peerSigningKeyProvider: () -> String?,
     private val listener: Listener
 ) : Closeable {
     interface Listener {
@@ -205,10 +207,12 @@ internal class FileTransferManager(
         emit(snap)
 
         try {
-            val offerEnvelope = core.encodeFileOffer(
-                identity.publicKey, newMessageId(), System.currentTimeMillis(),
-                transferId, fileName, total, chunks, sha256
-            )
+            val offerEnvelope = identity.withPrivateKey { privateKey ->
+                core.encodeFileOffer(
+                    identity.publicKey, privateKey, newMessageId(), System.currentTimeMillis(),
+                    transferId, fileName, total, chunks, sha256
+                )
+            }
             val sent = try {
                 sendPayload(offerEnvelope)
             } finally {
@@ -423,6 +427,15 @@ internal class FileTransferManager(
     fun onFileOffer(offer: FileTransferRules.IncomingFileOffer) {
         var showOffer = false
         var rejectId: String? = null
+        val core = nativeNoise
+        val pinnedSigner = peerSigningKeyProvider()
+        val signatureValid = core != null && pinnedSigner != null &&
+            pinnedSigner == offer.signer &&
+            core.verifyFileSignature(
+                offer.signer, offer.transferId, offer.fileName,
+                offer.size, offer.chunks, offer.sha256, offer.signature
+            )
+        var invalidReason: String? = null
         val snap: Snapshot? = synchronized(lock) {
             if (closed) return
             if (!FileTransferRules.isValidOffer(offer)) {
@@ -433,10 +446,22 @@ internal class FileTransferManager(
                 rejectId = offer.transferId
                 return@synchronized null
             }
+            if (!signatureValid) {
+                rejectId = offer.transferId
+                invalidReason = if (pinnedSigner == null) {
+                    "Dateiangebot ohne bekannten Geräteschlüssel abgelehnt – Signatur nicht prüfbar."
+                } else {
+                    "Dateisignatur passt nicht zum gekoppelten Gerät – Datei möglicherweise manipuliert. Angebot abgelehnt."
+                }
+                incoming = IncomingState(
+                    Stage.FAILED, offer, 0L, null, invalidReason!!
+                )
+                return@synchronized snapshotLocked()
+            }
             pendingOffer = offer
             incoming = IncomingState(
                 Stage.OFFER_PENDING, offer, 0L, null,
-                "Dateiangebot empfangen: ${offer.fileName} (${FileTransferRules.formatSize(offer.size)}) – warte auf Entscheidung."
+                "Dateiangebot empfangen: ${offer.fileName} (${FileTransferRules.formatSize(offer.size)}) – signiert und warte auf Entscheidung."
             )
             showOffer = true
             snapshotLocked()
@@ -444,7 +469,11 @@ internal class FileTransferManager(
         rejectId?.let { sendReject(it) }
         if (snap != null) {
             emit(snap)
-            notice("Dateiangebot empfangen: ${offer.fileName} (${FileTransferRules.formatSize(offer.size)})")
+            if (invalidReason != null) {
+                notice(invalidReason!!)
+            } else {
+                notice("Dateiangebot empfangen: ${offer.fileName} (${FileTransferRules.formatSize(offer.size)})")
+            }
         }
         if (showOffer) post { listener.onIncomingFileOffer(offer) }
     }
@@ -629,7 +658,7 @@ internal class FileTransferManager(
                 return@synchronized
             }
             if (sha256 != offer.sha256) {
-                abortReason = "SHA-256-Prüfung fehlgeschlagen – Teil-Datei gelöscht, nichts gespeichert."
+                abortReason = "SHA-256-Prüfung fehlgeschlagen – Datei beschädigt oder manipuliert. Teil-Datei gelöscht, nichts gespeichert."
                 return@synchronized
             }
             try {
@@ -638,7 +667,7 @@ internal class FileTransferManager(
                 output.close()
                 incomingOutput = null
                 if (!activeReceiver.finish()) {
-                    throw IllegalStateException("SHA-256-Prüfung fehlgeschlagen.")
+                    throw IllegalStateException("SHA-256-Prüfung fehlgeschlagen – Datei beschädigt oder manipuliert.")
                 }
                 val destination = publishReceived(part, offer)
                 incomingPart = null

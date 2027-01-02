@@ -50,6 +50,7 @@ public sealed record OutgoingFileState(
 public sealed class FileTransferManager : IDisposable
 {
     private readonly Func<byte[]?> localPublicKey;
+    private readonly Func<Func<byte[], byte[]>, byte[]>? withLocalPrivateKey;
     private readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> sendPayload;
     private readonly Func<bool> canSendControl;
     private readonly Func<bool> canTransferFiles;
@@ -93,9 +94,11 @@ public sealed class FileTransferManager : IDisposable
         Func<bool> canSendControl,
         Func<bool> canTransferFiles,
         string quarantineDirectory,
-        string receivedDirectory)
+        string receivedDirectory,
+        Func<Func<byte[], byte[]>, byte[]>? withLocalPrivateKey = null)
     {
         this.localPublicKey = localPublicKey ?? throw new ArgumentNullException(nameof(localPublicKey));
+        this.withLocalPrivateKey = withLocalPrivateKey;
         this.sendPayload = sendPayload ?? throw new ArgumentNullException(nameof(sendPayload));
         this.canSendControl = canSendControl ?? throw new ArgumentNullException(nameof(canSendControl));
         this.canTransferFiles = canTransferFiles ?? throw new ArgumentNullException(nameof(canTransferFiles));
@@ -104,6 +107,24 @@ public sealed class FileTransferManager : IDisposable
     }
 
     // ------------------------------------------------------------- receiving
+
+    /// <summary>
+    /// Marks an incoming offer as rejected because its checksum signature is
+    /// missing, invalid or bound to a different device key. The file is never
+    /// accepted; the status text says it may be damaged or manipulated.
+    /// </summary>
+    public void RejectUntrustedOffer(string transferId, string fileName, long size, long chunks, string sha256, string reason)
+    {
+        if (disposed)
+            return;
+        IncomingFileOffer? offer = null;
+        if (FileTransferRules.TryCreateOffer(transferId, fileName, size, chunks, sha256, out var created))
+            offer = created;
+        SetIncoming(new IncomingFileState(FileReceiveStage.Failed, offer, 0, null, reason));
+        Notify(reason);
+        if (canSendControl())
+            _ = SendControlBestEffortAsync("reject", transferId, "Ablehnung");
+    }
 
     public void HandleIncomingOffer(string transferId, string fileName, long size, long chunks, string sha256)
     {
@@ -288,8 +309,8 @@ public sealed class FileTransferManager : IDisposable
         {
             AbortIncoming(
                 FileReceiveStage.Failed,
-                "SHA-256-Prüfung fehlgeschlagen. Die unvollständige Datei wurde gelöscht und nicht gespeichert.");
-            Notify("Dateiende mit abweichendem SHA-256 verworfen.");
+                "SHA-256-Prüfung fehlgeschlagen: Die Datei ist beschädigt oder manipuliert. Sie wurde gelöscht und nicht gespeichert.");
+            Notify("SHA-256-Prüfung fehlgeschlagen: Datei beschädigt oder manipuliert und gelöscht.");
             return;
         }
 
@@ -334,8 +355,8 @@ public sealed class FileTransferManager : IDisposable
         {
             AbortIncoming(
                 FileReceiveStage.Failed,
-                "SHA-256-Prüfung fehlgeschlagen. Die unvollständige Datei wurde gelöscht und nicht gespeichert.");
-            Notify("Dateiende mit abweichendem SHA-256 verworfen.");
+                "SHA-256-Prüfung fehlgeschlagen: Die Datei ist beschädigt oder manipuliert. Sie wurde gelöscht und nicht gespeichert.");
+            Notify("SHA-256-Prüfung fehlgeschlagen: Datei beschädigt oder manipuliert und gelöscht.");
             return;
         }
 
@@ -477,9 +498,12 @@ public sealed class FileTransferManager : IDisposable
 
             var chunks = FileTransferRules.ChunkCount(size);
             var transferId = "t-" + Guid.NewGuid().ToString("N");
-            startEnvelope = NativeNoise.EncodeFileOffer(
-                RequireKey(), NewMessageId(), Now(), transferId, fileName,
-                (ulong)size, (uint)chunks, digest);
+            if (withLocalPrivateKey is null)
+                throw new InvalidOperationException("Die geschützte Geräteidentität ist nicht verfügbar.");
+            var publicKey = RequireKey();
+            startEnvelope = withLocalPrivateKey(privateKey => NativeNoise.EncodeFileOffer(
+                publicKey, privateKey, NewMessageId(), Now(), transferId, fileName,
+                (ulong)size, (uint)chunks, digest));
 
             outgoingStream = stream;
             outgoingDigest = digest;

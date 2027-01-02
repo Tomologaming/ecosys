@@ -17,6 +17,8 @@
   const ACCEPT_TIMEOUT_MS = 120000;
   const TRANSFER_STEP_TIMEOUT_MS = 90000;
   const MAX_ATTEMPTS = 3;
+  const OFFICIAL_TIMEOUT_MS = 5000;
+  const OFFICIAL_ONLY_KEY = 'ecosys.requireOfficialClients';
 
   const queue = [];
 
@@ -34,12 +36,15 @@
     localConfirmed: false,
     remoteConfirmed: false,
     peerName: null,
+    peerOfficial: null,
+    officialOnly: false,
+    buildClaim: null,
     transfer: null,
     sendQueue: [],
     sending: false,
     stopSending: false,
     connecting: false,
-    timers: { handshake: null, pairing: null, transfer: null },
+    timers: { handshake: null, pairing: null, transfer: null, official: null },
     writeChain: Promise.resolve(),
     messageChain: Promise.resolve(),
     toastTimer: null,
@@ -89,10 +94,83 @@
   function updateSecureLine() {
     const el = $('secureName');
     if (!el) return;
-    if (state.phase === 'secure' && state.session?.isActive()) el.textContent = 'Noise XX · SAS bestätigt';
+    if (state.phase === 'secure' && state.session?.isActive()) {
+      let suffix = ' · Build-Status unbekannt';
+      if (state.peerOfficial) {
+        suffix = state.peerOfficial.official
+          ? ` · offizieller Build${state.peerOfficial.version ? ' v' + state.peerOfficial.version : ''}`
+          : ' · kein offizieller Build';
+      }
+      el.textContent = `Noise XX · SAS bestätigt${suffix}`;
+    }
     else if (state.phase === 'pairing') el.textContent = 'SAS-Code wird geprüft';
     else if (state.phase === 'handshaking') el.textContent = 'Handshake läuft';
     else el.textContent = '—';
+  }
+
+  function updatePeerIntegrityUi() {
+    const warning = $('peerOfficialWarning');
+    const info = state.peerOfficial;
+    if (warning) {
+      if (state.phase === 'secure' && info && !info.official) {
+        warning.textContent = `Warnung: Das Gegenüber ist kein offizieller Ecosys-Build${info.version ? ' (v' + info.version + ')' : ''}. Verbindung nicht verifiziert.`;
+        warning.hidden = false;
+      } else if (state.phase === 'secure' && !info) {
+        warning.textContent = 'Build-Status des Gegenübers noch unbekannt. Warte auf die Build-Ankündigung …';
+        warning.hidden = false;
+      } else {
+        warning.textContent = '';
+        warning.hidden = true;
+      }
+    }
+    const checkbox = $('officialOnly');
+    if (checkbox) checkbox.checked = state.officialOnly;
+    updateSecureLine();
+  }
+
+  function updateBuildStatusUi() {
+    const el = $('buildStatus');
+    if (!el) return;
+    el.textContent = state.buildClaim
+      ? `Ecosys Web · offizieller Build v${state.buildClaim.version}`
+      : 'Ecosys Web · inoffizieller Build (kein gültiger Build-Ausweis)';
+  }
+
+  async function loadBuildAttestation() {
+    try {
+      if (typeof fetch !== 'function') return;
+      const response = await fetch('ecosys-build.json', { cache: 'no-store' });
+      if (!response.ok) return;
+      const value = await response.json();
+      const verified = E.verifyBuildAttestation(value);
+      if (verified && verified.platform === 'web') {
+        state.buildClaim = verified;
+      }
+    } catch {
+      // Missing or invalid attestation means this is not an official build.
+    } finally {
+      updateBuildStatusUi();
+    }
+  }
+
+  function handlePeerAnnounce(payload) {
+    const official = payload.official === true &&
+      E.verifyOfficialClaim(payload.platform, payload.officialVersion || '', payload.officialArtifactSha256 || '', payload.officialSignature || '');
+    state.peerOfficial = {
+      official,
+      version: official ? payload.officialVersion : (payload.officialVersion || null),
+      platform: payload.platform,
+    };
+    clearTimer('official');
+    updatePeerIntegrityUi();
+    if (official) {
+      toast(`Offizieller Ecosys-Build des Gegenübers bestätigt${payload.officialVersion ? ' (v' + payload.officialVersion + ')' : ''}.`, 'info');
+    } else {
+      toast('Warnung: Das Gegenüber ist kein offizieller Ecosys-Build. Verbindung nicht verifiziert.', 'error');
+      if (state.officialOnly) {
+        failSession('Nur offizielle Clients zugelassen: Die Verbindung zu einem nicht offiziellen Client wurde getrennt.');
+      }
+    }
   }
 
   function iconFor(file) {
@@ -476,9 +554,27 @@
     const hello = E.encodeHello(state.identity.publicKey, {
       deviceName: 'ecosys web',
       platform: 'web',
-      capabilities: ['hello', 'file.offer', 'file.ack', 'file.finish'],
+      capabilities: ['hello', 'device.announce', 'file.offer', 'file.ack', 'file.finish'],
     });
     await sendEnvelope(hello);
+    state.peerOfficial = null;
+    updatePeerIntegrityUi();
+    const announce = E.encodeDeviceAnnounce(state.identity.publicKey, state.identity.privateKey, {
+      deviceName: 'ecosys web',
+      platform: 'web',
+      officialClaim: state.buildClaim,
+    });
+    await sendEnvelope(announce);
+    setTimer('official', OFFICIAL_TIMEOUT_MS, () => {
+      if (state.phase !== 'secure' || state.peerOfficial) return;
+      state.peerOfficial = { official: false, version: null, platform: null };
+      updatePeerIntegrityUi();
+      if (state.officialOnly) {
+        failSession('Nur offizielle Clients zugelassen: Das Gerät hat keinen gültigen Build-Ausweis angekündigt.');
+      } else {
+        toast('Warnung: Kein Build-Ausweis vom Gegenüber erhalten. Verbindung nicht verifiziert.', 'error');
+      }
+    });
   }
 
   async function connectBluetooth() {
@@ -596,6 +692,8 @@
   function cleanupSession() {
     clearAllTimers();
     closeSasDialog();
+    state.peerOfficial = null;
+    updatePeerIntegrityUi();
     if (state.pending) {
       try { state.pending.close(); } catch {}
       state.pending = null;
@@ -668,6 +766,9 @@
       case 'hello':
         state.peerName = payload.deviceName;
         toast(`${payload.deviceName} (${payload.platform}) ist Noise-authentifiziert.`, 'info');
+        break;
+      case 'device.announce':
+        handlePeerAnnounce(payload);
         break;
       case 'file.accept':
         if (state.transfer && state.transfer.transferId === payload.transferId && state.transfer.stage === 'awaiting-accept') {
@@ -833,7 +934,7 @@
       setProgress(0, `Sende ${file.name} · warte auf Annahme durch das Gerät …`, true);
 
       try {
-        const offer = E.encodeFileOffer(state.identity.publicKey, {
+        const offer = E.encodeFileOffer(state.identity.publicKey, state.identity.privateKey, {
           transferId,
           fileName: file.name,
           size: file.size,
@@ -1059,6 +1160,20 @@
   $('closeHelp').addEventListener('click', () => help.close());
   $('understood').addEventListener('click', () => help.close());
   help.addEventListener('click', e => { if (e.target === help) help.close(); });
+
+  try { state.officialOnly = localStorage.getItem(OFFICIAL_ONLY_KEY) === '1'; } catch {}
+  const officialOnlyToggle = $('officialOnly');
+  if (officialOnlyToggle) {
+    officialOnlyToggle.checked = state.officialOnly;
+    officialOnlyToggle.addEventListener('change', () => {
+      state.officialOnly = officialOnlyToggle.checked;
+      try { localStorage.setItem(OFFICIAL_ONLY_KEY, state.officialOnly ? '1' : '0'); } catch {}
+      if (state.officialOnly && state.phase === 'secure' && !state.peerOfficial?.official) {
+        failSession('Nur offizielle Clients zugelassen: Die Verbindung zu einem nicht offiziellen Client wurde getrennt.');
+      }
+    });
+  }
+  loadBuildAttestation();
 
   function checkPlatform() {
     const ble = !!navigator.bluetooth;

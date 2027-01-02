@@ -63,6 +63,10 @@ public sealed class BluetoothTransport : ITransport
 
     public event EventHandler<string>? StatusChanged;
     public event EventHandler<string>? MessageReceived;
+    /// <summary>Raised after the Noise session is authorized and app frames are ready.</summary>
+    public event EventHandler? Authenticated;
+    /// <summary>Raised whenever an active secure session ends or is aborted.</summary>
+    public event EventHandler? Disconnected;
     /// <summary>Authenticated plaintext; consume synchronously and never retain the memory.</summary>
     public event Action<ReadOnlyMemory<byte>>? SecurePayloadReceived;
     public event EventHandler<DeviceScanResult>? DevicesChanged;
@@ -96,6 +100,7 @@ public sealed class BluetoothTransport : ITransport
         {
             sessionGate.OnApplicationFramesReady();
             ReportStatus("Noise XX authentifiziert · verschlüsselte App-Frames bereit.");
+            Authenticated?.Invoke(this, EventArgs.Empty);
         };
         noiseCoordinator.SecurePayloadReceived += payload =>
         {
@@ -137,6 +142,7 @@ public sealed class BluetoothTransport : ITransport
         lanTransportActive = false;
         ResetBleReassembler();
         sessionGate.OnDisconnected();
+        Disconnected?.Invoke(this, EventArgs.Empty);
     }
 
     private void ResetBleReassembler()
@@ -1383,6 +1389,7 @@ public sealed class BluetoothTransport : ITransport
         gattRx = null;
         ResetBleReassembler();
         sessionGate.OnDisconnected();
+        Disconnected?.Invoke(this, EventArgs.Empty);
         legacyPayloadWarningReported = false;
         gattService?.Dispose();
         gattService = null;

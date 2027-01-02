@@ -141,6 +141,22 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Last fail-closed security/handshake error, if any. Cleared on a fresh
     /// handshake, successful authorization or manual reset.
     @Published private(set) var lastSecurityError: String?
+    /// Official-build status of the authenticated peer: nil = not announced yet.
+    @Published private(set) var peerIsOfficial: Bool?
+    @Published private(set) var peerOfficialVersion: String?
+    @Published private(set) var peerBuildStatusText: String?
+    @Published private(set) var peerSigningKeyWarning: String?
+    /// When enabled, connections to peers without a valid official build
+    /// attestation are rejected. Persisted locally in UserDefaults.
+    @Published var allowOnlyOfficialClients: Bool {
+        didSet {
+            UserDefaults.standard.set(allowOnlyOfficialClients, forKey: BluetoothManager.onlyOfficialClientsKey)
+            if allowOnlyOfficialClients, isNoiseAuthenticated, peerIsOfficial != true {
+                enforceOnlyOfficialClients(reason: "Nur offizielle Ecosys-Clients sind zugelassen.")
+            }
+        }
+    }
+    static let onlyOfficialClientsKey = "ecosys.security.allowOnlyOfficialClients"
 
     /// Authenticated payloads are valid only during this synchronous callback.
     var onSecurePayloadReceived: ((Data) -> Void)?
@@ -219,6 +235,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private let peerStore: KnownPeers
+    private let peerSigningKeys = IOSPeerSigningKeyStore()
     private let trustRecency = IOSNoiseTrustRecencyStore()
     private var central: CBCentralManager!
     private var connected: CBPeripheral?
@@ -311,6 +328,7 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// never compete for the same CoreBluetooth restoration slot.
     init(restoreIdentifiers: Bool = true) {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
+        allowOnlyOfficialClients = UserDefaults.standard.bool(forKey: BluetoothManager.onlyOfficialClientsKey)
         super.init()
         knownPeers = peerStore.list
         if restoreIdentifiers {
@@ -567,7 +585,15 @@ final class BluetoothManager: NSObject, ObservableObject {
             authenticatedPeerDeviceID = sender
         }
 
+        if kind != "device.announce", allowOnlyOfficialClients, peerIsOfficial != true {
+            let reason = "Verbindung blockiert: Nur offizielle Ecosys-Clients sind zugelassen."
+            enforceOnlyOfficialClients(reason: reason)
+            return
+        }
+
         switch kind {
+        case "device.announce":
+            handleDeviceAnnounce(payload: payload, envelope: envelope)
         case "hello":
             let name = payload["deviceName"] as? String ?? "Ecosys-Gerät"
             let platform = payload["platform"] as? String ?? "unbekannte Plattform"
@@ -717,6 +743,116 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// transport queue; each fragment never exceeds the negotiated limit.
     func sendAuthenticatedEnvelope(_ envelope: Data) throws {
         try sendSecurePayload(envelope)
+    }
+
+    /// Locally pinned Ed25519 signing key of a paired device, if announced.
+    func pinnedSigningKey(for deviceID: String) -> String? {
+        peerSigningKeys.key(for: deviceID)
+    }
+
+    /// All locally pinned device signing keys (offline file verification).
+    func allPinnedSigningKeys() -> [String: String] {
+        peerSigningKeys.allKeys()
+    }
+
+    /// Automatically announces this build and the device signing key after the
+    /// Noise session is authorized. Unofficial builds send `official: false`.
+    private func sendDeviceAnnounce() {
+        guard canSend, secureNoiseSession != nil else { return }
+        do {
+            let identity = try noiseIdentityStore.loadOrCreateIdentity()
+            let attestation = IOSBuildAttestation.load()
+            let official = attestation?.isOfficial == true ? attestation : nil
+            let messageID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let timestampMs = Int64(Date().timeIntervalSince1970 * 1000)
+            var envelope = try noiseIdentityStore.withPrivateKey { privateKey -> Data in
+                try IOSNoiseMessageEncoder.deviceAnnounce(
+                    localPublicKey: identity.publicKey,
+                    localPrivateKey: Data(privateKey),
+                    messageID: messageID,
+                    timestampMs: timestampMs,
+                    deviceName: UIDevice.current.name,
+                    platform: "ios",
+                    officialVersion: official?.version ?? "",
+                    officialArtifactSHA256: official?.artifactSHA256 ?? "",
+                    officialSignature: official?.signature ?? ""
+                )
+            }
+            defer { envelope.resetBytes(in: 0..<envelope.count) }
+            try sendSecurePayload(envelope)
+        } catch {
+            status = "Build-Ausweis konnte nicht gesendet werden."
+        }
+    }
+
+    private func handleDeviceAnnounce(payload: [String: Any], envelope: [String: Any]) {
+        let sender = (envelope["sender"] as? String) ?? authenticatedPeerDeviceID ?? ""
+        guard let deviceName = payload["deviceName"] as? String,
+              let platform = payload["platform"] as? String,
+              let signingKey = payload["signingKey"] as? String,
+              let binding = payload["signingKeySignature"] as? String,
+              IOSClientIntegrity.isLowercaseHex(signingKey, bytes: 32),
+              IOSClientIntegrity.isLowercaseHex(binding, bytes: 64),
+              IOSClientIntegrity.verifyDeviceAnnounce(
+                  deviceID: sender, signingKey: signingKey, signature: binding
+              ) else {
+            peerIsOfficial = false
+            peerBuildStatusText = "Build-Ausweis ungültig – kein offizieller Ecosys-Client."
+            lastMessage = "Warnung: ungültiger Build-Ausweis"
+            if allowOnlyOfficialClients {
+                enforceOnlyOfficialClients(reason: "Verbindung abgelehnt: ungültiger Build-Ausweis des Clients.")
+            }
+            return
+        }
+
+        if authenticatedPeerName != deviceName { authenticatedPeerName = deviceName }
+        let reportedPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reportedPlatform.isEmpty, authenticatedPeerPlatform != reportedPlatform {
+            authenticatedPeerPlatform = reportedPlatform
+        }
+        let changed = peerSigningKeys.pin(signingKey: signingKey, for: sender)
+        peerSigningKeyWarning = changed
+            ? "Der Geräteschlüssel von \(deviceName) hat sich geändert."
+            : nil
+
+        let claimsOfficial = payload["official"] as? Bool ?? false
+        let version = payload["officialVersion"] as? String ?? ""
+        let artifact = payload["officialArtifactSha256"] as? String ?? ""
+        let signature = payload["officialSignature"] as? String ?? ""
+        var verifiedOfficial = false
+        if claimsOfficial,
+           !version.isEmpty,
+           IOSClientIntegrity.isLowercaseHex(signature, bytes: 64),
+           artifact.isEmpty || IOSClientIntegrity.isLowercaseHex(artifact, bytes: 32) {
+            verifiedOfficial = IOSClientIntegrity.verifyOfficialClaim(
+                platform: platform, version: version, artifactSHA256: artifact, signature: signature
+            )
+        }
+        peerIsOfficial = verifiedOfficial
+        peerOfficialVersion = verifiedOfficial ? version : nil
+        if verifiedOfficial {
+            peerBuildStatusText = "Offizieller Ecosys-Build \(version) bestätigt."
+            status = "\(deviceName) (\(platform)) ist Noise-authentifiziert · offizieller Build \(version)."
+            lastMessage = "Offizieller Build von \(deviceName) (\(platform)) bestätigt"
+        } else {
+            let reason = claimsOfficial ? "Build-Signatur ungültig" : "kein offizieller Build-Ausweis"
+            peerBuildStatusText = "Kein offizieller Ecosys-Build (\(reason)) – Verbindung nicht als offiziell bestätigt."
+            status = "Warnung: \(deviceName) ist kein offizieller Ecosys-Build (\(reason))."
+            lastMessage = "Warnung: unsignierter oder fremder Client: \(deviceName)"
+        }
+        if let warning = peerSigningKeyWarning { lastMessage = warning }
+        if allowOnlyOfficialClients, !verifiedOfficial {
+            enforceOnlyOfficialClients(
+                reason: "Verbindung abgelehnt: Nur offizielle Ecosys-Clients sind zugelassen. \(deviceName) ist kein offizieller Build."
+            )
+        }
+    }
+
+    private func enforceOnlyOfficialClients(reason: String) {
+        disconnect()
+        lastSecurityError = reason
+        status = reason
+        lastMessage = reason
     }
 
     private func sendSecurePayload(_ payload: Data, outgoingTextID: String? = nil) throws {
@@ -1462,8 +1598,13 @@ final class BluetoothManager: NSObject, ObservableObject {
             authenticatedPeerDeviceID = peerDeviceID
             areApplicationFramesReady = true
             lastSecurityError = nil
+            peerIsOfficial = nil
+            peerOfficialVersion = nil
+            peerBuildStatusText = "Build-Status des Gegenübers wird geprüft …"
+            peerSigningKeyWarning = nil
             trustRecency.recordVerified(remoteStaticKey)
             status = "Noise XX authentifiziert · verschlüsselte \(activeTransportName)-Frames bereit."
+            sendDeviceAnnounce()
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
@@ -1493,6 +1634,10 @@ final class BluetoothManager: NSObject, ObservableObject {
         authenticatedPeerDeviceID = nil
         authenticatedPeerName = nil
         authenticatedPeerPlatform = nil
+        peerIsOfficial = nil
+        peerOfficialVersion = nil
+        peerBuildStatusText = nil
+        peerSigningKeyWarning = nil
         lastSecurityError = nil
         startedGATTInitiator = false
         resetTransportQueues()

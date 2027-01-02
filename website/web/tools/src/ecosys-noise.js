@@ -11,13 +11,19 @@
 // handshake payloads are rejected, malformed fragments/lengths and any
 // decryption or envelope validation error permanently close the session.
 
-import { x25519 } from '@noble/curves/ed25519.js';
+import { x25519, ed25519 } from '@noble/curves/ed25519.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { blake2s, blake2b } from '@noble/hashes/blake2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { randomBytes, bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 export const PROTOCOL_V1 = 'ecosys/1';
+export const PROJECT_PUBLIC_KEY_HEX = '34bac4f74c176229ed8fa8bab42838301bf59700483b8cfd123b1ebe02ab6d4d';
+export const FILE_SIGNATURE_DOMAIN = 'ecosys/file-sha256/1';
+export const BUILD_ATTESTATION_DOMAIN = 'ecosys/build-attestation/1';
+export const DEVICE_SIGNING_KEY_DOMAIN = 'ecosys/device-signing-key/1';
+export const DEVICE_ANNOUNCE_DOMAIN = 'ecosys/device-announce/1';
+export const DEVICE_SIGNING_KEY_MAX_HEX = 64;
 export const PROTOCOL_NAME = 'Noise_XX_25519_ChaChaPoly_BLAKE2s';
 export const SAS_INFO = 'ecosys/sas/1';
 export const SERVICE_UUID = '6e6f4d4f-0002-4d4f-4d4f-45434f595300';
@@ -949,6 +955,99 @@ function validCapabilities(payload) {
   return values;
 }
 
+function isHex(value, bytes) {
+  return typeof value === 'string' && value.length === bytes * 2 && /^[0-9a-f]+$/.test(value);
+}
+
+function decodeHex(value, bytes) {
+  if (!isHex(value, bytes)) throw new NoiseError('Invalid hex value.', 'invalid_message');
+  return hexToBytes(value);
+}
+
+/** Derived Ed25519 signing seed for a device (same derivation as Rust core). */
+export function deriveDeviceSigningSeed(noisePrivateKey) {
+  hex32(noisePrivateKey);
+  return sha256(concat(utf8ToBytes(DEVICE_SIGNING_KEY_DOMAIN), new Uint8Array([0]), noisePrivateKey));
+}
+
+/** 64 lowercase hex characters: Ed25519 public key derived from the Noise static key. */
+export function deviceSigningPublicKey(noisePrivateKey) {
+  return bytesToHex(ed25519.getPublicKey(deriveDeviceSigningSeed(noisePrivateKey)));
+}
+
+/** Canonical bytes signed for one file offer (matches core/src/security.rs). */
+export function fileDescriptorMessage(transferId, fileName, size, chunks, sha256) {
+  return utf8ToBytes(`${FILE_SIGNATURE_DOMAIN}\n${transferId}\n${fileName}\n${size}\n${chunks}\n${sha256}`);
+}
+
+export function signFileDescriptor(noisePrivateKey, { transferId, fileName, size, chunks, sha256 }) {
+  const seed = deriveDeviceSigningSeed(noisePrivateKey);
+  const signer = bytesToHex(ed25519.getPublicKey(seed));
+  const signature = ed25519.sign(fileDescriptorMessage(transferId, fileName, size, chunks, sha256), seed);
+  return { signer, signature: bytesToHex(signature) };
+}
+
+export function verifyFileOfferSignature(signerHex, offer, signatureHex) {
+  try {
+    const signer = decodeHex(signerHex, 32);
+    const signature = decodeHex(signatureHex, 64);
+    const message = fileDescriptorMessage(offer.transferId, offer.fileName, offer.size, offer.chunks, offer.sha256);
+    return ed25519.verify(signature, message, signer, { zip215: false });
+  } catch {
+    return false;
+  }
+}
+
+function deviceAnnounceMessage(deviceId, signingKeyHex) {
+  return utf8ToBytes(`${DEVICE_ANNOUNCE_DOMAIN}\n${deviceId}\n${signingKeyHex}`);
+}
+
+export function verifyDeviceAnnounce(deviceId, signingKeyHex, signatureHex) {
+  try {
+    if (typeof deviceId !== 'string' || !validIdentifier(deviceId)) return false;
+    const signingKey = decodeHex(signingKeyHex, 32);
+    const signature = decodeHex(signatureHex, 64);
+    return ed25519.verify(signature, deviceAnnounceMessage(deviceId, signingKeyHex), signingKey, { zip215: false });
+  } catch {
+    return false;
+  }
+}
+
+/** Canonical bytes signed by the project release key for an official build. */
+export function buildAttestationMessage(platform, version, artifactSha256) {
+  return utf8ToBytes(`${BUILD_ATTESTATION_DOMAIN}\n${platform}\n${version}\n${artifactSha256}`);
+}
+
+/** Verify an official build claim against the embedded project public key. */
+export function verifyOfficialClaim(platform, version, artifactSha256, signatureHex) {
+  try {
+    if (typeof platform !== 'string' || platform.length === 0 || platform.length > 16) return false;
+    if (typeof version !== 'string' || version.length === 0 || version.length > 32) return false;
+    if (typeof artifactSha256 !== 'string' || !(artifactSha256 === '' || isHex(artifactSha256, 32))) return false;
+    const key = decodeHex(PROJECT_PUBLIC_KEY_HEX, 32);
+    const signature = decodeHex(signatureHex, 64);
+    return ed25519.verify(signature, buildAttestationMessage(platform, version, artifactSha256), key, { zip215: false });
+  } catch {
+    return false;
+  }
+}
+
+/** Parse and verify an `ecosys-build/1` attestation JSON object. */
+export function verifyBuildAttestation(value) {
+  try {
+    if (!value || value.format !== 'ecosys-build/1') return null;
+    const platform = value.platform;
+    const version = value.version;
+    const artifactSha256 = typeof value.artifactSha256 === 'string' ? value.artifactSha256 : '';
+    const signature = value.signature;
+    if (typeof platform !== 'string' || typeof version !== 'string' || typeof signature !== 'string') return null;
+    if (!verifyOfficialClaim(platform, version, artifactSha256, signature)) return null;
+    return { platform, version, artifactSha256, signature };
+  } catch {
+    return null;
+  }
+}
+
 function validateFilePayload(type, payload) {
   const transferId = requiredString(payload, 'transferId', MAX_IDENTIFIER_BYTES);
   if (!validIdentifier(transferId)) throw new NoiseError('Invalid transferId.', 'invalid_message');
@@ -966,6 +1065,14 @@ function validateFilePayload(type, payload) {
       throw new NoiseError('Chunk count does not match size.', 'invalid_message');
     }
     if (!validDigest(digest)) throw new NoiseError('Invalid sha256.', 'invalid_message');
+    const signer = payload.signer;
+    const signature = payload.signature;
+    if (!isHex(signer, 32) || !isHex(signature, 64)) {
+      throw new NoiseError('File offer is missing a valid device signature.', 'invalid_message');
+    }
+    if (!verifyFileOfferSignature(signer, { transferId, fileName: name, size, chunks, sha256: digest }, signature)) {
+      throw new NoiseError('File offer signature is invalid.', 'invalid_message');
+    }
   } else if (type === 'file.chunk') {
     const index = payload.index;
     const data = payload.data;
@@ -995,8 +1102,43 @@ function validateFilePayload(type, payload) {
   }
 }
 
-function validatePayload(type, payload) {
+function validatePayload(type, payload, sender) {
   switch (type) {
+    case 'device.announce': {
+      requiredString(payload, 'deviceName', MAX_DEVICE_NAME_BYTES);
+      requiredString(payload, 'platform', 16);
+      const signingKey = payload.signingKey;
+      const binding = payload.signingKeySignature;
+      if (!isHex(signingKey, 32) || !isHex(binding, 64)
+        || typeof sender !== 'string' || !verifyDeviceAnnounce(sender, signingKey, binding)) {
+        throw new NoiseError('Invalid device announce binding.', 'invalid_message');
+      }
+      if (typeof payload.official !== 'boolean') {
+        throw new NoiseError('Invalid official flag.', 'invalid_message');
+      }
+      if (payload.officialVersion !== undefined) {
+        if (typeof payload.officialVersion !== 'string' || payload.officialVersion.length === 0
+          || utf8Length(payload.officialVersion) > 32 || hasControl(payload.officialVersion)) {
+          throw new NoiseError('Invalid officialVersion.', 'invalid_message');
+        }
+      }
+      if (payload.officialArtifactSha256 !== undefined) {
+        const artifact = payload.officialArtifactSha256;
+        if (typeof artifact !== 'string' || !(artifact === '' || isHex(artifact, 32))) {
+          throw new NoiseError('Invalid officialArtifactSha256.', 'invalid_message');
+        }
+      }
+      if (payload.officialSignature !== undefined) {
+        const signature = payload.officialSignature;
+        if (typeof signature !== 'string' || !(signature === '' || isHex(signature, 64))) {
+          throw new NoiseError('Invalid officialSignature.', 'invalid_message');
+        }
+      }
+      if (payload.official && (payload.officialVersion === undefined || payload.officialSignature === undefined)) {
+        throw new NoiseError('Official announce is missing its project signature.', 'invalid_message');
+      }
+      break;
+    }
     case 'hello': {
       requiredString(payload, 'deviceName', MAX_DEVICE_NAME_BYTES);
       requiredString(payload, 'platform', 16);
@@ -1095,7 +1237,7 @@ export function parseEnvelope(input) {
     || !envelope.payload || typeof envelope.payload !== 'object' || Array.isArray(envelope.payload)) {
     throw new NoiseError('Envelope fields are invalid.', 'invalid_message');
   }
-  validatePayload(envelope.type, envelope.payload);
+  validatePayload(envelope.type, envelope.payload, envelope.sender);
   return {
     protocol: envelope.protocol,
     type: envelope.type,
@@ -1146,17 +1288,48 @@ export function base64Encode(input) {
   return output;
 }
 
-export function encodeHello(localPublicKey, { deviceName = 'ecosys web', platform = 'web', capabilities = ['hello', 'file.offer', 'file.ack', 'file.finish'] } = {}, options) {
+export function encodeHello(localPublicKey, { deviceName = 'ecosys web', platform = 'web', capabilities = ['hello', 'device.announce', 'file.offer', 'file.ack', 'file.finish'] } = {}, options) {
   return encodeEnvelope('hello', { deviceName, platform, capabilities }, localPublicKey, options);
 }
 
-export function encodeFileOffer(localPublicKey, offer, options) {
+/** Encode the automatic post-authentication device announce message. */
+export function encodeDeviceAnnounce(localPublicKey, localPrivateKey, {
+  deviceName = 'ecosys web', platform = 'web', officialClaim = null,
+} = {}, options) {
+  hex32(localPublicKey);
+  const seed = deriveDeviceSigningSeed(localPrivateKey);
+  const sender = deviceIdFromStaticKey(localPublicKey);
+  const signingKey = bytesToHex(ed25519.getPublicKey(seed));
+  const binding = bytesToHex(ed25519.sign(deviceAnnounceMessage(sender, signingKey), seed));
+  const payload = {
+    deviceName,
+    platform,
+    signingKey,
+    signingKeySignature: binding,
+    official: !!officialClaim,
+  };
+  if (officialClaim) {
+    if (!officialClaim.version || !isHex(officialClaim.signature, 64)) {
+      throw new NoiseError('Invalid official build claim.', 'invalid_message');
+    }
+    payload.officialVersion = officialClaim.version;
+    payload.officialSignature = officialClaim.signature;
+    if (officialClaim.artifactSha256) payload.officialArtifactSha256 = officialClaim.artifactSha256;
+  }
+  return encodeEnvelope('device.announce', payload, localPublicKey, options);
+}
+
+export function encodeFileOffer(localPublicKey, localPrivateKey, offer, options) {
+  hex32(localPublicKey);
+  const { signer, signature } = signFileDescriptor(localPrivateKey, offer);
   return encodeEnvelope('file.offer', {
     transferId: offer.transferId,
     fileName: offer.fileName,
     size: offer.size,
     chunks: offer.chunks,
     sha256: offer.sha256,
+    signer,
+    signature,
   }, localPublicKey, options);
 }
 
@@ -1238,7 +1411,16 @@ export default {
   encodeEnvelope,
   base64Encode,
   encodeHello,
+  encodeDeviceAnnounce,
   encodeFileOffer,
+  deriveDeviceSigningSeed,
+  deviceSigningPublicKey,
+  signFileDescriptor,
+  verifyFileOfferSignature,
+  verifyDeviceAnnounce,
+  verifyOfficialClaim,
+  verifyBuildAttestation,
+  PROJECT_PUBLIC_KEY_HEX,
   encodeFileControl,
   encodeFileChunk,
   encodeFileAck,

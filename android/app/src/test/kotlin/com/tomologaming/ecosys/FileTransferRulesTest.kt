@@ -85,12 +85,17 @@ class FileTransferRulesTest {
             .put("size", 40_000L)
             .put("chunks", 2)
             .put("sha256", digest)
+            .put("signer", "a".repeat(64))
+            .put("signature", "b".repeat(128))
 
         val offer = FileTransferRules.parseOffer(payload())
         assertNotNull(offer)
         assertEquals("t-1", offer!!.transferId)
         assertEquals(40_000L, offer.size)
         assertEquals(2, offer.chunks)
+        assertEquals("a".repeat(64), offer.signer)
+        assertNull(FileTransferRules.parseOffer(payload().put("signature", "")))
+        assertNull(FileTransferRules.parseOffer(payload().remove("signer")))
 
         assertNull(FileTransferRules.parseOffer(payload().put("fileName", "../photo.jpg")))
         assertNull(FileTransferRules.parseOffer(payload().put("chunks", 1)))

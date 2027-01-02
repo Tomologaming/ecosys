@@ -100,10 +100,46 @@ int32_t ecosys_ios_encode_delivery_receipt(
     int64_t timestamp_ms, const uint8_t *received_message_id, size_t received_message_id_len,
     EcosysIOSBuffer *output);
 int32_t ecosys_ios_encode_file_offer(
-    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    const uint8_t *local_static_key, const uint8_t *local_noise_private_key,
+    const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
     const uint8_t *file_name, size_t file_name_len, uint64_t size, uint32_t chunks,
     const uint8_t *sha256, size_t sha256_len, EcosysIOSBuffer *output);
+int32_t ecosys_ios_encode_device_announce(
+    const uint8_t *local_static_key, const uint8_t *local_noise_private_key,
+    const uint8_t *message_id, size_t message_id_len, int64_t timestamp_ms,
+    const uint8_t *device_name, size_t device_name_len,
+    const uint8_t *platform, size_t platform_len,
+    const uint8_t *official_version, size_t official_version_len,
+    const uint8_t *official_artifact_sha256, size_t official_artifact_sha256_len,
+    const uint8_t *official_signature, size_t official_signature_len,
+    EcosysIOSBuffer *output);
+int32_t ecosys_ios_device_signing_public_key(
+    const uint8_t *local_noise_private_key, EcosysIOSBuffer *output);
+int32_t ecosys_ios_verify_ed25519(
+    const uint8_t *public_key_hex, size_t public_key_hex_len,
+    const uint8_t *message, size_t message_len,
+    const uint8_t *signature_hex, size_t signature_hex_len);
+int32_t ecosys_ios_verify_official_claim(
+    const uint8_t *platform, size_t platform_len,
+    const uint8_t *version, size_t version_len,
+    const uint8_t *artifact_sha256, size_t artifact_sha256_len,
+    const uint8_t *signature_hex, size_t signature_hex_len);
+int32_t ecosys_ios_verify_file_signature(
+    const uint8_t *signer_hex, size_t signer_hex_len,
+    const uint8_t *transfer_id, size_t transfer_id_len,
+    const uint8_t *file_name, size_t file_name_len,
+    uint64_t size, uint32_t chunks,
+    const uint8_t *sha256, size_t sha256_len,
+    const uint8_t *signature_hex, size_t signature_hex_len);
+int32_t ecosys_ios_verify_device_announce(
+    const uint8_t *device_id, size_t device_id_len,
+    const uint8_t *signing_key_hex, size_t signing_key_hex_len,
+    const uint8_t *signature_hex, size_t signature_hex_len);
+int32_t ecosys_ios_verify_project_signature(
+    const uint8_t *data, size_t data_len,
+    const uint8_t *signature_text, size_t signature_text_len);
+int32_t ecosys_ios_project_public_key(EcosysIOSBuffer *output);
 int32_t ecosys_ios_encode_file_accept(
     const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
     int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
