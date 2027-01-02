@@ -745,7 +745,13 @@ final class ShareTransferCoordinator: ObservableObject {
 
         case .sendOffer:
             guard canSendOutgoingFileData else { throw IOSNoiseError.missingHandle }
-            let envelope = try IOSFileMessageEncoder.offer(localPublicKey: try localPublicKey(), offer: offer)
+            var privateKey = try localPrivateKey()
+            defer { privateKey.resetBytes(in: 0..<privateKey.count) }
+            let envelope = try IOSFileMessageEncoder.offer(
+                localPublicKey: try localPublicKey(),
+                localPrivateKey: privateKey,
+                offer: offer
+            )
             try bluetooth.sendAuthenticatedEnvelope(envelope)
             scheduleSenderTimeout(seconds: offerTimeoutSeconds)
             detailText = "Biete \(offer.fileName) an. Warte auf Annahme…"
@@ -914,7 +920,7 @@ final class ShareTransferCoordinator: ObservableObject {
         case "timeout":
             return "Zeitüberschreitung: Das andere Gerät hat nicht rechtzeitig bestätigt."
         case "hash_mismatch":
-            return "Die SHA-256-Prüfsumme stimmt nicht überein."
+            return "Die Datei ist beschädigt oder manipuliert: Die SHA-256-Prüfsumme stimmt nicht überein."
         case "protocol_error":
             return "Die Gegenstelle hat gegen das Übertragungsprotokoll verstoßen."
         case "connection_lost":
@@ -1072,6 +1078,35 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func handleIncomingOffer(_ offer: IOSIncomingFileOffer) {
         guard canSendFileData else { return }
+
+        // The Rust validator already verified the signature is self-consistent.
+        // Here the signer must also match the device signing key pinned for the
+        // authenticated Noise peer. A mismatch marks the offer as manipulated.
+        guard IOSClientIntegrity.isLowercaseHex(offer.signer, bytes: 32),
+              IOSClientIntegrity.isLowercaseHex(offer.signature, bytes: 64),
+              IOSClientIntegrity.verifyFileSignature(
+                  signer: offer.signer, transferID: offer.transferID,
+                  fileName: offer.fileName, size: offer.size, chunks: offer.chunks,
+                  sha256: offer.sha256, signature: offer.signature
+              ) else {
+            errorMessage = "Dateiangebot verworfen: Die Signatur ist ungültig – die Datei ist möglicherweise manipuliert."
+            detailText = errorMessage
+            sendFileError(transferID: offer.transferID, code: .invalidTransfer, message: "Ungültige Dateisignatur.")
+            return
+        }
+        guard let peerID = bluetooth.authenticatedPeerDeviceID,
+              let pinnedSigner = bluetooth.pinnedSigningKey(for: peerID) else {
+            errorMessage = "Dateiangebot verworfen: Der Geräteschlüssel des Absenders ist nicht bekannt."
+            detailText = errorMessage
+            sendFileError(transferID: offer.transferID, code: .invalidTransfer, message: "Unbekannter Geräteschlüssel.")
+            return
+        }
+        guard pinnedSigner == offer.signer else {
+            errorMessage = "Dateiangebot verworfen: Die Signatur passt nicht zum Geräteschlüssel – die Datei ist manipuliert."
+            detailText = errorMessage
+            sendFileError(transferID: offer.transferID, code: .invalidTransfer, message: "Signatur passt nicht zum Geräteschlüssel.")
+            return
+        }
 
         if let existing = incomingOffer {
             if existing.transferID == offer.transferID {
@@ -1240,7 +1275,7 @@ final class ShareTransferCoordinator: ObservableObject {
             return
         }
         guard sha256 == offer.sha256 else {
-            failIncoming("Die angekündigte SHA-256-Prüfsumme stimmt nicht mit dem Angebot überein.", transferID: offer.transferID, code: .hashMismatch, sendError: canSendFileData)
+            failIncoming("Die Datei ist beschädigt oder manipuliert: Die angekündigte SHA-256-Prüfsumme stimmt nicht mit dem Angebot überein.", transferID: offer.transferID, code: .hashMismatch, sendError: canSendFileData)
             return
         }
         guard case .receiving = incomingState else {
@@ -1378,6 +1413,10 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func localPublicKey() throws -> Data {
         try IOSNoiseIdentityStore().loadOrCreateIdentity().publicKey
+    }
+
+    private func localPrivateKey() throws -> Data {
+        try IOSNoiseIdentityStore().withPrivateKey { Data($0) }
     }
 
     private func sendFileAccept(transferID: String) {

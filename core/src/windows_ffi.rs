@@ -237,18 +237,120 @@ pub unsafe extern "C" fn ecosys_windows_session_track_outgoing_text(
 /// Encode a bounded `file.start` offer using the local Noise public key.
 #[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_encode_file_offer(
-    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    local_static_key: *const u8, local_noise_private_key: *const u8,
+    message_id: *const u8, message_id_len: usize,
     timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
     file_name: *const u8, file_name_len: usize, size: u64, chunks: u32,
     sha256: *const u8, sha256_len: usize, output: *mut EcosysWindowsBuffer,
 ) -> i32 {
     unsafe {
         ios_ffi::ecosys_ios_encode_file_offer(
-            local_static_key, message_id, message_id_len, timestamp_ms,
+            local_static_key, local_noise_private_key, message_id, message_id_len, timestamp_ms,
             transfer_id, transfer_id_len, file_name, file_name_len, size, chunks,
             sha256, sha256_len, output,
         )
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_device_announce(
+    local_static_key: *const u8, local_noise_private_key: *const u8,
+    message_id: *const u8, message_id_len: usize, timestamp_ms: i64,
+    device_name: *const u8, device_name_len: usize,
+    platform: *const u8, platform_len: usize,
+    official_version: *const u8, official_version_len: usize,
+    official_artifact_sha256: *const u8, official_artifact_sha256_len: usize,
+    official_signature: *const u8, official_signature_len: usize,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_device_announce(
+            local_static_key, local_noise_private_key,
+            message_id, message_id_len, timestamp_ms,
+            device_name, device_name_len, platform, platform_len,
+            official_version, official_version_len,
+            official_artifact_sha256, official_artifact_sha256_len,
+            official_signature, official_signature_len, output,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_device_signing_public_key(
+    local_noise_private_key: *const u8, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_device_signing_public_key(local_noise_private_key, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_verify_ed25519(
+    public_key_hex: *const u8, public_key_hex_len: usize,
+    message: *const u8, message_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_verify_ed25519(
+            public_key_hex, public_key_hex_len, message, message_len, signature_hex, signature_hex_len,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_verify_official_claim(
+    platform: *const u8, platform_len: usize,
+    version: *const u8, version_len: usize,
+    artifact_sha256: *const u8, artifact_sha256_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_verify_official_claim(
+            platform, platform_len, version, version_len,
+            artifact_sha256, artifact_sha256_len, signature_hex, signature_hex_len,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_verify_file_signature(
+    signer_hex: *const u8, signer_hex_len: usize,
+    transfer_id: *const u8, transfer_id_len: usize,
+    file_name: *const u8, file_name_len: usize,
+    size: u64, chunks: u32,
+    sha256: *const u8, sha256_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_verify_file_signature(
+            signer_hex, signer_hex_len, transfer_id, transfer_id_len, file_name, file_name_len,
+            size, chunks, sha256, sha256_len, signature_hex, signature_hex_len,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_verify_device_announce(
+    device_id: *const u8, device_id_len: usize,
+    signing_key_hex: *const u8, signing_key_hex_len: usize,
+    signature_hex: *const u8, signature_hex_len: usize,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_verify_device_announce(
+            device_id, device_id_len, signing_key_hex, signing_key_hex_len, signature_hex, signature_hex_len,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_verify_project_signature(
+    data: *const u8, data_len: usize,
+    signature_text: *const u8, signature_text_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_verify_project_signature(data, data_len, signature_text, signature_text_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_project_public_key(output: *mut EcosysWindowsBuffer) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_project_public_key(output) }
 }
 
 #[no_mangle]
@@ -499,7 +601,7 @@ mod tests {
         let mut output = EcosysWindowsBuffer::default();
         let status = unsafe {
             ecosys_windows_encode_file_offer(
-                key.as_ptr(), id.as_ptr(), id.len(), 1,
+                key.as_ptr(), key.as_ptr(), id.as_ptr(), id.len(), 1,
                 transfer.as_ptr(), transfer.len(), name.as_ptr(), name.len(),
                 data.len() as u64, 1, digest.as_ptr(), digest.len(), &mut output,
             )

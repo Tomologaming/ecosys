@@ -1,0 +1,35 @@
+---
+title: "Client-Schutz und signierte Dateien"
+description: "Wie Ecosys offizielle Builds erkennt, Datei-Prüfsummen an den Geräteschlüssel bindet und fremde Clients warnt."
+---
+Bluetooth-Erkennung und Noise-Pairing allein sagen nicht, ob die Gegenseite ein offizieller Ecosys-Build ist. Ecosys prüft deshalb zusätzlich Build-Signaturen und signierte Datei-Prüfsummen. Details stehen in [docs/client-integrity.md](https://github.com/Tomologaming/ecosys/blob/main/docs/client-integrity.md) und [docs/update-signing.md](https://github.com/Tomologaming/ecosys/blob/main/docs/update-signing.md).
+
+## Offizielle Builds erkennen
+Jeder offizielle Build trägt eine Build-Auszeichnung (`ecosys-build.json`). Sie ist mit dem Projekt-Schlüssel (Ed25519) signiert. Der öffentliche Schlüssel liegt im Repository unter `security/ecosys-release-public-key.txt` und ist in den Rust-Core eingebettet; der private Schlüssel liegt nur als GitHub-Secret `ECOSYS_RELEASE_SIGNING_KEY` vor.
+
+Nach der Noise-Authentifizierung tauschen beide Geräte automatisch eine `device.announce`-Nachricht aus. Sie enthält:
+- den Gerätenamen und die Plattform,
+- den Ed25519-Gerätesignaturschlüssel, abgeleitet aus dem Noise-Geräteschlüssel,
+- ob der Build offiziell ist, mit Version und Projekt-Signatur.
+
+Die App prüft die Projekt-Signatur lokal. Bei unsignierten oder fremden Clients erscheint eine deutliche Warnung. Die Einstellung **Nur offizielle Clients zulassen** lehnt solche Verbindungen ab. Standardmäßig ist sie aus, damit Sideloadly-Builds mit kostenloser Apple-ID, Debug-Builds und eigene Builds weiter funktionieren. Ein Gerät, das sich nie anmeldet, gilt als nicht offiziell.
+
+## Signierte Datei-Prüfsummen
+Beim Senden trägt jedes Dateiangebot (`file.offer`) seine SHA-256-Prüfsumme und eine Signatur mit dem Geräteschlüssel. Die Signatur deckt Übertragungs-ID, Dateiname, Größe, Chunk-Anzahl und SHA-256 ab.
+
+Der Empfänger:
+1. prüft die Signatur im Rust-Core,
+2. vergleicht den Signaturschlüssel mit dem beim Pairing gebundenen Schlüssel des Geräts,
+3. rechnet die SHA-256 nach der Übertragung über die Quarantänedatei nach,
+4. löscht die Datei bei jeder Abweichung und meldet deutlich: **Die Datei ist beschädigt oder manipuliert.**
+
+## Offline prüfen
+- **Dateien:** Eine Begleitdatei `ecosys-file-manifest/1` (JSON mit `transferId`, `fileName`, `size`, `chunks`, `sha256`, `senderDeviceId`, `signer`, `signature`) erlaubt die Prüfung ohne Verbindung, zum Beispiel per USB. Die Signatur wird lokal geprüft, der Signaturschlüssel muss zu einem bereits bekannten Gerät gehören, und die SHA-256 wird neu berechnet.
+- **Updates (Windows):** Die App installiert nur Update-Pakete und ein Update-Manifest (`ecosys-update.json`), deren Ed25519-Projekt-Signaturen und SHA-256 gültig sind. Updates werden beim Start von GitHub Releases geprüft und lassen sich in den Einstellungen abschalten. Per **Update aus Datei installieren…** gehen dieselben Prüfungen auch offline (USB). Details stehen in [docs/update-signing.md](https://github.com/Tomologaming/ecosys/blob/main/docs/update-signing.md).
+
+## Grenzen
+- Signaturen beweisen Herkunft und Unverändertheit von Builds und Dateien, nicht die Laufzeitintegrität eines Clients. Ein manipulierter Client kann die Prüfung entfernen oder eine kopierte Build-Auszeichnung vortäuschen.
+- Der Signaturschlüssel des Gegenübers wird beim ersten `device.announce` nach dem Noise-Pairing gebunden (TOFU). Ein späterer Schlüsselwechsel wird gemeldet, nicht still übernommen. Maßgeblich bleibt der gepinnte Noise-Schlüssel und der SAS-Code.
+- Der private Projektschlüssel muss geheim bleiben. Bei Verlust oder Kompromittierung ist ein neuer Schlüssel und ein Client-Update nötig.
+- Plattformstatus: Windows, iOS, Android und Browser tauschen Build-Status und Warnungen aus; der vollständige Update-Installer und die Offline-Update-Datei existieren im Windows-Client. iOS- und Android-Updates installiert das Betriebssystem (Sideloadly/App Store/APK). Die Web-Seite wird separat von `main` veröffentlicht und hat keine Update-Funktion.
+- Swift/Xcode, Kotlin/Gradle, echte iPhone-/Android-Geräte, ein echter Windows-11-Update-Lauf und ein echter Browser-Geräte-Test waren in der Entwicklungsumgebung nicht verfügbar.

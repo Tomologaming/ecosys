@@ -46,6 +46,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -139,6 +140,16 @@ class MainActivity : ComponentActivity() {
     private var nativeNoise: NativeNoise? = null
     private var noiseIdentityStore: NoiseIdentityStore? = null
     private var noiseIdentity: NoiseIdentityMaterial? = null
+    private var peerSigningKeys: PeerSigningKeyStore? = null
+    private var clientSecuritySettings: ClientSecuritySettings? = null
+    private var localBuildAttestation: BuildAttestationInfo? = null
+    private var peerOfficial: Boolean? = null
+    private var peerOfficialVersion: String? = null
+    private var peerSigningKey: String? = null
+    private var announcedToPeerId: String? = null
+    private var officialClientsToggle: Button? = null
+    private var securityWarningLabel: TextView? = null
+    private var officialStatusLabel: TextView? = null
     private val knownPeers = KnownPeers()
     private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
@@ -169,6 +180,49 @@ class MainActivity : ComponentActivity() {
     private val nfcSendLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri != null) armNfcSend(uri)
+        }
+
+    private var pendingOfflineManifestJson: String? = null
+    private val offlineManifestLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            if (uri == null) return@registerForActivityResult
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (text == null || ClientIntegrity.parseOfflineManifest(text) == null) {
+                setStatus("Offline-Manifest ungültig oder nicht lesbar")
+                return@registerForActivityResult
+            }
+            pendingOfflineManifestJson = text
+            offlineFileLauncher.launch(arrayOf("*/*"))
+        }
+
+    private val offlineFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            val manifestJson = pendingOfflineManifestJson
+            pendingOfflineManifestJson = null
+            if (uri == null || manifestJson == null) return@registerForActivityResult
+            val core = nativeNoise
+            val manifest = ClientIntegrity.parseOfflineManifest(manifestJson)
+            if (core == null || manifest == null) {
+                setStatus("Offline-Prüfung nicht möglich")
+                return@registerForActivityResult
+            }
+            val temp = File(cacheDir, "offline-check.bin")
+            val copied = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Datei nicht lesbar")
+            }.isSuccess
+            val pinned = peerSigningKeys?.get(manifest.senderDeviceId)
+            val result = if (!copied) {
+                OfflineVerifyResult(false, "Offline-Datei konnte nicht gelesen werden.")
+            } else {
+                ClientIntegrity.verifyOfflineFile(manifestJson, temp, core, pinned)
+            }
+            temp.delete()
+            setStatus(result.message)
+            addLog(result.message)
         }
 
     private val discoveryReceiver = object : BroadcastReceiver() {
@@ -232,6 +286,9 @@ class MainActivity : ComponentActivity() {
         noiseIdentity = runCatching {
             nativeNoise?.let { noiseIdentityStore?.loadOrCreate(it) }
         }.getOrNull()
+        peerSigningKeys = PeerSigningKeyStore(this)
+        clientSecuritySettings = ClientSecuritySettings(this)
+        localBuildAttestation = nativeNoise?.let { ClientIntegrity.loadVerifiedAttestation(this, it) }
         noiseCoreDetail.text = when {
             nativeNoise == null -> "Rust-Shared-Library nicht geladen · sicherer Kanal bleibt gesperrt"
             noiseIdentity == null -> "Noise-Identität konnte nicht sicher geladen oder gespeichert werden · keine automatische Neuerstellung"
@@ -243,6 +300,7 @@ class MainActivity : ComponentActivity() {
             nativeNoise = nativeNoise,
             identityProvider = { noiseIdentity },
             sendPayload = { payload -> activeTransport?.sendSecurePayload(payload) == true },
+            peerSigningKeyProvider = { peerSigningKey },
             listener = object : FileTransferManager.Listener {
                 override fun onStateChanged(
                     incoming: FileTransferManager.IncomingState,
@@ -434,6 +492,9 @@ class MainActivity : ComponentActivity() {
             inner.addView(sectionLabel("NFC"), topMargin(26))
             inner.addView(buildNfcCard(), topMargin(8))
 
+            inner.addView(sectionLabel("CLIENT-SCHUTZ"), topMargin(26))
+            inner.addView(buildClientSecurityCard(), topMargin(8))
+
             inner.addView(sectionLabel("BEKANNTE GERÄTE"), topMargin(26))
             inner.addView(buildKnownPeersCard(), topMargin(8))
 
@@ -457,6 +518,10 @@ class MainActivity : ComponentActivity() {
         areaScroll(horizontalPadding, includeHero = false) { inner ->
             inner.addView(sectionLabel("DATEIEN SENDEN"), topMargin(0))
             inner.addView(buildFileCard(), topMargin(8))
+            val offlineCheck = actionButton("Offline-Datei prüfen", primary = false, iconRes = R.drawable.ic_shield)
+            offlineCheck.contentDescription = "Prüft eine Datei mit Begleit-Manifest gegen den bekannten Geräteschlüssel."
+            offlineCheck.setOnClickListener { offlineManifestLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+            inner.addView(offlineCheck, topMargin(14))
             inner.addView(
                 label(
                     "Das Zielgerät wählst du oben in der Geräteleiste. Die Suche öffnet sich nur, wenn du ein neues Gerät brauchst.",
@@ -1440,6 +1505,139 @@ class MainActivity : ComponentActivity() {
         return card
     }
 
+    private fun buildClientSecurityCard(): View {
+        val card = cardContainer()
+        card.addView(label("Signierte Builds & Dateien", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        val attestation = localBuildAttestation
+        officialStatusLabel = label(
+            if (attestation != null) "Dieser Build ist offiziell signiert (Version ${attestation.version})."
+            else "Dieser Build ist nicht offiziell signiert – er wird als fremder Client markiert.",
+            R.dimen.text_caption, color(if (attestation != null) R.color.ecosys_accent else R.color.ecosys_warning)
+        ).apply { setPadding(0, 6.dp, 0, 0); setLineSpacing(2.dp.toFloat(), 1f) }
+        card.addView(officialStatusLabel)
+        officialClientsToggle = actionButton("", primary = false).apply {
+            setOnClickListener {
+                val settings = clientSecuritySettings ?: return@setOnClickListener
+                settings.onlyOfficialClients = !settings.onlyOfficialClients
+                updateClientSecurityUi()
+                if (settings.onlyOfficialClients && peerOfficial == false) {
+                    disconnectForUnofficialPeer()
+                }
+            }
+        }
+        card.addView(officialClientsToggle, topMargin(10))
+        securityWarningLabel = label("", R.dimen.text_caption, color(R.color.ecosys_warning)).apply {
+            visibility = View.GONE
+            setPadding(0, 10.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        card.addView(securityWarningLabel)
+        updateClientSecurityUi()
+        return card
+    }
+
+    private fun updateClientSecurityUi() {
+        val only = clientSecuritySettings?.onlyOfficialClients == true
+        officialClientsToggle?.text = if (only) "Nur offizielle Clients zulassen: An" else "Nur offizielle Clients zulassen: Aus"
+        officialClientsToggle?.contentDescription = "Schaltet ab, ob unsignierte oder fremde Clients abgelehnt werden. Aktuell: ${if (only) "an" else "aus"}."
+        val warning = securityWarningLabel ?: return
+        when (peerOfficial) {
+            false -> {
+                warning.visibility = View.VISIBLE
+                warning.text = "WARNUNG: Das verbundene Gerät ist kein offizieller Ecosys-Build (unsigniert oder fremd). Verbindungen nur zu offiziellen Clients zulassen ist ${if (only) "aktiv" else "aus"}."
+            }
+            true -> {
+                warning.visibility = View.VISIBLE
+                warning.text = "Offizieller Ecosys-Build${peerOfficialVersion?.let { " $it" } ?: ""} – Build-Signatur gültig."
+            }
+            null -> {
+                warning.visibility = View.GONE
+                warning.text = ""
+            }
+        }
+    }
+
+    private fun onPeerAuthenticated(peerId: String) {
+        clipboardCoordinator?.onPeerAuthenticated(peerId)
+        sendDeviceAnnounce()
+    }
+
+    private fun sendDeviceAnnounce() {
+        val core = nativeNoise ?: return
+        val identity = noiseIdentity ?: return
+        if (activeTransport?.canSendSecurePayload != true) return
+        val peerId = activeTransport?.authenticatedPeerDeviceId ?: return
+        if (announcedToPeerId == peerId) return
+        val attestation = localBuildAttestation
+        var envelope: ByteArray? = null
+        try {
+            envelope = identity.withPrivateKey { privateKey ->
+                core.encodeDeviceAnnounce(
+                    identity.publicKey, privateKey, UUID.randomUUID().toString().replace("-", ""), System.currentTimeMillis(),
+                    android.os.Build.MODEL?.takeIf { it.isNotBlank() }?.let { "Ecosys $it" } ?: "Ecosys-Android",
+                    "android",
+                    attestation?.version ?: "", attestation?.artifactSha256 ?: "", attestation?.signature ?: ""
+                )
+            } ?: return
+            if (activeTransport?.sendSecurePayload(envelope) == true) {
+                announcedToPeerId = peerId
+            }
+        } catch (error: Throwable) {
+            addLog("Geräte-Ankündigung fehlgeschlagen: ${error.message ?: error.javaClass.simpleName}")
+        } finally {
+            envelope?.fill(0)
+        }
+    }
+
+    private fun handleDeviceAnnounce(sender: String, payload: JSONObject) {
+        val core = nativeNoise ?: return
+        val authenticatedPeer = activeTransport?.authenticatedPeerDeviceId
+        if (authenticatedPeer == null || sender != authenticatedPeer) return
+        val announce = ClientIntegrity.parseDeviceAnnounce(payload) ?: run {
+            runOnUiThread {
+                peerOfficial = false
+                setStatus("Ungültige Geräte-Ankündigung erhalten – Client als nicht offiziell markiert")
+                addLog("Ungültige device.announce-Nachricht verworfen")
+                updateClientSecurityUi()
+            }
+            return
+        }
+        val bindingValid = core.verifyDeviceAnnounce(sender, announce.signingKey, announce.signingKeySignature)
+        val official = bindingValid && ClientIntegrity.isOfficialBuild(core, announce, sender)
+        val keyChanged = if (bindingValid) {
+            peerSigningKeys?.remember(sender, announce.signingKey) == true
+        } else false
+        runOnUiThread {
+            currentPeerPlatform = announce.platform
+            peerSigningKey = if (bindingValid) announce.signingKey else null
+            peerOfficial = official
+            peerOfficialVersion = if (official) announce.officialVersion else null
+            if (!bindingValid) {
+                setStatus("Geräteschlüssel-Bindung ungültig – Dateien dieses Geräts werden abgelehnt")
+                addLog("device.announce mit ungültiger Schlüsselbindung abgelehnt")
+            } else if (official) {
+                setStatus("Offizieller Ecosys-Build ${announce.officialVersion} verbunden")
+                addLog("Offizieller Build erkannt: ${announce.deviceName} (${announce.platform} ${announce.officialVersion})")
+            } else {
+                setStatus("WARNUNG: ${announce.deviceName} ist kein offizieller Ecosys-Build")
+                addLog("WARNUNG: Unsignierter oder fremder Client erkannt: ${announce.deviceName} (${announce.platform})")
+            }
+            if (keyChanged) {
+                addLog("WARNUNG: Geräteschlüssel für das verbundene Gerät hat sich geändert")
+            }
+            updateClientSecurityUi()
+            if (clientSecuritySettings?.onlyOfficialClients == true && !official) {
+                disconnectForUnofficialPeer()
+            }
+        }
+    }
+
+    private fun disconnectForUnofficialPeer() {
+        setStatus("Verbindung abgelehnt: Nur offizielle Clients sind zugelassen")
+        addLog("Verbindung zu einem nicht offiziellen Client wurde abgelehnt (Einstellung aktiv)")
+        activeTransport?.disconnect()
+    }
+
     private fun buildKnownPeersCard(): View {
         val card = cardContainer()
 
@@ -1789,7 +1987,7 @@ class MainActivity : ComponentActivity() {
                 identityStore = noiseIdentityStore,
                 requestPairingApproval = ::requestNoisePairingApproval,
                 onMessageReceived = ::handleSecureMessage,
-                onPeerAuthenticated = { peerId -> clipboardCoordinator?.onPeerAuthenticated(peerId) }
+                onPeerAuthenticated = ::onPeerAuthenticated
             )
             btTransport = created
             if (activeTransport == null) activeTransport = created
@@ -1824,7 +2022,7 @@ class MainActivity : ComponentActivity() {
             identityStore = noiseIdentityStore,
             requestPairingApproval = ::requestNoisePairingApproval,
             onMessageReceived = ::handleSecureMessage,
-            onPeerAuthenticated = { peerId -> clipboardCoordinator?.onPeerAuthenticated(peerId) }
+            onPeerAuthenticated = ::onPeerAuthenticated
         )
         lanTransport = created
         if (activeTransport == null) activeTransport = created
@@ -1841,6 +2039,8 @@ class MainActivity : ComponentActivity() {
             state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")
         if (authenticated) {
             connectionDetail.text = "Geräte authentifiziert · verschlüsselte Nachrichten bereit."
+            updateClientSecurityUi()
+            sendDeviceAnnounce()
             val path = source?.path
             if (path != null && pendingSendPath == path) flushPendingSend(path)
             val pendingShare = pendingNfcSendUri
@@ -1855,6 +2055,7 @@ class MainActivity : ComponentActivity() {
         val pathLabel = source?.path?.label ?: "Bluetooth"
         runOnUiThread {
             if (activeTransport !== source) return@runOnUiThread
+            if (!connected) resetPeerSecurityState()
             fileTransferManager?.onSessionEnded()
             clearPendingRemoteClipboard()
             updateConnectionButtons(connected)
@@ -1909,6 +2110,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val transport = btTransport ?: return
                 currentPeerPlatform = null
+                resetPeerSecurityState()
                 pendingDeviceName = device.name
                 updateDeviceBar()
                 transport.connect(device)
@@ -1920,6 +2122,7 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 currentPeerPlatform = null
+                resetPeerSecurityState()
                 pendingDeviceName = device.name
                 updateDeviceBar()
                 lanTransport?.connect(device)
@@ -2243,8 +2446,18 @@ class MainActivity : ComponentActivity() {
         }
         // File transfer handlers run on the RFCOMM reader thread; the manager posts UI updates.
         when (kind) {
-            "file.start" -> {
+            "device.announce" -> {
+                handleDeviceAnnounce(sender, payload)
+                return
+            }
+            "file.offer", "file.start" -> {
                 FileTransferRules.parseOffer(payload)?.let { fileTransferManager?.onFileOffer(it) }
+                    ?: run {
+                        if (clientSecuritySettings?.onlyOfficialClients == true && peerOfficial == false) {
+                            runOnUiThread { disconnectForUnofficialPeer() }
+                        }
+                        addLog("Ungültiges Dateiangebot verworfen (Signatur fehlt oder Format ungültig)")
+                    }
                 return
             }
             "file.accept" -> {
@@ -2413,12 +2626,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun resetPeerSecurityState() {
+        peerOfficial = null
+        peerOfficialVersion = null
+        peerSigningKey = null
+        announcedToPeerId = null
+        updateClientSecurityUi()
+    }
+
     private fun disconnect() {
         clearPendingSend()
         activeTransport?.disconnect()
         activeTransport = null
         currentPeerPlatform = null
         pendingDeviceName = null
+        resetPeerSecurityState()
         updateDeviceBar()
         clipboardSessionGeneration.incrementAndGet()
         clearPendingRemoteClipboard()

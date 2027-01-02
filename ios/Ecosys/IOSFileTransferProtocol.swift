@@ -8,6 +8,23 @@ struct IOSIncomingFileOffer: Equatable, Sendable {
     let size: UInt64
     let chunks: UInt32
     let sha256: String
+    /// Device signing key (Ed25519, 64 hex) that signed the SHA-256 descriptor.
+    let signer: String
+    /// Device signature (128 hex) over the file descriptor.
+    let signature: String
+
+    init(
+        transferID: String, fileName: String, size: UInt64, chunks: UInt32, sha256: String,
+        signer: String = "", signature: String = ""
+    ) {
+        self.transferID = transferID
+        self.fileName = fileName
+        self.size = size
+        self.chunks = chunks
+        self.sha256 = sha256
+        self.signer = signer
+        self.signature = signature
+    }
 }
 
 /// Protocol constants matching `core/src/file_transfer.rs` and
@@ -246,12 +263,22 @@ enum IOSFileTransferWireParser {
               IOSFileTransferRules.isValidSHA256(sha256) else {
             return nil
         }
+        let signer = payload["signer"] as? String ?? ""
+        let signature = payload["signature"] as? String ?? ""
+        if !signer.isEmpty || !signature.isEmpty {
+            guard IOSClientIntegrity.isLowercaseHex(signer, bytes: 32),
+                  IOSClientIntegrity.isLowercaseHex(signature, bytes: 64) else {
+                return nil
+            }
+        }
         return IOSIncomingFileOffer(
             transferID: transferID,
             fileName: fileName,
             size: size,
             chunks: UInt32(chunks),
-            sha256: sha256
+            sha256: sha256,
+            signer: signer,
+            signature: signature
         )
     }
 

@@ -35,5 +35,6 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\ecosys.png" LogicalName="Ecosys.Windows.Assets.ecosys.png" />
     <EmbeddedResource Include="Assets\ecosys.ico" LogicalName="Ecosys.Windows.Assets.ecosys.ico" />
+    <EmbeddedResource Include="Assets\ecosys-build.json" LogicalName="Ecosys.Windows.Assets.ecosys-build.json" Condition="Exists('Assets\ecosys-build.json')" />
   </ItemGroup>
 </Project>

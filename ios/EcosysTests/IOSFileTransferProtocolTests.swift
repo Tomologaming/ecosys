@@ -200,6 +200,51 @@ final class IOSFileTransferProtocolTests: XCTestCase {
         XCTAssertFalse(IOSFileTransferAuthorization.isActiveTransfer(activeTransferID: "", messageTransferID: ""))
     }
 
+    func testPeerSigningKeyStorePinsAndReportsChanges() {
+        let suite = "ecosys.tests.signingkeys." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = IOSPeerSigningKeyStore(defaults: defaults)
+        let device = "noise-" + String(repeating: "a", count: 64)
+        let keyA = String(repeating: "1", count: 64)
+        let keyB = String(repeating: "2", count: 64)
+        XCTAssertNil(store.key(for: device))
+        XCTAssertFalse(store.pin(signingKey: keyA, for: device))
+        XCTAssertEqual(store.key(for: device), keyA)
+        XCTAssertTrue(store.pin(signingKey: keyB, for: device))
+        XCTAssertEqual(store.key(for: device), keyB)
+        XCTAssertFalse(store.pin(signingKey: "not-hex", for: device))
+        XCTAssertEqual(store.key(for: device), keyB)
+    }
+
+    func testOfflineVerificationRejectsUnsignedManifest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("foto.jpg")
+        try Data([1, 2, 3]).write(to: fileURL)
+        let manifestURL = directory.appendingPathComponent("foto.ecosys-manifest.json")
+        let digest = String(repeating: "a", count: 64)
+        let manifest: [String: Any] = [
+            "format": "ecosys-file-manifest/1",
+            "transferId": "offline",
+            "fileName": "foto.jpg",
+            "size": 3,
+            "chunks": 1,
+            "sha256": digest,
+            "senderDeviceId": "noise-" + String(repeating: "b", count: 64),
+            "signer": String(repeating: "c", count: 64),
+            "signature": String(repeating: "0", count: 128)
+        ]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
+        let result = IOSOfflineFileVerification.verify(
+            fileURL: fileURL,
+            manifestURL: manifestURL,
+            pinnedKeys: ["noise-" + String(repeating: "b", count: 64): String(repeating: "c", count: 64)]
+        )
+        XCTAssertEqual(result, .invalidManifest)
+    }
+
     private func envelope(type: String, payload: [String: Any]) -> [String: Any] {
         [
             "protocol": "ecosys/1",

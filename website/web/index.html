@@ -363,6 +363,12 @@ dialog.help::backdrop{background:rgba(3,10,7,.72);backdrop-filter:blur(5px)}
         <div class="divider"></div>
         <div class="device-line"><span>Verbindung</span><span id="connectionName">—</span></div>
         <div class="device-line" style="margin-top:6px"><span>Sicherer Kanal</span><span id="secureName">—</span></div>
+        <p id="peerOfficialWarning" role="alert" hidden style="margin:8px 0 0;padding:8px 10px;border-radius:8px;background:rgba(220,38,38,.14);color:#fca5a5;font-size:12px"></p>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:12px;color:var(--dim);cursor:pointer">
+          <input type="checkbox" id="officialOnly" style="margin-top:2px">
+          <span>Nur offizielle Clients zulassen. Verbindungen zu unsignierten oder fremden Clients werden abgelehnt.</span>
+        </label>
+        <p id="buildStatus" style="margin:8px 0 0;font-size:11px;color:var(--dim)">Ecosys Web · Build-Status wird geprüft …</p>
         <div class="chips" aria-label="Plattformen">
           <span class="chip" id="chipWindows">Windows</span>
           <span class="chip" id="chipAndroid">Android</span>

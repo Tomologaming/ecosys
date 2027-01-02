@@ -228,6 +228,43 @@ The iPhone-to-iPhone path is implemented in source and adds the following securi
   tests/APK build and iOS Xcode build/XCTest have not been run in this workspace; physical
   device and cross-platform clipboard tests are outstanding. See `docs/clipboard-sync.md`.
 
+## Client integrity and signed files (2 January 2027)
+
+- Every official build embeds `ecosys-build.json` signed by the Ed25519 project release key
+  (`security/ecosys-release-public-key.txt`, embedded in the Rust core). Unsigned builds or
+  builds with a missing/invalid attestation are unofficial. See `docs/update-signing.md`.
+- After Noise authorization both clients send `device.announce` inside the authenticated
+  encrypted session. It carries the device's Ed25519 signing key (derived from the Noise static
+  private key: `SHA-256("ecosys/device-signing-key/1" || 0x00 || noise_private_key)`), a
+  binding signature over `ecosys/device-announce/1\n<deviceId>\n<signingKey>`, and an optional
+  project-signed official build claim. The Rust validator rejects a binding whose signature or
+  device ID does not match the authenticated envelope sender; an invalid project claim keeps
+  the envelope valid but marks the peer as unofficial.
+- Peers pin the announced signing key per `noise-…` device ID. The first announcement after the
+  Noise pairing binds the key (TOFU); a changed key for a known device raises a warning.
+- `file.offer`/`file.start` must carry `signer` and `signature` over the canonical file
+  descriptor (`ecosys/file-sha256/1` + transfer ID, name, size, chunks, SHA-256). The receiver
+  verifies the signature in Rust, requires `signer` to match the pinned peer signing key,
+  recomputes SHA-256/size in quarantine, and deletes and clearly marks the file as damaged or
+  manipulated on any mismatch. Unsigned offers fail closed.
+- Offline file manifests (`ecosys-file-manifest/1`) reuse the same signature and are checked
+  against previously pinned device signing keys plus a recomputed SHA-256. There is no offline
+  TOFU.
+- Windows auto-updates verify the Ed25519 project signature of `ecosys-update.json` and the
+  package plus the package SHA-256 before installing; the startup channel can be disabled in
+  the settings, and offline updates from file/USB run the same checks.
+- Each client offers the setting "only allow official clients" (Windows, iOS, Android and the
+  browser): it disconnects peers without a valid official claim (or after a 5-second announce
+  timeout) and refuses file transfers. Default is off to keep sideloaded/free-Apple-ID and
+  debug builds usable; iOS uses no paid entitlement or App Group for this feature.
+- Limits: signatures prove origin and integrity of builds/files, not runtime integrity of a
+  client. A modified client can strip the check or replay an official attestation. The project
+  private key exists only as the CI secret `ECOSYS_RELEASE_SIGNING_KEY`. This layer detects
+  foreign clients and tampered files; it is not DRM or a production security certification.
+  Rust core tests pass (82); Windows builds with `EnableWindowsTargeting`; web tooling tests
+  pass. Physical iOS/Android validation, a real Windows 11 update install and browser↔device
+  runs remain outstanding.
+
 ## Compatibility
 
 This is an intentional compatibility break: clients on the fail-closed branch cannot exchange

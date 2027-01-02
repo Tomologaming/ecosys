@@ -23,7 +23,9 @@ object FileTransferRules {
         val fileName: String,
         val size: Long,
         val chunks: Int,
-        val sha256: String
+        val sha256: String,
+        val signer: String = "",
+        val signature: String = ""
     )
 
     fun chunkCount(size: Long): Int {
@@ -58,7 +60,12 @@ object FileTransferRules {
             isValidFileName(offer.fileName) &&
             offer.size in 0L..MAX_FILE_BYTES &&
             offer.chunks == chunkCount(offer.size) &&
-            isValidSha256(offer.sha256)
+            isValidSha256(offer.sha256) &&
+            isHexLower(offer.signer, 32) &&
+            isHexLower(offer.signature, 64)
+
+    fun isHexLower(value: String, bytes: Int): Boolean =
+        value.length == bytes * 2 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
     /** Reads strictly typed fields from an authenticated file.start payload. */
     fun parseOffer(payload: JSONObject): IncomingFileOffer? {
@@ -67,12 +74,14 @@ object FileTransferRules {
         val sizeNumber = payload.opt("size") as? Number ?: return null
         val chunksNumber = payload.opt("chunks") as? Number ?: return null
         val sha256 = payload.opt("sha256") as? String ?: return null
+        val signer = payload.opt("signer") as? String ?: return null
+        val signature = payload.opt("signature") as? String ?: return null
         if (sizeNumber !is Int && sizeNumber !is Long) return null
         if (chunksNumber !is Int && chunksNumber !is Long) return null
         val size = sizeNumber.toLong()
         val chunksLong = chunksNumber.toLong()
         if (chunksLong < 0 || chunksLong > Int.MAX_VALUE) return null
-        val offer = IncomingFileOffer(transferId, fileName, size, chunksLong.toInt(), sha256)
+        val offer = IncomingFileOffer(transferId, fileName, size, chunksLong.toInt(), sha256, signer, signature)
         return offer.takeIf(::isValidOffer)
     }
 

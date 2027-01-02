@@ -62,6 +62,11 @@ struct ContentView: View {
     @State private var deviceSearchHint: String?
     @State private var isDevicePickerPresented = false
     @State private var isFileImporterPresented = false
+    @State private var isOfflineManifestImporterPresented = false
+    @State private var isOfflineFileImporterPresented = false
+    @State private var pendingOfflineManifestURL: URL?
+    @State private var offlineVerificationMessage: String?
+    @State private var offlineVerificationIsError = false
     @State private var fileSelectionError: String?
     @State private var pendingOpenURLs: [URL] = []
     @State private var openURLBatchTask: Task<Void, Never>?
@@ -139,6 +144,34 @@ struct ContentView: View {
             allowsMultipleSelection: true,
             onCompletion: handleFileSelection
         )
+        .fileImporter(
+            isPresented: $isOfflineManifestImporterPresented,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                pendingOfflineManifestURL = urls.first
+                offlineVerificationMessage = nil
+                if urls.first != nil { isOfflineFileImporterPresented = true }
+            case .failure:
+                offlineVerificationIsError = true
+                offlineVerificationMessage = "Manifest konnte nicht ausgewählt werden."
+            }
+        }
+        .fileImporter(
+            isPresented: $isOfflineFileImporterPresented,
+            allowedContentTypes: [.data, .content],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let fileURL = urls.first { verifyOfflineFile(fileURL: fileURL) }
+            case .failure:
+                offlineVerificationIsError = true
+                offlineVerificationMessage = "Datei konnte nicht ausgewählt werden."
+            }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
                 nfc.cancel()
@@ -159,6 +192,17 @@ struct ContentView: View {
 
     @ViewBuilder
     private var areaContent: some View {
+        if bluetooth.isNoiseAuthenticated && bluetooth.peerIsOfficial != true {
+            EcosysBanner(
+                text: officialPeerWarningText,
+                symbol: "exclamationmark.shield.fill",
+                tone: .danger
+            )
+            .accessibilityLabel(officialPeerWarningText)
+        }
+        if let warning = bluetooth.peerSigningKeyWarning {
+            EcosysBanner(text: warning, symbol: "key.slash.fill", tone: .warning)
+        }
         switch activeArea {
         case .files:
             TransferView(coordinator: transferCoordinator, bluetooth: bluetooth)
@@ -176,9 +220,93 @@ struct ContentView: View {
                 nearbySection
             }
             securityCard
+            clientIntegritySection
             deviceCard
             knownPeersSection
         }
+    }
+
+    private var officialPeerWarningText: String {
+        if bluetooth.peerIsOfficial == false {
+            return bluetooth.peerBuildStatusText
+                ?? "Warnung: Das verbundene Gerät ist kein offizieller Ecosys-Build."
+        }
+        return "Warnung: Das verbundene Gerät hat noch keinen gültigen offiziellen Build-Ausweis gesendet."
+    }
+
+    private var clientIntegritySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EcosysSectionLabel("CLIENT-SCHUTZ")
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle(isOn: Binding(
+                    get: { bluetooth.allowOnlyOfficialClients },
+                    set: { bluetooth.allowOnlyOfficialClients = $0 }
+                )) {
+                    Text("Nur offizielle Clients zulassen")
+                        .font(EcosysFont.bodyStrong)
+                        .foregroundStyle(ink)
+                }
+                .tint(EcosysTheme.accent)
+                .accessibilityHint("Lehnt Verbindungen zu unsignierten oder fremden Clients ab. Verbindungen werden dann getrennt.")
+
+                Text("Offizielle Builds tragen eine mit dem Ecosys-Projektschlüssel signierte Bestätigung. Unsichere oder fremde Clients werden angezeigt und können abgelehnt werden.")
+                    .font(EcosysFont.footnote)
+                    .foregroundStyle(EcosysTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider().overlay(EcosysTheme.line)
+
+                Button {
+                    tapHaptic()
+                    offlineVerificationMessage = nil
+                    isOfflineManifestImporterPresented = true
+                } label: {
+                    Label("Offline-Datei prüfen…", systemImage: "checkmark.shield")
+                        .font(EcosysFont.footnoteStrong)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: EcosysTheme.controlCorner, foreground: ink))
+                .accessibilityHint("Wählt zuerst das Manifest und dann die Datei. Geprüft wird gegen die lokal bekannten Geräteschlüssel.")
+
+                Text("Offline-Prüfung: Manifest (.json) und Datei werden nur lokal gegen bekannte, gekoppelte Geräteschlüssel und SHA-256 geprüft.")
+                    .font(EcosysFont.caption)
+                    .foregroundStyle(EcosysTheme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let message = offlineVerificationMessage {
+                    EcosysBanner(
+                        text: message,
+                        symbol: offlineVerificationIsError ? "exclamationmark.triangle.fill" : "checkmark.seal.fill",
+                        tone: offlineVerificationIsError ? .danger : .success
+                    )
+                }
+            }
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+        }
+    }
+
+    private func verifyOfflineFile(fileURL: URL) {
+        guard let manifestURL = pendingOfflineManifestURL else { return }
+        let manifestAccess = manifestURL.startAccessingSecurityScopedResource()
+        let fileAccess = fileURL.startAccessingSecurityScopedResource()
+        defer {
+            if manifestAccess { manifestURL.stopAccessingSecurityScopedResource() }
+            if fileAccess { fileURL.stopAccessingSecurityScopedResource() }
+        }
+        let result = IOSOfflineFileVerification.verify(
+            fileURL: fileURL,
+            manifestURL: manifestURL,
+            pinnedKeys: bluetooth.allPinnedSigningKeys()
+        )
+        switch result {
+        case .verified:
+            offlineVerificationIsError = false
+        default:
+            offlineVerificationIsError = true
+        }
+        offlineVerificationMessage = result.message
     }
 
     // MARK: - Fixed header, device bar and area navigation

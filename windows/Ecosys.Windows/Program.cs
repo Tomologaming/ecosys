@@ -9,8 +9,15 @@ internal static class Program
     // without [STAThread], which made every file picker open throw
     // ThreadStateException and end in the crash dialog.
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length >= 4 && string.Equals(args[0], "--apply-update", StringComparison.Ordinal))
+        {
+            var exitCode = Update.UpdateService.ApplyStagedUpdate(
+                args[1], args[2], int.TryParse(args[3], out var pid) ? pid : 0);
+            Environment.Exit(exitCode);
+        }
+
         ApplicationConfiguration.Initialize();
 
         Application.ThreadException += (_, args) => Report(args.Exception);

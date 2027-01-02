@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 import Security
 
@@ -285,7 +286,7 @@ final class IOSNoiseIdentityStore {
     }
 
     func loadOrCreateIdentity() throws -> IOSNoiseIdentity {
-        guard ecosys_ios_abi_version() == 1 else {
+        guard ecosys_ios_abi_version() == 2 else {
             throw IOSNoiseError.incompatibleCore
         }
 
@@ -390,7 +391,7 @@ final class IOSNoiseHandshake {
     private var handle: OpaquePointer?
 
     init(role: IOSNoiseRole, identityStore: IOSNoiseIdentityStore) throws {
-        guard ecosys_ios_abi_version() == 1 else {
+        guard ecosys_ios_abi_version() == 2 else {
             throw IOSNoiseError.incompatibleCore
         }
 
@@ -402,7 +403,7 @@ final class IOSNoiseHandshake {
 
     /// Internal initializer used by interoperability tests with ephemeral keys.
     init(role: IOSNoiseRole, privateKey: [UInt8]) throws {
-        guard ecosys_ios_abi_version() == 1 else {
+        guard ecosys_ios_abi_version() == 2 else {
             throw IOSNoiseError.incompatibleCore
         }
         handle = try Self.createHandle(role: role, privateKey: privateKey)
@@ -760,30 +761,80 @@ enum IOSNoiseMessageEncoder {
     }
 
     static func fileOffer(
-        localPublicKey: Data, messageID: String, timestampMs: Int64,
+        localPublicKey: Data, localPrivateKey: Data, messageID: String, timestampMs: Int64,
         transferID: String, fileName: String, size: UInt64, chunks: UInt32, sha256: String
     ) throws -> Data {
-        guard localPublicKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        guard localPublicKey.count == 32, localPrivateKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
         let id = Data(messageID.utf8)
         let transfer = Data(transferID.utf8)
         let name = Data(fileName.utf8)
         let digest = Data(sha256.utf8)
         var output = EcosysIOSBuffer(data: nil, len: 0)
         let result = localPublicKey.withUnsafeBytes { key in
-            id.withUnsafeBytes { idBytes in
-                transfer.withUnsafeBytes { transferBytes in
+            localPrivateKey.withUnsafeBytes { privateKey in
+                id.withUnsafeBytes { idBytes in
+                    transfer.withUnsafeBytes { transferBytes in
+                        name.withUnsafeBytes { nameBytes in
+                            digest.withUnsafeBytes { digestBytes in
+                                ecosys_ios_encode_file_offer(
+                                    key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    privateKey.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                                    timestampMs,
+                                    transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
+                                    nameBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), nameBytes.count,
+                                    size, chunks,
+                                    digestBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), digestBytes.count,
+                                    &output
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try checkCore(result)
+        return try takeBuffer(&output)
+    }
+
+    /// Automatic post-authentication announce with device signing key and
+    /// optional official build claim. Empty officialVersion => unofficial.
+    static func deviceAnnounce(
+        localPublicKey: Data, localPrivateKey: Data, messageID: String, timestampMs: Int64,
+        deviceName: String, platform: String,
+        officialVersion: String = "", officialArtifactSHA256: String = "", officialSignature: String = ""
+    ) throws -> Data {
+        guard localPublicKey.count == 32, localPrivateKey.count == 32 else { throw IOSNoiseError.invalidIdentity }
+        let id = Data(messageID.utf8)
+        let name = Data(deviceName.utf8)
+        let plat = Data(platform.utf8)
+        let version = Data(officialVersion.utf8)
+        let artifact = Data(officialArtifactSHA256.utf8)
+        let signature = Data(officialSignature.utf8)
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = localPublicKey.withUnsafeBytes { key in
+            localPrivateKey.withUnsafeBytes { privateKey in
+                id.withUnsafeBytes { idBytes in
                     name.withUnsafeBytes { nameBytes in
-                        digest.withUnsafeBytes { digestBytes in
-                            ecosys_ios_encode_file_offer(
-                                key.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                                idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
-                                timestampMs,
-                                transferBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), transferBytes.count,
-                                nameBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), nameBytes.count,
-                                size, chunks,
-                                digestBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), digestBytes.count,
-                                &output
-                            )
+                        plat.withUnsafeBytes { platformBytes in
+                            version.withUnsafeBytes { versionBytes in
+                                artifact.withUnsafeBytes { artifactBytes in
+                                    signature.withUnsafeBytes { signatureBytes in
+                                        ecosys_ios_encode_device_announce(
+                                            key.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                            privateKey.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                            idBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), idBytes.count,
+                                            timestampMs,
+                                            nameBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), nameBytes.count,
+                                            platformBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), platformBytes.count,
+                                            versionBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), versionBytes.count,
+                                            artifactBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), artifactBytes.count,
+                                            signatureBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), signatureBytes.count,
+                                            &output
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1080,4 +1131,235 @@ func takeBuffer(_ buffer: inout EcosysIOSBuffer) throws -> Data {
         throw IOSNoiseError.invalidBuffer
     }
     return Data(bytes: pointer, count: buffer.len)
+}
+
+/// Client integrity helpers backed by the shared Rust core. Official build
+/// claims, device signing key announcements and signed file digests are all
+/// verified by the same Ed25519 implementation used on Windows and Android.
+enum IOSClientIntegrity {
+    static func isLowercaseHex(_ value: String, bytes: Int) -> Bool {
+        guard value.utf8.count == bytes * 2 else { return false }
+        return value.utf8.allSatisfy { byte in
+            (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+        }
+    }
+
+    static func verifyOfficialClaim(platform: String, version: String, artifactSHA256: String, signature: String) -> Bool {
+        let platformData = Data(platform.utf8)
+        let versionData = Data(version.utf8)
+        let artifactData = Data(artifactSHA256.utf8)
+        let signatureData = Data(signature.utf8)
+        let result = platformData.withUnsafeBytes { p in
+            versionData.withUnsafeBytes { v in
+                artifactData.withUnsafeBytes { a in
+                    signatureData.withUnsafeBytes { s in
+                        ecosys_ios_verify_official_claim(
+                            p.baseAddress?.assumingMemoryBound(to: UInt8.self), p.count,
+                            v.baseAddress?.assumingMemoryBound(to: UInt8.self), v.count,
+                            a.baseAddress?.assumingMemoryBound(to: UInt8.self), a.count,
+                            s.baseAddress?.assumingMemoryBound(to: UInt8.self), s.count
+                        )
+                    }
+                }
+            }
+        }
+        return result == 0
+    }
+
+    static func verifyFileSignature(
+        signer: String, transferID: String, fileName: String,
+        size: UInt64, chunks: UInt32, sha256: String, signature: String
+    ) -> Bool {
+        let signerData = Data(signer.utf8)
+        let transferData = Data(transferID.utf8)
+        let nameData = Data(fileName.utf8)
+        let digestData = Data(sha256.utf8)
+        let signatureData = Data(signature.utf8)
+        let result = signerData.withUnsafeBytes { sg in
+            transferData.withUnsafeBytes { tr in
+                nameData.withUnsafeBytes { nm in
+                    digestData.withUnsafeBytes { dg in
+                        signatureData.withUnsafeBytes { sy in
+                            ecosys_ios_verify_file_signature(
+                                sg.baseAddress?.assumingMemoryBound(to: UInt8.self), sg.count,
+                                tr.baseAddress?.assumingMemoryBound(to: UInt8.self), tr.count,
+                                nm.baseAddress?.assumingMemoryBound(to: UInt8.self), nm.count,
+                                size, chunks,
+                                dg.baseAddress?.assumingMemoryBound(to: UInt8.self), dg.count,
+                                sy.baseAddress?.assumingMemoryBound(to: UInt8.self), sy.count
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return result == 0
+    }
+
+    static func verifyDeviceAnnounce(deviceID: String, signingKey: String, signature: String) -> Bool {
+        let deviceData = Data(deviceID.utf8)
+        let keyData = Data(signingKey.utf8)
+        let signatureData = Data(signature.utf8)
+        let result = deviceData.withUnsafeBytes { d in
+            keyData.withUnsafeBytes { k in
+                signatureData.withUnsafeBytes { s in
+                    ecosys_ios_verify_device_announce(
+                        d.baseAddress?.assumingMemoryBound(to: UInt8.self), d.count,
+                        k.baseAddress?.assumingMemoryBound(to: UInt8.self), k.count,
+                        s.baseAddress?.assumingMemoryBound(to: UInt8.self), s.count
+                    )
+                }
+            }
+        }
+        return result == 0
+    }
+
+    static func signingPublicKey(noisePrivateKey: Data) -> String? {
+        guard noisePrivateKey.count == 32 else { return nil }
+        var output = EcosysIOSBuffer(data: nil, len: 0)
+        let result = noisePrivateKey.withUnsafeBytes { key in
+            ecosys_ios_device_signing_public_key(
+                key.baseAddress?.assumingMemoryBound(to: UInt8.self), &output
+            )
+        }
+        guard result == 0, var data = try? takeBuffer(&output),
+              let value = String(data: data, encoding: .utf8), isLowercaseHex(value, bytes: 32)
+        else { return nil }
+        data.resetBytes(in: 0..<data.count)
+        return value
+    }
+}
+
+/// Parsed `ecosys-build.json` packed into an official build. Absent or invalid
+/// files make the app an unofficial build; the app still runs but announces
+/// `official: false` and peers may warn or reject the connection.
+struct IOSBuildAttestation: Equatable {
+    let platform: String
+    let version: String
+    let artifactSHA256: String
+    let signature: String
+    let isOfficial: Bool
+
+    static func load(bundle: Bundle = .main) -> IOSBuildAttestation? {
+        guard let url = bundle.url(forResource: "ecosys-build", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["format"] as? String == "ecosys-build/1",
+              let platform = object["platform"] as? String,
+              let version = object["version"] as? String,
+              let signature = object["signature"] as? String,
+              IOSClientIntegrity.isLowercaseHex(signature, bytes: 64)
+        else { return nil }
+        let artifact = object["artifactSha256"] as? String ?? ""
+        let valid = !platform.isEmpty && platform.utf8.count <= 16
+            && !version.isEmpty && version.utf8.count <= 32
+            && (artifact.isEmpty || IOSClientIntegrity.isLowercaseHex(artifact, bytes: 32))
+            && IOSClientIntegrity.verifyOfficialClaim(
+                platform: platform, version: version, artifactSHA256: artifact, signature: signature
+            )
+        return IOSBuildAttestation(
+            platform: platform, version: version, artifactSHA256: artifact,
+            signature: signature, isOfficial: valid
+        )
+    }
+}
+
+/// Locally pinned Ed25519 device signing keys (`deviceID -> signingKey hex`).
+/// The binding to the Noise identity is established by the authenticated
+/// `device.announce` message; a changed key for a known device is reported.
+final class IOSPeerSigningKeyStore {
+    private let defaults: UserDefaults
+    private let key = "ecosys.peer.signingKeys.v1"
+    private let maximumPeers = 128
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func key(for deviceID: String) -> String? {
+        guard deviceID.hasPrefix("noise-") else { return nil }
+        return (defaults.dictionary(forKey: key) as? [String: String])?[deviceID]
+    }
+
+    /// Returns true when an existing, different key was replaced (warning).
+    @discardableResult
+    func pin(signingKey: String, for deviceID: String) -> Bool {
+        guard deviceID.hasPrefix("noise-"), IOSClientIntegrity.isLowercaseHex(signingKey, bytes: 32) else {
+            return false
+        }
+        var stored = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        let changed = stored[deviceID] != nil && stored[deviceID] != signingKey
+        stored[deviceID] = signingKey
+        if stored.count > maximumPeers {
+            // Keep the table bounded; the current peer is always retained.
+            let others = stored.keys.filter { $0 != deviceID }.sorted()
+            for old in others.prefix(stored.count - maximumPeers) { stored.removeValue(forKey: old) }
+        }
+        defaults.set(stored, forKey: key)
+        return changed
+    }
+
+    func allKeys() -> [String: String] {
+        defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+    }
+}
+
+/// Offline verification of a file and its `ecosys-file-manifest/1` companion.
+/// The manifest signature must originate from the locally known device signing
+/// key of `senderDeviceId`; the file bytes are re-hashed with SHA-256.
+enum IOSOfflineFileVerification: Equatable {
+    case verified(fileName: String, sha256: String)
+    case invalidManifest
+    case unknownSender
+    case keyMismatch
+    case contentMismatch
+
+    var message: String {
+        switch self {
+        case .verified(let fileName, let sha256):
+            return "\(fileName) ist unverändert (SHA-256 \(sha256.prefix(16))…)."
+        case .invalidManifest:
+            return "Manifest ist ungültig oder nicht signiert."
+        case .unknownSender:
+            return "Absender ist kein bekanntes Gerät – bitte zuerst per Noise verbinden."
+        case .keyMismatch:
+            return "Signatur passt nicht zum bekannten Geräteschlüssel – Datei ist manipuliert."
+        case .contentMismatch:
+            return "Datei ist beschädigt oder manipuliert (SHA-256 weicht ab)."
+        }
+    }
+
+    static func verify(fileURL: URL, manifestURL: URL, pinnedKeys: [String: String]) -> IOSOfflineFileVerification {
+        guard let manifestData = try? Data(contentsOf: manifestURL),
+              let object = try? JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+              object["format"] as? String == "ecosys-file-manifest/1",
+              let transferID = object["transferId"] as? String,
+              let fileName = object["fileName"] as? String,
+              let sizeNumber = object["size"] as? NSNumber,
+              let chunksNumber = object["chunks"] as? NSNumber,
+              let sha256 = object["sha256"] as? String,
+              let senderDeviceID = object["senderDeviceId"] as? String,
+              let signer = object["signer"] as? String,
+              let signature = object["signature"] as? String,
+              IOSFileTransferRules.isValidTransferID(transferID),
+              IOSFileTransferRules.isValidFileName(fileName),
+              IOSFileTransferRules.isValidSHA256(sha256),
+              IOSClientIntegrity.isLowercaseHex(signer, bytes: 32),
+              IOSClientIntegrity.isLowercaseHex(signature, bytes: 64),
+              senderDeviceID.hasPrefix("noise-")
+        else { return .invalidManifest }
+        let size = sizeNumber.uint64Value
+        let chunks = chunksNumber.uint32Value
+        guard IOSClientIntegrity.verifyFileSignature(
+            signer: signer, transferID: transferID, fileName: fileName,
+            size: size, chunks: chunks, sha256: sha256, signature: signature
+        ) else { return .invalidManifest }
+        guard let known = pinnedKeys[senderDeviceID] else { return .unknownSender }
+        guard known == signer else { return .keyMismatch }
+        guard let fileData = try? Data(contentsOf: fileURL),
+              UInt64(fileData.count) == size else { return .contentMismatch }
+        let digest = SHA256.hash(data: fileData).map { String(format: "%02x", $0) }.joined()
+        guard digest == sha256 else { return .contentMismatch }
+        return .verified(fileName: fileName, sha256: sha256)
+    }
 }
