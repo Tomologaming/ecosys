@@ -1,6 +1,6 @@
 ---
 title: "Build and test from source"
-description: "Commands for the Rust core, Android, Windows, iOS and fuzz testing."
+description: "Commands for the Rust core, Android, Windows, iOS, macOS and fuzz testing."
 ---
 ## Clone the repository
 ~~~bash
@@ -35,6 +35,16 @@ Requires macOS, Xcode 15 or newer and Rust iOS targets:
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests -destination 'platform=iOS Simulator,name=iPhone 16'
 ~~~
+
+## macOS
+Requires macOS 14 or newer, Xcode 15 or newer (Swift 5.9+) and the Rust macOS targets. The app is built as a Swift package and bundled into `Ecosys.app`:
+~~~bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+macos/scripts/build-app.sh --universal
+swift test --package-path macos --disable-sandbox -Xlinker -L"$PWD/macos/NativeCore/lib"
+open macos/dist/Ecosys.app
+~~~
+See [macOS app](/en/macos) and `docs/macos-app.md`.
 
 ## Fuzzing
 ~~~bash

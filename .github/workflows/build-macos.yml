@@ -1,0 +1,102 @@
+name: Build macOS Client
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "macos/**"
+      - "core/**"
+      - "icon/**"
+      - ".github/workflows/build-macos.yml"
+  push:
+    branches: [main]
+    paths:
+      - "macos/**"
+      - "core/**"
+      - "icon/**"
+      - ".github/workflows/build-macos.yml"
+  workflow_dispatch:
+    inputs:
+      build_name:
+        description: "Name for this build/artifact"
+        required: true
+        type: string
+        default: "Ecosys-macOS"
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build, test and package macOS app
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain for macOS
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build shared Rust core as universal static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo build --manifest-path core/Cargo.toml --release --target aarch64-apple-darwin
+          cargo build --manifest-path core/Cargo.toml --release --target x86_64-apple-darwin
+          mkdir -p macos/NativeCore/lib
+          lipo -create \
+            target/aarch64-apple-darwin/release/libecosys_core.a \
+            target/x86_64-apple-darwin/release/libecosys_core.a \
+            -output macos/NativeCore/lib/libecosys_core.a
+          lipo -info macos/NativeCore/lib/libecosys_core.a
+          file macos/NativeCore/lib/libecosys_core.a
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Run macOS Swift unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test \
+            --package-path macos \
+            --disable-sandbox \
+            -Xlinker -L"$GITHUB_WORKSPACE/macos/NativeCore/lib"
+
+      - name: Build app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          macos/scripts/build-app.sh --universal
+          APP="macos/dist/Ecosys.app"
+          test -d "$APP"
+          test -f "$APP/Contents/MacOS/Ecosys"
+          test -f "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = "com.tomologaming.ecosys.macos"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$APP/Contents/Info.plist")" = "APPL"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$APP/Contents/Info.plist")"
+          file "$APP/Contents/MacOS/Ecosys"
+          otool -L "$APP/Contents/MacOS/Ecosys" | head -n 20
+
+      - name: Package app bundle
+        shell: bash
+        env:
+          BUILD_NAME: ${{ inputs.build_name || 'Ecosys-macOS' }}
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent macos/dist/Ecosys.app "${BUILD_NAME}.zip"
+          ls -lh "${BUILD_NAME}.zip"
+
+      - name: Upload macOS build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.build_name || 'Ecosys-macOS' }}
+          path: ${{ inputs.build_name || 'Ecosys-macOS' }}.zip
+          if-no-files-found: error
+          retention-days: 30

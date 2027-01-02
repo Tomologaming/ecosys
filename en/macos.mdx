@@ -1,0 +1,58 @@
+---
+title: "macOS app"
+description: "Native SwiftUI file sender and receiver for macOS: LAN discovery, Noise XX with SAS confirmation on both sides, quarantine and SHA-256 verification."
+---
+
+<Badge color="warning">Source available</Badge> The macOS app lives in [`macos/`](https://github.com/Tomologaming/ecosys/tree/main/macos) and is implemented in SwiftUI using the shared Rust core (`core/`). It was written without a macOS or Xcode environment; the `Build macOS Client` workflow compiles, tests and packages it.
+
+## What it does
+
+- **Receive files:** the Mac is discoverable in the local network (TCP port 53318, same `ecosys-lan` protocol as iOS and Windows). An incoming connection shows the eight-digit SAS code. After both sides confirm, an incoming offer shows sender, file name and size. You choose the receive folder (default: Downloads). Nothing is accepted silently.
+- **Send files:** add files with ⌘O or drag and drop them into the window, choose a device in the sidebar and confirm the SAS code on both devices. Files are sent in 32 KiB chunks with per-chunk acknowledgement.
+- **Integrity:** every chunk is validated by the shared Rust file receiver before it is written to private quarantine. The complete file is re-hashed with SHA-256 and only moved into the receive folder when size and digest match the offer. Errors are shown clearly and sent to the peer.
+- **macOS experience:** sidebar for devices and files, menu bar commands and keyboard shortcuts (⌘O, ⇧⌘O, ⌘R, ⌘.), light and dark appearance, system colours, German and English UI.
+
+## Security model
+
+1. Every connection runs `Noise_XX_25519_ChaChaPoly_BLAKE2s` through the Rust core. Discovery probes are unauthenticated metadata and never authorize a transfer.
+2. Both devices show the same SAS code derived from the handshake. The Mac always shows the code and requires confirmation, even for previously pinned devices.
+3. The encrypted session is authorized only after both sides have sent an encrypted `CONFIRM_PAIR`.
+4. File offers require explicit acceptance. Quarantine-only writes, SHA-256 and byte-count verification, safe non-colliding file names and fail-closed error handling match the iOS and Windows clients.
+5. The Noise identity and pinned device keys are stored in the macOS Keychain (this Mac only). There is no plaintext fallback.
+
+## Build and run
+
+Requirements: macOS 14+, Xcode 15 or newer (Swift command line tools), Rust stable with `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+macos/scripts/build-app.sh            # host architecture
+macos/scripts/build-app.sh --universal
+open macos/dist/Ecosys.app
+```
+
+The script builds `core/` as a static library, builds the Swift package, and assembles `macos/dist/Ecosys.app` (ad-hoc signed for local test builds). Tests run with:
+
+```bash
+swift test --package-path macos --disable-sandbox -Xlinker -L"$PWD/macos/NativeCore/lib"
+```
+
+The [Build macOS Client](https://github.com/Tomologaming/ecosys/actions/workflows/build-macos.yml) workflow builds a universal Rust library, runs the Swift tests and uploads an `Ecosys-macOS.zip` artifact.
+
+## Using the app
+
+<Steps>
+  <Step title="Open Ecosys on both devices">Start the Mac app and Ecosys on an iPhone or Windows PC in the same Wi-Fi. The Mac scans automatically; press ⌘R to scan again.</Step>
+  <Step title="Receive a file">The iOS or Windows device selects the Mac. Compare the SAS code on both screens and confirm on both. Accept the offer on the Mac; the file is verified and saved to the receive folder.</Step>
+  <Step title="Send a file">Drag files into the Mac window or press ⌘O, select the device, click “Send to …” and confirm the SAS code on both sides. Progress is shown per file.</Step>
+  <Step title="Verify the result">The Mac confirms every completed file with `file.complete`. Check the saved file and its SHA-256 checksum (`shasum -a 256`).</Step>
+</Steps>
+
+## Limits and open items
+
+- Interoperates with **iOS and Windows over the local network**. Android uses RFCOMM only and has no LAN path.
+- Discovery is limited to the local IPv4 `/24`. Both devices must be in the same network segment without client isolation or VPN interference; allow local network access and incoming connections in the macOS firewall.
+- Files up to 100 MiB, no resume after interruption. Bluetooth/BLE, text messages, clipboard sync and NFC are not part of the macOS client.
+- The app is not sandboxed and the bundle is not Developer ID signed or notarized. The local network permission prompt, Keychain access, real transfers and cross-device tests must be verified on macOS hardware and real devices. An independent security review is still outstanding.
+
+More details: [Build and test](/en/technology/build-and-test) and the repository document [`docs/macos-app.md`](https://github.com/Tomologaming/ecosys/blob/main/docs/macos-app.md).

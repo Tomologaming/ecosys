@@ -1,7 +1,7 @@
 {
   "theme": "mint",
   "name": "Ecosys",
-  "description": "Ecosys is a direct Bluetooth messaging project for Windows, Android and iOS. Explore the project, its Noise-based security model and developer documentation in English or German.",
+  "description": "Ecosys is a direct Bluetooth and local-network messaging and file-transfer project for Windows, Android, iOS and macOS. Explore the project, its Noise-based security model and developer documentation in English or German.",
   "colors": {
     "primary": "#16A34A",
     "light": "#07C983",
@@ -112,7 +112,8 @@
             "group": "Downloads",
             "icon": "download",
             "pages": [
-              "de/downloads"
+              "de/downloads",
+              "de/macos"
             ]
           }
         ]
@@ -160,7 +161,8 @@
             "group": "Downloads",
             "icon": "download",
             "pages": [
-              "en/downloads"
+              "en/downloads",
+              "en/macos"
             ]
           }
         ]
