@@ -1,0 +1,115 @@
+---
+title: "Command-line client for macOS and Linux"
+description: "Receive and send Ecosys files from the terminal with Noise XX, SAS confirmation and SHA-256 verification."
+---
+
+The `ecosys` command-line client receives and sends files without the app. It
+uses the same Rust security core (`core/`) and the same WLAN/LAN transport as
+the iOS and Windows clients: TCP port 53318, the `/ecosys/info` discovery probe
+and two-byte big-endian Noise stream framing. It has no graphical dependencies.
+
+## Build
+
+Requirements: Rust stable (1.75 or newer) and a C toolchain (Xcode Command Line
+Tools on macOS, `build-essential` on Linux).
+
+```bash
+git clone https://github.com/Tomologaming/ecosys.git
+cd ecosys
+
+cargo test --manifest-path cli/Cargo.toml --all-targets
+cargo build --manifest-path cli/Cargo.toml --release
+```
+
+The release binary is `cli/target/release/ecosys`. The crate is standalone and
+depends on `ecosys-core` by path; `core/` builds as before. The "Build Ecosys
+CLI" workflow tests and builds on Ubuntu and macOS and uploads
+`ecosys-linux-x86_64` and `ecosys-macos-arm64` as artifacts.
+
+Install with the helper script:
+
+```bash
+scripts/install-ecosys-cli.sh
+scripts/install-ecosys-cli.sh --binary ./ecosys-macos-arm64
+```
+
+It installs to `~/.local/bin/ecosys` by default (`--prefix` changes it).
+
+## Usage
+
+```text
+ecosys receive [--dir <folder>] [--once] [--yes] [--port <port>] [--name <name>]
+ecosys send [--host <ip>] [--pick <n>] [--yes] [--port <port>] [--name <name>] <file…>
+```
+
+Global options: `--lang de|en`, `--port` (default 53318), `--name`, `--yes`/`-y`,
+`--help`, `--version`.
+
+### Receive
+
+```bash
+ecosys receive
+ecosys receive --dir ~/Inbox --lang en
+ecosys receive --dir /srv/inbox --yes --once   # script use
+```
+
+The receiver listens on TCP 53318 and answers discovery probes. When an Ecosys
+device connects, it runs Noise XX and prints the peer name and the eight-digit
+SAS code. Confirm with `y`/`yes` only when the code matches on both devices.
+Offered files are listed and need confirmation (`--yes` accepts automatically
+but still shows the SAS). Files are written to a quarantine file in the target
+folder, checked against the offered size and SHA-256, then renamed to a safe,
+collision-free name. Default folder: `~/Downloads`.
+
+### Send
+
+```bash
+ecosys send photo.jpg report.pdf
+ecosys send --host 192.168.1.20 --pick 1 --yes big-file.iso
+```
+
+The sender finds Ecosys devices in the local IPv4 networks, lists them and asks
+which one to use (`--host` connects directly, `--pick` selects for scripts).
+Both sides confirm the SAS. Files are offered with name, size, chunks and
+SHA-256 and sent in acknowledged 32 KiB chunks. Success is reported only after
+an authenticated `file.complete` with a matching checksum.
+
+Limit: 100 MiB per file. Names must not be hidden, contain path separators,
+colons or control characters.
+
+## Security
+
+- **Noise XX:** `Noise_XX_25519_ChaChaPoly_BLAKE2s` with the `ecosys/1` prologue
+  from `ecosys-core`; no plaintext fallback.
+- **SAS on both devices:** each connection shows the SAS and requires local
+  confirmation plus the encrypted `CONFIRM_PAIR` from the peer. Trust is
+  memory-only; every connection needs SAS confirmation.
+- **Receive is never silent:** the receiver is started explicitly, needs SAS
+  confirmation and asks for each file offer (`--yes` is an explicit opt-in).
+- **Checksums and safe names:** the shared Rust `FileTransferReceiver` validates
+  offers and chunks; the CLI re-hashes the file on disk before renaming it from
+  quarantine. Peer names are one path component only and can never leave the
+  target folder; collisions get a ` (1)` suffix.
+- **Identity:** stored once in `~/.config/ecosys/cli-identity.json` (mode 0600,
+  or set `ECOSYS_CONFIG_DIR`). A corrupt file fails closed.
+
+## Script use
+
+Exit codes: `0` success, `1` general/network error, `2` usage error, `3` no
+device found, `4` security/pairing, `5` transfer/checksum/I/O/timeout error.
+Progress is text without ANSI colors (one line per file on a terminal, one line
+per 10 % in a pipe). Language: `--lang`, else `ECOSYS_LANG`, else system locale,
+else English.
+
+```bash
+ecosys receive --dir /srv/inbox --yes --once &
+ecosys send --host 192.168.1.20 --yes --pick 1 report.pdf
+```
+
+## Limits
+
+- LAN only; Bluetooth is not available in the CLI.
+- Both devices must be in the same network segment; allow TCP 53318 on private
+  networks.
+- Supported on Linux and macOS. Physical-device transfers against the apps and
+  macOS builds remain to be tested.
