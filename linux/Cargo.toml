@@ -1,0 +1,26 @@
+[package]
+name = "ecosys-linux"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license-file = "../LICENSE"
+description = "Native GNOME/Adwaita sender and receiver for Ecosys secure local file transfer"
+publish = false
+
+[[bin]]
+name = "ecosys-linux"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+gui = ["dep:gtk4", "dep:libadwaita"]
+
+[dependencies]
+ecosys-core = { path = "../core" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.8"
+zeroize = "=1.8.1"
+libc = "0.2"
+gtk4 = { version = "0.9", optional = true, features = ["v4_10"] }
+libadwaita = { version = "0.7", optional = true, features = ["v1_5"] }

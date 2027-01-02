@@ -1,0 +1,71 @@
+name: Build Linux Client
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "icon/**"
+      - ".github/workflows/build-linux.yml"
+  push:
+    branches: [main]
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "icon/**"
+      - ".github/workflows/build-linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux GTK4 app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install GTK4/libadwaita build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify system library versions
+        run: pkg-config --modversion gtk4 libadwaita-1
+
+      - name: Run shared Rust core tests
+        run: cargo test --manifest-path core/Cargo.toml --all-targets
+
+      - name: Run Linux headless tests (no GTK needed)
+        run: cargo test --manifest-path linux/Cargo.toml --no-default-features
+
+      - name: Build Linux GTK4 app
+        run: cargo build --manifest-path linux/Cargo.toml --release
+
+      - name: Package Linux build
+        run: |
+          set -euo pipefail
+          version="${GITHUB_SHA::7}"
+          package="ecosys-linux-x86_64-${version}"
+          mkdir -p "dist/${package}"
+          cp linux/target/release/ecosys-linux "dist/${package}/"
+          cp linux/data/de.devs.ecosys.Ecosys.desktop "dist/${package}/"
+          cp linux/data/de.devs.ecosys.Ecosys.metainfo.xml "dist/${package}/"
+          cp linux/icons/hicolor/scalable/apps/de.devs.ecosys.Ecosys.svg "dist/${package}/"
+          cp linux/README.md LICENSE "dist/${package}/"
+          tar -C dist -czf "dist/${package}.tar.gz" "${package}"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ecosys-linux-x86_64
+          path: dist/ecosys-linux-x86_64-*.tar.gz
+          if-no-files-found: error

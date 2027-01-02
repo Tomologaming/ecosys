@@ -1,6 +1,6 @@
 ---
 title: "Aus dem Quellcode bauen und testen"
-description: "Befehle für Rust-Core, Android, Windows, iOS und Fuzzing."
+description: "Befehle für Rust-Core, Android, Windows, Linux, iOS und Fuzzing."
 ---
 ## Repository klonen
 ~~~bash
@@ -35,6 +35,16 @@ Benötigt macOS, Xcode 15 oder neuer und die Rust iOS Targets:
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests -destination 'platform=iOS Simulator,name=iPhone 16'
 ~~~
+
+## Linux
+Benötigt Rust 1.80 oder neuer und GTK 4.10 / libadwaita 1.5 (Ubuntu/Debian: `libgtk-4-dev libadwaita-1-dev`, Fedora: `gtk4-devel libadwaita-devel`):
+~~~bash
+cd linux
+cargo test --no-default-features
+cargo build --release
+sudo make install
+~~~
+Details zur App, zu den Abhängigkeiten und zum Paketieren stehen unter [Linux-App (GNOME / Adwaita)](/de/technology/linux-app).
 
 ## Fuzzing
 ~~~bash

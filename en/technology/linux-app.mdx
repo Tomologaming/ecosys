@@ -1,0 +1,62 @@
+---
+title: "Linux app (GNOME / Adwaita)"
+description: "Send and receive files with Ecosys devices on the local network using the native Linux app for GTK4 and libadwaita."
+---
+The Linux app lives in `linux/` and uses the shared Rust core in `core/` directly. It does not replace existing platforms: Windows and iOS stay unchanged, and the Linux app speaks the same LAN path (TCP port 53318, Noise XX, SAS, `ecosys/1` messages and the existing `file.*` flow).
+
+## Features
+
+- **Receive:** the app waits for Ecosys devices on the local network, answers discovery probes and accepts Noise connections as responder. The SAS code always appears in a dialog and must be confirmed. File offers show name, size and sender; data is only written after you accept.
+- **Send:** search the IPv4 `/24` subnet, pick a device, compare and confirm the SAS code on both devices, then send files. Drag files into the window or choose them with Ctrl+O.
+- **Checksums:** every received file goes to a private quarantine file first. Each chunk is validated by the Rust core, and size and SHA-256 are verified at the end. On mismatch the partial file is deleted and an error is shown. File names are sanitized and cannot leave the destination folder.
+- **GNOME style:** libadwaita with GTK4, header bar, devices sidebar, file list, system light/dark theme, toasts, keyboard shortcuts and drag and drop. Progress uses a progress bar plus a text percentage, so it works without colors.
+- **Languages:** German and English via `--lang de|en` or the system language.
+
+## Dependencies and build
+
+Requires Rust 1.80 or newer and GTK 4.10 / libadwaita 1.5 development packages.
+
+**Ubuntu 24.04 / Debian 13:**
+~~~bash
+sudo apt-get install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
+~~~
+
+**Fedora 40+:**
+~~~bash
+sudo dnf install gcc pkgconf-pkg-config gtk4-devel libadwaita-devel
+~~~
+
+**Arch Linux:**
+~~~bash
+sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita
+~~~
+
+~~~bash
+cd linux
+cargo test --no-default-features   # protocol, transport, files, texts – no GTK needed
+cargo build --release              # GTK4/libadwaita app -> target/release/ecosys-linux
+sudo make install                  # or: make install PREFIX="$HOME/.local"
+./target/release/ecosys-linux --lang en
+~~~
+
+`make install` installs `ecosys-linux`, the desktop file `de.devs.ecosys.Ecosys.desktop`, the metainfo file and the icon. The GitHub workflow `.github/workflows/build-linux.yml` builds and packages the app as a `.tar.gz` automatically.
+
+## Usage
+
+1. Start Ecosys on both devices in the same Wi-Fi network.
+2. On Linux, search for a device in the sidebar (Ctrl+R) and connect, or let the other device connect. Compare the SAS code on both devices and confirm on both.
+3. Drag files into the window or choose them with Ctrl+O, then send with Ctrl+S.
+4. On the receiving device, accept the file offer. By default the file is saved to `~/Downloads/Ecosys`; change the folder under “Destination folder”.
+
+Shortcuts: Ctrl+O (files), Ctrl+R (search), Ctrl+S (send), Ctrl+D (disconnect), Ctrl+W (close), Ctrl+Q (quit).
+
+The app listens on TCP port **53318**. With an active firewall, allow inbound TCP 53318 on the local network, for example `sudo ufw allow 53318/tcp`.
+
+## Security and limits
+
+- Identity and pinned peer keys are stored in `~/.local/share/ecosys-linux` (`identity.json`, `trusted_peers.json`) with file mode `0600`. They are **not** protected by hardware or a keyring. A corrupt identity file is reported and never silently replaced.
+- Discovery (`GET /ecosys/info`) is unauthenticated metadata, as on Windows and iOS, and never authorizes a transfer.
+- No plaintext fallback: all file and control messages travel through the Noise XX session. An invalid frame or authentication failure closes the session.
+- The Linux UI always requires SAS confirmation, including for known devices.
+- Protocol limits: 100 MiB per file, 3200 chunks of 32 KiB, one active connection, one incoming and one outgoing transfer at a time. Only IPv4 `/24` subnets are probed; Bluetooth is not supported on Linux.
+- Physical tests with Windows or iOS devices and building/running against real GTK are still pending.

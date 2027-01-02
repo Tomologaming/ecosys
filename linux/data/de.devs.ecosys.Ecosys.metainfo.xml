@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>de.devs.ecosys.Ecosys</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-Ecosys-Community-1.0</project_license>
+  <name>Ecosys</name>
+  <summary>Secure local file transfer with Ecosys devices</summary>
+  <summary xml:lang="de">Sicherer Dateiaustausch mit Ecosys-Geräten im lokalen Netz</summary>
+  <description>
+    <p>
+      Ecosys sends and receives files directly over the local network. Devices are
+      found in the same Wi-Fi, every connection uses a Noise XX handshake with a
+      visible SAS code that both users confirm, and every received file is checked
+      against a signed SHA-256 digest before it is saved.
+    </p>
+    <p xml:lang="de">
+      Ecosys sendet und empfängt Dateien direkt im lokalen Netzwerk. Geräte werden im
+      selben WLAN gefunden, jede Verbindung nutzt einen Noise-XX-Handshake mit einem
+      sichtbaren SAS-Code, den beide Nutzer bestätigen, und jede empfangene Datei wird
+      vor dem Speichern gegen einen signierten SHA-256-Prüfwert verifiziert.
+    </p>
+  </description>
+  <launchable type="desktop-id">de.devs.ecosys.Ecosys.desktop</launchable>
+  <provides>
+    <binary>ecosys-linux</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+  </categories>
+  <url type="homepage">https://ecosys.devs.surf/</url>
+  <url type="bugtracker">https://github.com/Tomologaming/ecosys/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2027-01-02"/>
+  </releases>
+</component>
