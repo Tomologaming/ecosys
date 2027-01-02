@@ -1,0 +1,58 @@
+---
+title: "macOS-App"
+description: "Native SwiftUI-App für macOS zum Senden und Empfangen von Dateien: LAN-Suche, Noise XX mit SAS-Bestätigung auf beiden Seiten, Quarantäne und SHA-256-Prüfung."
+---
+
+<Badge color="warning">Quellcode verfügbar</Badge> Die macOS-App liegt in [`macos/`](https://github.com/Tomologaming/ecosys/tree/main/macos) und ist mit SwiftUI und dem gemeinsamen Rust-Kern (`core/`) umgesetzt. Sie entstand ohne macOS- und Xcode-Umgebung; der Workflow `Build macOS Client` kompiliert, testet und paketiert sie.
+
+## Funktionen
+
+- **Dateien empfangen:** Der Mac ist im lokalen Netz auffindbar (TCP-Port 53318, gleiches `ecosys-lan`-Protokoll wie iOS und Windows). Bei einer eingehenden Verbindung wird der achtstellige SAS-Code angezeigt. Nach der Bestätigung auf beiden Seiten zeigt ein eingehendes Angebot Absender, Dateiname und Größe. Den Empfangsordner wählst du selbst (Standard: Downloads). Nichts wird still angenommen.
+- **Dateien senden:** Dateien per ⌘O auswählen oder in das Fenster ziehen, in der Seitenleiste ein Gerät wählen und den SAS-Code auf beiden Geräten bestätigen. Dateien werden in 32-KiB-Blöcken mit Bestätigung pro Block gesendet.
+- **Integrität:** Jeder Block wird vom gemeinsamen Rust-Empfänger geprüft, bevor er in die private Quarantäne geschrieben wird. Die fertige Datei wird per SHA-256 erneut geprüft und erst in den Empfangsordner verschoben, wenn Größe und Prüfsumme zum Angebot passen. Fehler werden klar angezeigt und, soweit möglich, an das andere Gerät gemeldet.
+- **macOS-Bedienung:** Seitenleiste für Geräte und Dateien, Menüleiste mit Tastenkürzeln (⌘O, ⇧⌘O, ⌘R, ⌘.), helles und dunkles Erscheinungsbild, Systemfarben, Deutsch und Englisch.
+
+## Sicherheitsmodell
+
+1. Jede Verbindung nutzt `Noise_XX_25519_ChaChaPoly_BLAKE2s` über den Rust-Kern. Suchanfragen (Discovery-Probes) sind unauthentifizierte Metadaten und berechtigen nie zu einer Übertragung.
+2. Beide Geräte zeigen denselben, aus dem Handshake abgeleiteten SAS-Code. Der Mac zeigt den Code immer an und verlangt eine Bestätigung, auch bei bereits gespeicherten Geräten.
+3. Die verschlüsselte Sitzung wird erst freigeschaltet, nachdem beide Seiten ein verschlüsseltes `CONFIRM_PAIR` gesendet haben.
+4. Dateiangebote müssen ausdrücklich angenommen werden. Schreiben nur in Quarantäne, SHA-256- und Bytezahlprüfung, sichere kollisionsfreie Dateinamen und Fail-Closed-Verhalten entsprechen den iOS- und Windows-Clients.
+5. Noise-Identität und gespeicherte Geräteschlüssel liegen im macOS-Schlüsselbund (nur auf diesem Mac). Es gibt keinen Klartext-Fallback.
+
+## Bauen und starten
+
+Voraussetzungen: macOS 14+, Xcode 15 oder neuer (Swift-Kommandozeilenwerkzeuge), Rust stable mit `aarch64-apple-darwin` und `x86_64-apple-darwin`.
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+macos/scripts/build-app.sh            # Host-Architektur
+macos/scripts/build-app.sh --universal
+open macos/dist/Ecosys.app
+```
+
+Das Skript baut `core/` als statische Bibliothek, baut das Swift-Paket und erstellt `macos/dist/Ecosys.app` (ad-hoc signiert für lokale Test-Builds). Tests:
+
+```bash
+swift test --package-path macos --disable-sandbox -Xlinker -L"$PWD/macos/NativeCore/lib"
+```
+
+Der Workflow [Build macOS Client](https://github.com/Tomologaming/ecosys/actions/workflows/build-macos.yml) baut eine universelle Rust-Bibliothek, führt die Swift-Tests aus und lädt ein `Ecosys-macOS.zip`-Artefakt hoch.
+
+## Bedienung
+
+<Steps>
+  <Step title="Ecosys auf beiden Geräten öffnen">Starte die Mac-App und Ecosys auf einem iPhone oder Windows-PC im selben WLAN. Der Mac sucht automatisch; mit ⌘R suchst du erneut.</Step>
+  <Step title="Datei empfangen">Das iOS- oder Windows-Gerät wählt den Mac. Vergleiche den SAS-Code auf beiden Bildschirmen und bestätige auf beiden Seiten. Nimm das Angebot auf dem Mac an; die Datei wird geprüft und im Empfangsordner gespeichert.</Step>
+  <Step title="Datei senden">Ziehe Dateien in das Mac-Fenster oder drücke ⌘O, wähle das Gerät, klicke auf „An … senden“ und bestätige den SAS-Code auf beiden Seiten. Der Fortschritt wird pro Datei angezeigt.</Step>
+  <Step title="Ergebnis prüfen">Der Mac bestätigt jede fertige Datei mit `file.complete`. Prüfe die gespeicherte Datei und ihre SHA-256-Prüfsumme (`shasum -a 256`).</Step>
+</Steps>
+
+## Grenzen und offene Punkte
+
+- Funktioniert mit **iOS und Windows über das lokale Netz**. Android nutzt nur RFCOMM und hat keinen LAN-Weg.
+- Die Suche ist auf das lokale IPv4-`/24` begrenzt. Beide Geräte müssen im selben Netzsegment sein, ohne Client-Isolation oder VPN-Störungen; erlaube den lokalen Netzwerkzugriff und eingehende Verbindungen in der macOS-Firewall.
+- Dateien bis 100 MiB, keine Wiederaufnahme nach Abbruch. Bluetooth/BLE, Textnachrichten, Zwischenablage-Sync und NFC sind nicht Teil der macOS-App.
+- Die App ist nicht sandboxed, und das Bundle ist nicht mit Developer ID signiert oder notarisiert. Die Nachfrage nach lokaler Netzwerkberechtigung, der Schlüsselbundzugriff, echte Übertragungen und Tests zwischen Geräten müssen auf echter macOS-Hardware geprüft werden. Ein unabhängiges Sicherheitsaudit steht noch aus.
+
+Weitere Details: [Bauen und testen](/de/technology/build-and-test) und das Repository-Dokument [`docs/macos-app.md`](https://github.com/Tomologaming/ecosys/blob/main/docs/macos-app.md).

@@ -31,6 +31,7 @@ The repository contains these parts:
 | Windows client | `windows/` | .NET 8.0.425, Rust MSVC target, Inno Setup 7 (installers) |
 | Android app | `android/` | JDK 17, Android SDK 35, NDK 27.2.12479018, Rust stable, cargo-ndk |
 | iOS/iPadOS app | `ios/` | macOS, Xcode 15+, Rust stable with Apple targets |
+| macOS app | `macos/` | macOS 14+, Xcode 15+, Swift 5.9+, Rust stable with `aarch64-apple-darwin` and `x86_64-apple-darwin` |
 | Website and `/web` app | `website/` | Static HTML/JS; browser tools use Node.js and npm |
 | Protocol docs | `protocol/`, `docs/`, `en/`, `de/` | Markdown/MDX |
 
@@ -147,6 +148,23 @@ iPhone simulator and packages an unsigned IPA for Sideloadly. Local builds
 include the Share Extension and Widgets targets. Physical-device behavior is
 not covered by simulator tests.
 
+### macOS app
+
+Requirements: macOS 14 or newer, Xcode 15 or newer (Swift 5.9+) and Rust
+stable with the macOS targets.
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+macos/scripts/build-app.sh --universal
+swift test --package-path macos --disable-sandbox \
+  -Xlinker -L"$PWD/macos/NativeCore/lib"
+```
+
+The script builds the shared Rust core, the Swift package and
+`macos/dist/Ecosys.app` (ad-hoc signed for local test builds). The
+`build-macos.yml` workflow builds a universal library, runs the Swift tests and
+uploads an `Ecosys-macOS.zip` artifact. See [docs/macos-app.md](docs/macos-app.md).
+
 ### Website and `/web` app
 
 The website in `website/` is static and has no build step. It is published from
@@ -214,6 +232,7 @@ CI workflows live in `.github/workflows/`:
 - `build-windows.yml` — Windows build, self-test and publish checks
 - `build-android.yml` — Android APK and JVM unit tests
 - `build-ios.yml` — iOS static libraries, Swift tests and unsigned IPA
+- `build-macos.yml` — universal Rust library, Swift tests and unsigned macOS app bundle
 - `fuzz-core.yml` — fuzzing smoke and extended campaigns
 - `static.yml` — GitHub Pages deployment
 

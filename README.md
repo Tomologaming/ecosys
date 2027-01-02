@@ -18,7 +18,7 @@
 
 ---
 
-Ecosys is a source-available, serverless device-to-device ecosystem for **Windows**, **Android**, **iOS/iPadOS** and the **browser**. It is licensed under the [Ecosys Community License 1.0](LICENSE). Devices find each other over Bluetooth or the local network, authenticate each other with **Noise XX** and an eight-digit **SAS** security code, and then exchange end-to-end encrypted data over a direct connection.
+Ecosys is a source-available, serverless device-to-device ecosystem for **Windows**, **Android**, **iOS/iPadOS**, **macOS** and the **browser**. It is licensed under the [Ecosys Community License 1.0](LICENSE). Devices find each other over Bluetooth or the local network, authenticate each other with **Noise XX** and an eight-digit **SAS** security code, and then exchange end-to-end encrypted data over a direct connection.
 
 There is no sign-up, no cloud sync, no telemetry and no relay. The shared cryptographic core is written in Rust and used by every native client. Ecosys fails closed: a Bluetooth connection, a Wi-Fi link or a successful build is never treated as authentication, and there is **no plaintext fallback**.
 
@@ -50,6 +50,7 @@ There is no sign-up, no cloud sync, no telemetry and no relay. The shared crypto
 | 🔍 | **Device discovery over Bluetooth and network** | Ecosys searches Bluetooth (RFCOMM/BLE) and the local network separately. The network path uses a LocalSend-inspired HTTP-style probe on TCP port 53318 and then runs the same Noise XX session over the TCP stream. |
 | 🌐 | **Send files from the browser** | The `/web` page selects files locally, connects to a Windows or iOS device with Web Bluetooth, runs Noise XX with an SAS comparison and sends encrypted files in 32 KiB chunks. The browser is sender-only. |
 | 🖥️ | **Native clients for every platform** | Windows (.NET 8 / WinForms), Android (Kotlin) and iOS/iPadOS (SwiftUI) with a shared Rust core, platform-protected identities and a consistent dark emerald design. |
+| 🍎 | **Native macOS file client** | SwiftUI app under [`macos/`](macos) for sending and receiving files over the local network: device sidebar, drag and drop, SAS confirmation on both sides, quarantine and SHA-256 verification, German and English UI (source implemented; macOS CI build and device validation pending). |
 
 ### Platform support at a glance
 
@@ -58,6 +59,7 @@ There is no sign-up, no cloud sync, no telemetry and no relay. The shared crypto
 | **Windows** | RFCOMM, BLE GATT, WLAN/LAN TCP port 53318 | Windows DPAPI CurrentUser | Yes | RFCOMM, fragmented BLE, LAN | Yes (source, device validation pending) | Reader only (PC/SC) |
 | **Android** | Classic Bluetooth RFCOMM, WLAN/LAN TCP port 53318 | Android Keystore AES-256-GCM | Yes | RFCOMM, LAN | Yes (source, device validation pending) | Reader + card emulation (HCE) |
 | **iOS / iPadOS** | CoreBluetooth BLE, WLAN/LAN TCP port 53318 | Device-only Apple Keychain | Yes | BLE (iPhone↔iPhone, iOS↔Windows), LAN | Yes (source, device validation pending) | Reader only (Core NFC) |
+| **macOS** | WLAN/LAN TCP port 53318 | macOS Keychain (this Mac only) | No | LAN (source implemented; CI build and device validation pending) | No | No |
 | **Browser (`/web`)** | Web Bluetooth (Chromium, HTTPS) | Memory only, not persisted | No | Sender-only to Windows or iOS | No | No |
 
 Feature status details, protocol notes and remaining device-validation gates are documented in [docs/](docs) and on the [documentation site](https://ecosys.devs.surf/).
@@ -137,6 +139,18 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 
 The iOS app includes a Share Extension for file handoff and a Live Activity/widget for transfer progress. iOS cannot emulate an NFC card; NFC on iPhone is reader-only and needs an Android phone in NFC mode.
 
+### macOS
+
+The native macOS file client lives in [`macos/`](macos) (SwiftUI, Swift Package and the shared Rust core). It interoperates with iOS and Windows over the local network (TCP port 53318). Local builds need macOS 14 or newer, Xcode 15 or newer and Rust stable with `aarch64-apple-darwin` and `x86_64-apple-darwin`:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+macos/scripts/build-app.sh --universal
+open macos/dist/Ecosys.app
+```
+
+The [Build macOS Client](https://github.com/Tomologaming/ecosys/actions/workflows/build-macos.yml) workflow runs the Swift tests and uploads an unsigned `Ecosys-macOS.zip` app bundle. See [docs/macos-app.md](docs/macos-app.md) for details.
+
 ### Browser (`/web`)
 
 Open the hosted web app at [tomologaming.github.io/ecosys/web](https://tomologaming.github.io/ecosys/web/) (or run the static site from `website/`). Web Bluetooth requires a secure context (HTTPS or localhost) and a Chromium-based browser. Safari and Firefox do not offer Web Bluetooth. The page never uploads files to a server.
@@ -156,6 +170,7 @@ Ecosys is an early-stage security-focused project. The following summary is inte
 | Windows client | Live RFCOMM and fragmented BLE GATT Noise XX/SAS pairing, text, receipts, file transfer, LAN path, text clipboard and NFC reader implemented; build and self-test pass in CI | Physical-device pairing, file, clipboard and NFC tests on Windows hardware |
 | Android client | Live RFCOMM Noise XX/SAS pairing, text, receipts, file transfer, LAN path, text clipboard and NFC reader/HCE implemented; JVM unit tests in CI | Physical-device pairing, file, clipboard and NFC tests; cross-platform interoperability |
 | iOS/iPadOS client | Live BLE Noise XX/SAS pairing, text, receipts, Share-Sheet and in-app file transfer, LAN path, text clipboard and NFC reader implemented; Swift unit tests in CI | Physical-device validation of pairing, files, clipboard and NFC; Xcode signing with NFC entitlement |
+| macOS client | Native SwiftUI file sender/receiver over the LAN protocol (`ecosys-lan`, Noise XX, SAS on both sides, Keychain identity, quarantine and SHA-256); Swift unit tests and the `Build macOS Client` workflow added | macOS CI build/tests, Mac ↔ iOS/Windows physical transfers, local network/firewall prompts |
 | Browser `/web` | Web Bluetooth discovery, Noise XX, SAS, encrypted acknowledged file sending to Windows/iOS peers; Node and simulated browser tests pass | Physical browser ↔ Windows/iOS pairing and transfer tests; security review of the browser bundle |
 | Cross-platform pairs | Windows↔Android file transfer over RFCOMM; Windows↔iOS and iOS↔iOS over BLE and LAN; browser→Windows/iOS over BLE | Android↔iOS has no common transport; reconnect/resume, chunk ACK for legacy Windows/Android flow and real BLE MTU testing |
 
@@ -181,7 +196,7 @@ Ecosys takes a fail-closed approach:
 - [Security status (M2)](docs/security-m2-fail-closed.md) and [secure session engine](docs/secure-session-engine-m2.md)
 - [Windows client core](docs/windows-noise-core.md) and [Windows installer](docs/windows-installer.md)
 - [Android Noise/JNI](docs/android-noise-jni.md), [iOS Noise core](docs/ios-noise-core.md) and [iOS Share-Sheet file transfer](docs/ios-share-sheet-file-transfer.md)
-- [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
+- [LAN/WLAN fast path](docs/lan-transfer.md), [macOS app](docs/macos-app.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
 - [Protocol specification](protocol/README.md), [messages](protocol/messages.md) and [versioning](protocol/versioning.md)
 - [Roadmap](docs/roadmap.md), [fuzzing](docs/fuzzing.md) and [CHANGELOG](CHANGELOG.md)
 
@@ -193,6 +208,7 @@ Ecosys takes a fail-closed approach:
 | Windows client | [`windows/`](windows) | .NET 8, WinForms, Rust C ABI, DPAPI |
 | Android app | [`android/`](android) | Kotlin, Bluetooth RFCOMM, Rust JNI, Keystore |
 | iOS/iPadOS app | [`ios/`](ios) | SwiftUI, CoreBluetooth, Share Extension, widgets, Rust C ABI, Keychain |
+| macOS app | [`macos/`](macos) | SwiftUI, Swift Package, Network.framework LAN transport, Rust C ABI, Keychain |
 | Static website and `/web` app | [`website/`](website) | HTML/CSS/JS, Web Bluetooth, local Noise bundle |
 | Installer | [`installer/`](installer) | Inno Setup 7, PowerShell artwork generator |
 | Protocol and docs | [`protocol/`](protocol), [`docs/`](docs), [`en/`](en), [`de/`](de) | Markdown/MDX, Mintlify docs |
@@ -205,6 +221,10 @@ Quick checks for the main parts:
 ```bash
 # Shared Rust core
 cargo test --manifest-path core/Cargo.toml --all-targets
+
+# macOS app (macOS only; builds the Rust core, runs Swift tests, creates Ecosys.app)
+macos/scripts/build-app.sh
+swift test --package-path macos --disable-sandbox -Xlinker -L"$PWD/macos/NativeCore/lib"
 
 # Website /web Noise module
 cd website/web/tools

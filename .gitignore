@@ -34,6 +34,13 @@ DerivedData/
 xcuserdata/
 *.ipa
 
+# macOS Swift package (macos/)
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+macos/NativeCore/lib/
+*.xcworkspace/xcuserdata/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db
