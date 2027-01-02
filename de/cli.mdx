@@ -1,0 +1,122 @@
+---
+title: "Kommandozeilen-Client für macOS und Linux"
+description: "Ecosys-Dateien im Terminal empfangen und senden – mit Noise XX, SAS-Bestätigung und SHA-256-Prüfung."
+---
+
+Der Kommandozeilen-Client `ecosys` empfängt und sendet Dateien ohne App. Er
+nutzt denselben Rust-Sicherheitskern (`core/`) und denselben WLAN/LAN-Transport
+wie die iOS- und Windows-Clients: TCP-Port 53318, die Gerätesuche über
+`/ecosys/info` und Noise-Stream-Framing mit zwei Byte Längenfeld. Er hat keine
+grafischen Abhängigkeiten.
+
+## Bauen
+
+Voraussetzungen: Rust stable (1.75 oder neuer) und eine C-Toolchain (Xcode
+Command Line Tools unter macOS, `build-essential` unter Linux).
+
+```bash
+git clone https://github.com/Tomologaming/ecosys.git
+cd ecosys
+
+cargo test --manifest-path cli/Cargo.toml --all-targets
+cargo build --manifest-path cli/Cargo.toml --release
+```
+
+Das Release-Binary liegt unter `cli/target/release/ecosys`. Das Crate ist
+eigenständig und hängt über den Pfad von `ecosys-core` ab; `core/` baut wie
+zuvor. Der Workflow „Build Ecosys CLI“ testet und baut auf Ubuntu und macOS und
+lädt `ecosys-linux-x86_64` und `ecosys-macos-arm64` als Artefakte hoch.
+
+Installation mit dem Skript:
+
+```bash
+scripts/install-ecosys-cli.sh
+scripts/install-ecosys-cli.sh --binary ./ecosys-macos-arm64
+```
+
+Es installiert standardmäßig nach `~/.local/bin/ecosys` (`--prefix` ändert den
+Pfad).
+
+## Aufruf
+
+```text
+ecosys receive [--dir <ordner>] [--once] [--yes] [--port <port>] [--name <name>]
+ecosys send [--host <ip>] [--pick <nr>] [--yes] [--port <port>] [--name <name>] <datei…>
+```
+
+Globale Optionen: `--lang de|en`, `--port` (Standard 53318), `--name`,
+`--yes`/`-y`, `--help`, `--version`.
+
+### Empfangen
+
+```bash
+ecosys receive
+ecosys receive --dir ~/Eingang --lang de
+ecosys receive --dir /srv/inbox --yes --once   # für Skripte
+```
+
+Der Empfänger lauscht auf TCP 53318 und beantwortet Suchanfragen. Sobald sich
+ein Ecosys-Gerät verbindet, läuft Noise XX; das Terminal zeigt Gerätenamen und
+achtstelligen SAS-Code. Erst `j`/`ja` bestätigen, wenn der Code auf beiden
+Geräten gleich ist. Dateiangebote werden angezeigt und müssen angenommen werden
+(`--yes` nimmt automatisch an, zeigt den SAS-Code aber weiter an). Dateien
+landen in einer Quarantänedatei im Zielordner, werden gegen Größe und SHA-256
+geprüft und dann unter einem sicheren, kollisionsfreien Namen umbenannt.
+Standard-Zielordner: `~/Downloads`.
+
+### Senden
+
+```bash
+ecosys send foto.jpg bericht.pdf
+ecosys send --host 192.168.1.20 --pick 1 --yes große-datei.iso
+```
+
+Der Sender sucht Ecosys-Geräte im lokalen IPv4-Netz, listet sie auf und fragt
+nach der Auswahl (`--host` verbindet direkt, `--pick` wählt für Skripte). Beide
+Seiten bestätigen den SAS-Code. Dateien werden mit Name, Größe, Chunks und
+SHA-256 angeboten und in bestätigten 32-KiB-Chunks gesendet. Erfolg wird erst
+nach einem authentifizierten `file.complete` mit passender Prüfsumme gemeldet.
+
+Grenze: 100 MiB pro Datei. Namen dürfen nicht versteckt sein und keine
+Pfadtrenner, Doppelpunkte oder Steuerzeichen enthalten.
+
+## Sicherheit
+
+- **Noise XX:** `Noise_XX_25519_ChaChaPoly_BLAKE2s` mit dem `ecosys/1`-Prolog
+  aus `ecosys-core`; kein Klartext-Rückfallweg.
+- **SAS auf beiden Geräten:** Jede Verbindung zeigt den SAS-Code und verlangt
+  lokale Bestätigung plus verschlüsselte `CONFIRM_PAIR` des Gegenübers.
+  Vertrauen wird nur im Speicher gehalten; jede Verbindung braucht eine
+  SAS-Bestätigung.
+- **Empfang nie still:** Der Empfänger wird ausdrücklich gestartet, braucht eine
+  SAS-Bestätigung und fragt bei jedem Dateiangebot nach (`--yes` ist eine
+  bewusste Option).
+- **Prüfsummen und sichere Namen:** Der gemeinsame Rust-`FileTransferReceiver`
+  prüft Angebote und Chunks; die CLI hasht die Datei auf dem Datenträger erneut,
+  bevor sie aus der Quarantäne umbenannt wird. Vom Gegenüber gelieferte Namen
+  gelten nur als ein Pfadsegment und können den Zielordner nie verlassen; bei
+  Kollisionen wird ` (1)` angehängt.
+- **Identität:** Einmalig in `~/.config/ecosys/cli-identity.json` (Modus 0600,
+  überschreibbar mit `ECOSYS_CONFIG_DIR` als Ordner). Eine beschädigte Datei führt zu einem
+  Fehler.
+
+## Nutzung in Skripten
+
+Exit-Codes: `0` Erfolg, `1` allgemeiner/Netzwerkfehler, `2` Aufruffehler,
+`3` kein Gerät gefunden, `4` Sicherheit/Paarung, `5` Übertragungs-/Prüfsummen-/
+E/A-/Zeitfehler. Fortschritt erscheint als Text ohne ANSI-Farben (im Terminal
+eine Zeile pro Datei, in einer Pipe eine Zeile je 10 %). Sprache: `--lang`,
+sonst `ECOSYS_LANG`, sonst Systemsprache, sonst Englisch.
+
+```bash
+ecosys receive --dir /srv/inbox --yes --once &
+ecosys send --host 192.168.1.20 --yes --pick 1 bericht.pdf
+```
+
+## Grenzen
+
+- Nur LAN-Pfad; Bluetooth steht in der CLI nicht zur Verfügung.
+- Beide Geräte müssen im selben Netzsegment sein; TCP 53318 in privaten Netzen
+  erlauben.
+- Unterstützt Linux und macOS. Physische Gerätetransfers gegen die Apps und
+  macOS-Builds stehen noch aus.

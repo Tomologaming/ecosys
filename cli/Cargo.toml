@@ -1,0 +1,22 @@
+[package]
+name = "ecosys-cli"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license-file = "../LICENSE"
+description = "Command-line sender and receiver for encrypted Ecosys LAN file transfers"
+
+[[bin]]
+name = "ecosys"
+path = "src/main.rs"
+
+[lib]
+name = "ecosys_cli"
+path = "src/lib.rs"
+
+[dependencies]
+ecosys-core = { path = "../core" }
+serde_json = "=1.0.149"
+sha2 = "=0.10.8"
+zeroize = "=1.8.1"
+libc = "0.2"

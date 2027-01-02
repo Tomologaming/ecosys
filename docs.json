@@ -105,7 +105,8 @@
             "pages": [
               "de/technology/protocol",
               "de/technology/architecture",
-              "de/technology/build-and-test"
+              "de/technology/build-and-test",
+              "de/cli"
             ]
           },
           {
@@ -153,7 +154,8 @@
             "pages": [
               "en/technology/protocol",
               "en/technology/architecture",
-              "en/technology/build-and-test"
+              "en/technology/build-and-test",
+              "en/cli"
             ]
           },
           {

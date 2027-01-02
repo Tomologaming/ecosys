@@ -1,0 +1,72 @@
+name: Build Ecosys CLI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cli/**"
+      - "core/**"
+      - ".github/workflows/cli.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cli/**"
+      - "core/**"
+      - ".github/workflows/cli.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: CLI (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: ecosys-linux-x86_64
+          - os: macos-14
+            artifact: ecosys-macos-arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run CLI tests
+        run: cargo test --manifest-path cli/Cargo.toml --all-targets
+
+      - name: Build release binary
+        run: cargo build --manifest-path cli/Cargo.toml --release
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp cli/target/release/ecosys "dist/${{ matrix.artifact }}"
+          chmod +x "dist/${{ matrix.artifact }}"
+          tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
+          cd dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${{ matrix.artifact }}" "${{ matrix.artifact }}.tar.gz" > SHA256SUMS
+          else
+            shasum -a 256 "${{ matrix.artifact }}" "${{ matrix.artifact }}.tar.gz" > SHA256SUMS
+          fi
+          cat SHA256SUMS
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.artifact }}
+          path: |
+            dist/${{ matrix.artifact }}
+            dist/${{ matrix.artifact }}.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30

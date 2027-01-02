@@ -36,6 +36,14 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests -destination 'platform=iOS Simulator,name=iPhone 16'
 ~~~
 
+
+## Command-line client (macOS and Linux)
+~~~bash
+cargo test --manifest-path cli/Cargo.toml --all-targets
+cargo build --manifest-path cli/Cargo.toml --release
+~~~
+The binary is written to `cli/target/release/ecosys`. See [CLI](/en/cli) and `docs/cli.md`.
+
 ## Fuzzing
 ~~~bash
 cargo install cargo-fuzz --locked

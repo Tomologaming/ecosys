@@ -59,6 +59,7 @@ There is no sign-up, no cloud sync, no telemetry and no relay. The shared crypto
 | **Android** | Classic Bluetooth RFCOMM, WLAN/LAN TCP port 53318 | Android Keystore AES-256-GCM | Yes | RFCOMM, LAN | Yes (source, device validation pending) | Reader + card emulation (HCE) |
 | **iOS / iPadOS** | CoreBluetooth BLE, WLAN/LAN TCP port 53318 | Device-only Apple Keychain | Yes | BLE (iPhone↔iPhone, iOS↔Windows), LAN | Yes (source, device validation pending) | Reader only (Core NFC) |
 | **Browser (`/web`)** | Web Bluetooth (Chromium, HTTPS) | Memory only, not persisted | No | Sender-only to Windows or iOS | No | No |
+| **CLI (macOS/Linux)** | WLAN/LAN TCP port 53318 | Local config file, mode 0600 | No | Receive and send | No | No |
 
 Feature status details, protocol notes and remaining device-validation gates are documented in [docs/](docs) and on the [documentation site](https://ecosys.devs.surf/).
 
@@ -137,6 +138,18 @@ xcodebuild test -project ios/Ecosys.xcodeproj -scheme EcosysTests \
 
 The iOS app includes a Share Extension for file handoff and a Live Activity/widget for transfer progress. iOS cannot emulate an NFC card; NFC on iPhone is reader-only and needs an Android phone in NFC mode.
 
+### Command-line client (macOS and Linux)
+
+The `ecosys` CLI receives and sends files over the LAN path without the app:
+
+```bash
+cargo build --manifest-path cli/Cargo.toml --release
+cli/target/release/ecosys receive --dir ~/Downloads
+cli/target/release/ecosys send --host 192.168.1.20 report.pdf
+```
+
+Every connection uses Noise XX and requires SAS confirmation on both devices; received files are SHA-256 verified before they are saved. See [docs/cli.md](docs/cli.md) (English), [docs/cli.de.md](docs/cli.de.md) (Deutsch) and the [documentation page](https://ecosys.devs.surf/en/cli). The `Build Ecosys CLI` workflow builds Linux/macOS artifacts, and `scripts/install-ecosys-cli.sh` installs the binary to `~/.local/bin`.
+
 ### Browser (`/web`)
 
 Open the hosted web app at [tomologaming.github.io/ecosys/web](https://tomologaming.github.io/ecosys/web/) (or run the static site from `website/`). Web Bluetooth requires a secure context (HTTPS or localhost) and a Chromium-based browser. Safari and Firefox do not offer Web Bluetooth. The page never uploads files to a server.
@@ -181,7 +194,7 @@ Ecosys takes a fail-closed approach:
 - [Security status (M2)](docs/security-m2-fail-closed.md) and [secure session engine](docs/secure-session-engine-m2.md)
 - [Windows client core](docs/windows-noise-core.md) and [Windows installer](docs/windows-installer.md)
 - [Android Noise/JNI](docs/android-noise-jni.md), [iOS Noise core](docs/ios-noise-core.md) and [iOS Share-Sheet file transfer](docs/ios-share-sheet-file-transfer.md)
-- [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
+- [Command-line client (EN)](docs/cli.md) / [CLI (DE)](docs/cli.de.md), [LAN/WLAN fast path](docs/lan-transfer.md), [Bluetooth MVP limits](docs/bluetooth-mvp.md), [NFC pairing](docs/nfc-pairing.md), [Clipboard sync](docs/clipboard-sync.md), [Web browser transfer](docs/web-browser-transfer.md)
 - [Protocol specification](protocol/README.md), [messages](protocol/messages.md) and [versioning](protocol/versioning.md)
 - [Roadmap](docs/roadmap.md), [fuzzing](docs/fuzzing.md) and [CHANGELOG](CHANGELOG.md)
 
@@ -190,6 +203,7 @@ Ecosys takes a fail-closed approach:
 | Part | Path | Technology |
 |---|---|---|
 | Shared Rust security core | [`core/`](core) | Rust, Noise XX, JNI/C ABI/FFI, fuzz targets |
+| Command-line client (macOS/Linux) | [`cli/`](cli) | Rust, Noise XX over LAN TCP, terminal UI |
 | Windows client | [`windows/`](windows) | .NET 8, WinForms, Rust C ABI, DPAPI |
 | Android app | [`android/`](android) | Kotlin, Bluetooth RFCOMM, Rust JNI, Keystore |
 | iOS/iPadOS app | [`ios/`](ios) | SwiftUI, CoreBluetooth, Share Extension, widgets, Rust C ABI, Keychain |
@@ -205,6 +219,9 @@ Quick checks for the main parts:
 ```bash
 # Shared Rust core
 cargo test --manifest-path core/Cargo.toml --all-targets
+
+# Command-line client (macOS/Linux)
+cargo test --manifest-path cli/Cargo.toml --all-targets
 
 # Website /web Noise module
 cd website/web/tools
