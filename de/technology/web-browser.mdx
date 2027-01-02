@@ -1,0 +1,44 @@
+---
+title: "Browser-App /web: Senden und Empfangen"
+description: "Dateien im Browser per Web Bluetooth Ende-zu-Ende verschlüsselt an ein Ecosys-Gerät senden und von Windows oder iPhone empfangen."
+---
+Die Seite unter [ecosys.devs.surf/web](https://ecosys.devs.surf/web/) ist eine installierbare Web-App ohne Installation und ohne Konto. Sie kann Dateien per Web Bluetooth **senden und empfangen**. Alles bleibt lokal im Browser; es gibt keinen Upload, keine Cloud und keinen Klartext-Fallback. Die Seite lädt keine Skripte oder Schriften von Drittanbietern.
+
+## Voraussetzungen
+- **Browser:** Chromium mit Web Bluetooth (Chrome oder Edge) über HTTPS. iOS Safari unterstützt kein Web Bluetooth und kann daher nicht direkt senden oder empfangen.
+- **Gerät:** Ecosys-App auf Windows oder iPhone/iPad, geöffnet und im Vordergrund. Das Gerät stellt den BLE-Dienst als Peripheral bereit.
+- Die Android-App nutzt Bluetooth Classic (RFCOMM) und hat keine BLE-Peripheral-Rolle. Sie ist über `/web` nicht erreichbar.
+- Pro Datei höchstens 100 MiB, maximal 3.200 Blöcke zu je 32 KiB.
+
+## Senden
+1. `/web` öffnen und im Modus **Senden** Dateien auswählen oder ablegen.
+2. **Bluetooth-Gerät suchen** und im Browser-Dialog das Windows- oder iPhone-Gerät auswählen.
+3. Der Browser baut den Noise-XX-Handshake auf und zeigt denselben achtstelligen SAS-Code wie die App. Vergleiche den Code und bestätige ihn auf beiden Seiten.
+4. Erst nach bestätigtem SAS-Code **Senden** drücken. Jede Datei wird als signiertes Angebot (`file.offer`) mit SHA-256, Signatur und Geräteschlüssel geschickt, vom Gerät ausdrücklich angenommen und blockweise bestätigt.
+
+## Empfangen
+1. In der App den Bereich **Browser** öffnen. Dort steht, was im Browser zu tun ist.
+2. In `/web` auf **Empfangen** wechseln und die Verbindung zum PC oder iPhone aufbauen. Der SAS-Code wird wieder auf beiden Seiten verglichen und bestätigt.
+3. In der App über **Datei an Browser senden** bzw. **An Browser senden** eine Datei wählen.
+4. Der Browser zeigt das Angebot und akzeptiert es nicht still: Wähle **Annehmen** oder **Ablehnen**.
+5. Während der Übertragung zeigt der Browser Fortschritt und Empfangsstatus. Nach dem letzten Block prüft er Größe und SHA-256 selbst und gleicht den Signaturschlüssel mit der `device.announce`-Nachricht des verbundenen Geräts ab.
+6. Erst nach erfolgreicher Prüfung erscheint der Knopf **Speichern**. Er löst den normalen Browser-Download aus. Vorher wird nichts auf dem Datenträger gespeichert.
+
+## Sicherheit
+- **Noise XX** (`Noise_XX_25519_ChaChaPoly_BLAKE2s`) mit SAS-Code, sichtbar und lokal zu bestätigen auf beiden Seiten.
+- **Verschlüsselte gegenseitige Bestätigung** (`CONFIRM_PAIR`) vor jeder Anwendungsnachricht; kein Klartext-Fallback.
+- **Signierte Datei-Prüfsummen:** Jedes Angebot trägt `signer` und eine Ed25519-Signatur über Transfer-ID, Dateiname, Größe, Blockanzahl und SHA-256. Der Browser verlangt, dass der Signaturschlüssel zum authentifizierten Gerät aus `device.announce` passt. Ungültige oder ungebundene Angebote werden abgelehnt. Details: [Client-Schutz und signierte Dateien](/de/security/client-integrity).
+- **Schlüsselspeicher:** Der Browser hat keinen geschützten System-Schlüsselspeicher. Noise-Identität und Signaturschlüssel entstehen pro Verbindung im Arbeitsspeicher und werden nicht gespeichert. Deshalb erscheint jede Browserverbindung beim Gegenüber als neues Gerät mit SAS-Pflicht.
+- **Speicher:** Empfangene Daten bleiben bis zum Speichern oder Trennen im Arbeitsspeicher. Bei Fehler, Abbruch oder Trennung wird der Puffer verworfen.
+
+## Plattformgrenzen
+- Der Browser ist immer BLE-Central und kann sich nicht selbst als Gerät bewerben. Deshalb muss die native App geöffnet bleiben und der Browser die Verbindung auslösen.
+- Die Gerätesuche der Apps zeigt Browser nicht als normales Gerät, sondern einen eigenen Bereich **Browser** mit Anleitung.
+- Android ↔ Browser ist nicht möglich. iOS Safari kann nicht direkt empfangen; ein Chromium-Browser auf einem anderen Gerät kann aber mit der iPhone-App verbunden werden.
+- Die physische Prüfung mit echten Geräten (Windows 11, iPhone, Chromium-Browser) und ein unabhängiges Sicherheitsaudit stehen noch aus.
+
+## Weiterführende Dokumentation
+- [Spezifikation und Protokoll](/de/technology/protocol)
+- [Architektur](/de/technology/architecture)
+- [Client-Schutz und signierte Dateien](/de/security/client-integrity)
+- [Details im Repository: docs/web-browser-transfer.md](https://github.com/Tomologaming/ecosys/blob/main/docs/web-browser-transfer.md)

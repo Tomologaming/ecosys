@@ -65,8 +65,19 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
         window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
         window.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
         window.File = File;
-        window.URL.createObjectURL = () => 'blob:mock';
+        window.Blob = Blob;
+        window.__blobs = new Map();
+        let blobCounter = 0;
+        window.URL.createObjectURL = blob => {
+          const url = `blob:mock-${++blobCounter}`;
+          window.__blobs.set(url, blob);
+          return url;
+        };
         window.URL.revokeObjectURL = () => {};
+        window.__downloads = [];
+        window.HTMLAnchorElement.prototype.click = function () {
+          window.__downloads.push({ href: this.href, download: this.download });
+        };
 
         const peer = {
           log: [],
@@ -76,6 +87,11 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
           sas: null,
           sasText: null,
           offer: null,
+          outgoing: null,
+          outgoingComplete: false,
+          outgoingRejected: false,
+          outgoingError: null,
+          outgoingAcceptSent: false,
         };
         window.__peer = peer;
 
@@ -109,7 +125,46 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
           let session = null;
           let reassembler = null;
           let phase = 'handshake';
-          const offerState = { bytes: [], localPub: null };
+          const offerState = { bytes: [], localPub: null, localPriv: null };
+
+          async function sendOutgoingChunk() {
+            const outgoing = peer.outgoing;
+            if (!outgoing || !session) return;
+            if (outgoing.index >= outgoing.chunks) {
+              await sendEnvelope(E.encodeFileFinish(offerState.localPub, outgoing.transferId, outgoing.sha256));
+              return;
+            }
+            const start = outgoing.index * 32768;
+            const end = Math.min(outgoing.bytes.length, start + 32768);
+            const chunk = outgoing.bytes.subarray(start, end);
+            await sendEnvelope(E.encodeFileChunk(offerState.localPub, outgoing.transferId, outgoing.index, chunk));
+          }
+
+          peer.sendFile = async (fileName, bytes) => {
+            peer.outgoingComplete = false;
+            peer.outgoingRejected = false;
+            peer.outgoingError = null;
+            peer.outgoingAcceptSent = false;
+            const sha256 = Array.from(new Uint8Array(await webcrypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
+            const outgoing = {
+              transferId: E.randomId('t'),
+              fileName,
+              bytes: new window.Uint8Array(bytes),
+              chunks: Math.ceil(bytes.length / 32768),
+              sha256,
+              index: 0,
+            };
+            peer.outgoing = outgoing;
+            peer.offer = { transferId: outgoing.transferId, fileName, size: bytes.length, chunks: outgoing.chunks, sha256 };
+            const offerEnv = E.encodeFileOffer(offerState.localPub, offerState.localPriv, {
+              transferId: outgoing.transferId,
+              fileName,
+              size: bytes.length,
+              chunks: outgoing.chunks,
+              sha256,
+            });
+            await sendEnvelope(offerEnv);
+          };
 
           async function sendRaw(message) {
             const writer = new E.BleFrameWriter(message);
@@ -163,9 +218,14 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
               const hello = E.encodeHello(offerState.localPub, {
                 deviceName: 'Test PC',
                 platform: 'windows',
-                capabilities: ['hello', 'file.offer', 'file.ack', 'file.finish'],
+                capabilities: ['hello', 'device.announce', 'file.offer', 'file.ack', 'file.finish'],
               });
               await sendEnvelope(hello);
+              const announce = E.encodeDeviceAnnounce(offerState.localPub, offerState.localPriv, {
+                deviceName: 'Test PC',
+                platform: 'windows',
+              });
+              await sendEnvelope(announce);
               return;
             }
             const plaintext = session.decryptFrame(message);
@@ -174,6 +234,20 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
             const payload = env.payload;
             if (env.type === 'hello') {
               peer.clientHello = payload;
+            } else if (env.type === 'file.accept' && peer.outgoing && payload.transferId === peer.outgoing.transferId) {
+              peer.outgoingAcceptSent = true;
+              await sendOutgoingChunk();
+            } else if (env.type === 'file.ack' && peer.outgoing && payload.transferId === peer.outgoing.transferId) {
+              if (payload.index === peer.outgoing.index) {
+                peer.outgoing.index += 1;
+                await sendOutgoingChunk();
+              }
+            } else if (env.type === 'file.complete' && peer.outgoing && payload.transferId === peer.outgoing.transferId) {
+              peer.outgoingComplete = payload.sha256 === peer.outgoing.sha256;
+            } else if (env.type === 'file.reject' && peer.outgoing && payload.transferId === peer.outgoing.transferId) {
+              peer.outgoingRejected = true;
+            } else if (env.type === 'file.error' && peer.outgoing && payload.transferId === peer.outgoing.transferId) {
+              peer.outgoingError = payload.code;
             } else if (env.type === 'file.offer' || env.type === 'file.start') {
               peer.offer = { ...payload };
               offerState.bytes = [];
@@ -206,6 +280,7 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
                 device.gatt.connected = true;
                 const keypair = E.generateStaticKeypair();
                 offerState.localPub = keypair.publicKey;
+                offerState.localPriv = keypair.privateKey;
                 responder = new E.NoiseHandshake('responder', keypair.privateKey);
                 reassembler = new E.BleFrameReassembler();
                 return {
@@ -239,7 +314,7 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
         if (fn()) return;
         await sleep(25);
       }
-      throw new Error('timeout waiting for UI state');
+      throw new Error('timeout waiting for UI state: peer=' + JSON.stringify(window.__peer?.log) + ' offerHidden=' + $('incomingOffer')?.hidden + ' detail=' + $('incomingDetail')?.textContent + ' progress=' + $('incomingProgressText')?.textContent + ' toast=' + $('toast')?.textContent + ' outgoing=' + JSON.stringify(window.__peer?.outgoing ? { index: window.__peer.outgoing.index, chunks: window.__peer.outgoing.chunks } : null) + ' errors=' + JSON.stringify(errors));
     };
 
     assert.equal(typeof window.EcosysNoise, 'object');
@@ -284,14 +359,56 @@ test('browser flow: Web Bluetooth + Noise XX + SAS + encrypted file sending', { 
     assert.equal(received[1].bytes.length, fileB.length);
     assert.ok($('transferText').textContent.includes('bestätigt'));
 
+    // ------------------------------------------------------------------
+    // Browser receive: device sends signed file offer -> explicit accept ->
+    // chunks -> SHA-256 verification -> save via browser download.
+    // ------------------------------------------------------------------
+    const incomingBytes = crypto.randomBytes(75000);
+    await window.__peer.sendFile('vom-pc.bin', incomingBytes);
+    await waitFor(() => !$('incomingOffer').hidden && !$('receivePanel').hidden);
+    assert.equal($('incomingName').textContent, 'vom-pc.bin');
+    assert.equal($('acceptOffer').hidden, false);
+    assert.equal(window.__peer.outgoingAcceptSent, false, 'browser must not accept silently');
+    await sleep(120);
+    assert.equal(window.__peer.outgoingAcceptSent, false, 'no automatic file.accept before consent');
+    assert.equal(window.__peer.outgoingComplete, false);
+
+    $('acceptOffer').click();
+    await waitFor(() => window.__peer.outgoingComplete && document.querySelector('.save-incoming'));
+    await waitFor(() => $('incomingOffer').hidden === true);
+    const saveButton = document.querySelector('.save-incoming');
+    assert.equal(saveButton.textContent, 'Speichern');
+    assert.ok($('incomingDetail').textContent.length >= 0);
+    saveButton.click();
+    assert.equal(window.__downloads.length, 1);
+    assert.equal(window.__downloads[0].download, 'vom-pc.bin');
+    assert.match(window.__downloads[0].href, /^blob:mock-\d+$/);
+    const savedBlob = window.__blobs.get(window.__downloads[0].href);
+    const savedBytes = new Uint8Array(await savedBlob.arrayBuffer());
+    assert.deepEqual(Buffer.from(savedBytes), incomingBytes);
+    assert.ok(document.querySelector('#receivedList .file-detail'), 'missing received detail; html=' + $('receivedList').innerHTML + ' errors=' + JSON.stringify(errors));
+    assert.match(document.querySelector('#receivedList .file-detail').textContent, /geprüft/);
+
+    // A second incoming offer can be rejected explicitly without accepting.
+    await window.__peer.sendFile('abgelehnt.txt', Buffer.from('nicht speichern', 'utf8'));
+    await waitFor(() => !$('incomingOffer').hidden && $('incomingName').textContent === 'abgelehnt.txt');
+    $('rejectOffer').click();
+    await waitFor(() => window.__peer.outgoingRejected);
+    await waitFor(() => $('incomingOffer').hidden === true);
+    assert.equal(document.querySelectorAll('.save-incoming').length, 1);
+
     // No file name, note text or file content is visible on the wire.
     const wire = window.__peer.packetsHex.join('');
     for (const needle of [
       'bericht.bin',
       'notiz.txt',
+      'vom-pc.bin',
+      'abgelehnt.txt',
       Buffer.from('bericht.bin').toString('hex'),
       Buffer.from('Geheime Notiz').toString('hex'),
+      Buffer.from('nicht speichern').toString('hex'),
       fileA.subarray(0, 16).toString('hex'),
+      incomingBytes.subarray(0, 16).toString('hex'),
     ]) {
       assert.ok(!wire.includes(needle), 'plaintext leaked on wire: ' + needle);
     }

@@ -136,8 +136,20 @@ final class IOSFileTransferTests: XCTestCase {
         let payload = Data("encoder round trip".utf8)
         let offer = makeOffer(data: payload, fileName: "roundtrip.txt")
 
-        let offerData = try IOSFileMessageEncoder.offer(localPublicKey: localKey, offer: offer)
-        XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: offerData), .offer(offer))
+        let offerData = try IOSFileMessageEncoder.offer(localPublicKey: localKey, localPrivateKey: localKey, offer: offer)
+        guard case .offer(let parsedOffer)? = IOSFileTransferWireParser.parse(envelopeData: offerData) else {
+            return XCTFail("Expected parsed signed offer")
+        }
+        XCTAssertEqual(parsedOffer.transferID, offer.transferID)
+        XCTAssertEqual(parsedOffer.fileName, offer.fileName)
+        XCTAssertEqual(parsedOffer.sha256, offer.sha256)
+        XCTAssertTrue(IOSClientIntegrity.isLowercaseHex(parsedOffer.signer, bytes: 32))
+        XCTAssertTrue(IOSClientIntegrity.isLowercaseHex(parsedOffer.signature, bytes: 64))
+        XCTAssertTrue(IOSClientIntegrity.verifyFileSignature(
+            signer: parsedOffer.signer, transferID: parsedOffer.transferID,
+            fileName: parsedOffer.fileName, size: parsedOffer.size, chunks: parsedOffer.chunks,
+            sha256: parsedOffer.sha256, signature: parsedOffer.signature
+        ))
 
         let acceptData = try IOSFileMessageEncoder.accept(localPublicKey: localKey, transferID: offer.transferID)
         XCTAssertEqual(IOSFileTransferWireParser.parse(envelopeData: acceptData), .accept(transferID: offer.transferID))
@@ -217,7 +229,7 @@ final class IOSFileTransferTests: XCTestCase {
         let invalidKey = Data(repeating: 0x5A, count: 31)
         let offer = makeOffer(data: Data("x".utf8))
 
-        XCTAssertThrowsError(try IOSFileMessageEncoder.offer(localPublicKey: invalidKey, offer: offer)) { error in
+        XCTAssertThrowsError(try IOSFileMessageEncoder.offer(localPublicKey: invalidKey, localPrivateKey: localKey, offer: offer)) { error in
             guard let noiseError = error as? IOSNoiseError,
                   case .invalidIdentity = noiseError else {
                 return XCTFail("Expected invalidIdentity, got \(error)")
@@ -231,7 +243,7 @@ final class IOSFileTransferTests: XCTestCase {
             chunks: 1,
             sha256: offer.sha256
         )
-        XCTAssertThrowsError(try IOSFileMessageEncoder.offer(localPublicKey: localKey, offer: unsafeOffer))
+        XCTAssertThrowsError(try IOSFileMessageEncoder.offer(localPublicKey: localKey, localPrivateKey: localKey, offer: unsafeOffer))
     }
 
     // MARK: - Helpers

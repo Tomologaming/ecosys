@@ -143,6 +143,23 @@ jobs:
           $dll = "core/target/x86_64-pc-windows-msvc/release/ecosys_core.dll"
           if (-not (Test-Path $dll)) { throw "Rust Noise DLL is missing: $dll" }
 
+      - name: Generate official Windows build attestation
+        shell: pwsh
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+          VERSION_PLAIN: ${{ needs.prepare.outputs.version_plain }}
+        run: |
+          if (-not $env:ECOSYS_RELEASE_SIGNING_KEY) {
+            throw "Secret ECOSYS_RELEASE_SIGNING_KEY is missing; refusing to build an unsigned official Windows release."
+          }
+          New-Item -ItemType Directory -Force -Path "windows/Ecosys.Windows/Assets" | Out-Null
+          cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- `
+            build-attestation --platform windows --version "$env:VERSION_PLAIN" --artifact-sha256 "" `
+            --out "windows/Ecosys.Windows/Assets/ecosys-build.json"
+          if (-not (Test-Path "windows/Ecosys.Windows/Assets/ecosys-build.json")) {
+            throw "Windows build attestation was not generated."
+          }
+
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -558,6 +575,23 @@ jobs:
             -o ../android/app/src/main/jniLibs \
             build --release
 
+      - name: Generate official Android build attestation
+        shell: bash
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+          VERSION_PLAIN: ${{ needs.prepare.outputs.version_plain }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ECOSYS_RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "::error::Secret ECOSYS_RELEASE_SIGNING_KEY is missing; refusing to build an unsigned official Android release."
+            exit 1
+          fi
+          mkdir -p android/app/src/main/assets
+          cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+            build-attestation --platform android --version "$VERSION_PLAIN" --artifact-sha256 "" \
+            --out android/app/src/main/assets/ecosys-build.json
+          test -s android/app/src/main/assets/ecosys-build.json
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -642,6 +676,23 @@ jobs:
             -output ios/NativeCore/lib/iphonesimulator/libecosys_core.a
           xcrun lipo -info ios/NativeCore/lib/iphoneos/libecosys_core.a
           xcrun lipo -info ios/NativeCore/lib/iphonesimulator/libecosys_core.a
+
+      - name: Generate official iOS build attestation
+        shell: bash
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+          VERSION_PLAIN: ${{ needs.prepare.outputs.version_plain }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ECOSYS_RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "::error::Secret ECOSYS_RELEASE_SIGNING_KEY is missing; refusing to build an unsigned official iOS release."
+            exit 1
+          fi
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+            build-attestation --platform ios --version "$VERSION_PLAIN" --artifact-sha256 "" \
+            --out ios/Ecosys/ecosys-build.json
+          test -s ios/Ecosys/ecosys-build.json
 
       - name: Prepare app icon
         shell: bash

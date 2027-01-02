@@ -96,6 +96,7 @@
             "pages": [
               "de/security/encryption",
               "de/security/pairing-and-identity",
+              "de/security/client-integrity",
               "de/security/limits"
             ]
           },
@@ -105,6 +106,7 @@
             "pages": [
               "de/technology/protocol",
               "de/technology/architecture",
+              "de/technology/web-browser",
               "de/technology/build-and-test"
             ]
           },
@@ -144,6 +146,7 @@
             "pages": [
               "en/security/encryption",
               "en/security/pairing-and-identity",
+              "en/security/client-integrity",
               "en/security/limits"
             ]
           },
@@ -153,6 +156,7 @@
             "pages": [
               "en/technology/protocol",
               "en/technology/architecture",
+              "en/technology/web-browser",
               "en/technology/build-and-test"
             ]
           },

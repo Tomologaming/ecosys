@@ -12,6 +12,7 @@ using Ecosys.Windows.Protocol;
 using Ecosys.Windows.Security;
 using Ecosys.Windows.Sync;
 using Ecosys.Windows.Transport;
+using Ecosys.Windows.Update;
 
 namespace Ecosys.Windows.UI;
 
@@ -114,6 +115,36 @@ internal sealed class EcosysForm : Form
     private readonly InfoRow settingsMotionRow = new();
 
     private readonly Label localIdLabel = new();
+    private readonly BuildAttestation buildAttestation = BuildAttestation.Load();
+    private readonly UpdateSettings updateSettings = UpdateSettings.Load();
+    private readonly PeerSigningKeys peerSigningKeys = PeerSigningKeys.Open();
+    private readonly InfoRow ownBuildRow = new();
+    private readonly InfoRow peerIntegrityRow = new();
+    private readonly InfoRow officialClientsRow = new();
+    private readonly InfoRow autoUpdateRow = new();
+    private readonly InfoRow offlineVerifyRow = new();
+    private readonly RoundedButton officialClientsButton = RoundedButton.Secondary("Nur offizielle Clients zulassen", Glyph.ShieldCheck);
+    private readonly RoundedButton autoUpdateButton = RoundedButton.Secondary("Automatische Updates", Glyph.Sync);
+    private readonly RoundedButton updateCheckButton = RoundedButton.Secondary("Nach Updates suchen", Glyph.Sync);
+    private readonly RoundedButton offlineUpdateButton = RoundedButton.Secondary("Update aus Datei installieren", Glyph.Folder);
+    private readonly RoundedButton offlineVerifyButton = RoundedButton.Secondary("Datei offline prüfen", Glyph.ShieldCheck);
+    private readonly CalloutCard clientWarningCard = new();
+    private readonly Label peerIntegrityLabel = new();
+    private readonly System.Windows.Forms.Timer announceTimer = new() { Interval = 5000 };
+    private string? peerOfficialDeviceId;
+    private bool? peerIsOfficial;
+    private string? peerOfficialReason;
+    private string? peerSigningKey;
+    private bool announceSentForSession;
+    private string? announcedForPeerId;
+    private bool updateCheckRunning;
+    private readonly GlassPanel browserCard = new();
+    private readonly StatusPill browserPill = new();
+    private readonly Label browserStatus = new();
+    private readonly Label browserDeviceLabel = new();
+    private readonly Label browserInstruction = new();
+    private readonly RoundedButton sendToBrowserButton = RoundedButton.Primary("Datei an Browser senden", Glyph.Folder);
+    private bool browserAdvertisingStarted;
     private readonly RoundedButton settingsButton = RoundedButton.Secondary("Bluetooth-Einstellungen", Glyph.Settings);
     private readonly RoundedButton wlanButton = RoundedButton.Secondary("WLAN-Einstellungen", Glyph.Wlan);
     private readonly Label versionLabel = new();
@@ -197,7 +228,10 @@ internal sealed class EcosysForm : Form
             () => transport.CanSendSecurePayload,
             CanTransferFiles,
             FileTransferManager.DefaultQuarantineDirectory,
-            FileTransferManager.DefaultReceivedDirectory);
+            FileTransferManager.DefaultReceivedDirectory,
+            action => noiseIdentity is null
+                ? throw new InvalidOperationException("Die geschützte Geräteidentität ist nicht verfügbar.")
+                : noiseIdentity.WithPrivateKey(action));
         camera = new ContinuityCameraController(
             (payload, token) => transport.SendSecurePayloadAsync(payload, token),
             () => transport.CanSendSecurePayload,
@@ -227,6 +261,9 @@ internal sealed class EcosysForm : Form
         {
             UpdateMaximizedBounds();
             LayoutChrome();
+            if (updateSettings.AutomaticUpdates)
+                _ = CheckForUpdatesAsync(silent: true);
+            _ = EnsureBrowserAdvertisingAsync();
         };
         Resize += (_, _) => LayoutChrome();
         FormClosed += async (_, _) =>
@@ -435,6 +472,14 @@ internal sealed class EcosysForm : Form
         BuildHero();
         page.AddItem(hero, 16);
 
+        clientWarningCard.Visible = false;
+        clientWarningCard.Height = 0;
+        clientWarningCard.SetContent(
+            Glyph.ShieldCheck,
+            "Verbindung nicht verifiziert",
+            "Das verbundene Gerät ist kein offizieller, signierter Ecosys-Build.");
+        page.AddItem(clientWarningCard, 0);
+
         var metrics = new MetricRow(metricConnection, metricDevices, metricChannel);
         page.AddItem(metrics, 16);
         page.AddItem(BuildConnectionCard(), 16);
@@ -626,6 +671,8 @@ internal sealed class EcosysForm : Form
         nearbyCard.SetEmptyText(TransportKind.Network, "Noch nicht gesucht", "Tippe auf „Netzwerk“, um Ecosys-Geräte im selben WLAN zu suchen.");
         nearbyCard.SetCount(TransportKind.Bluetooth, "Noch nicht gesucht");
         nearbyCard.SetCount(TransportKind.Network, "Noch nicht gesucht");
+        browserCard.Visible = true;
+        page.AddItem(BuildBrowserCard(), 16);
         nearbyCard.Visible = deviceSearchVisible;
         page.AddItem(nearbyCard, 16);
         page.AddItem(peersCard, 16);
@@ -636,6 +683,207 @@ internal sealed class EcosysForm : Form
             "Verbinde beide Geräte mit demselben WLAN (schnell) oder aktiviere Bluetooth. Beim ersten Verbinden zeigt Ecosys einen Sicherheitscode.");
         page.AddItem(bluetoothHint, 0);
         return page;
+    }
+
+    private GlassPanel BuildBrowserCard()
+    {
+        browserCard.Height = 300;
+        browserCard.AccessibleName = "An Browser senden";
+
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Computer,
+            Size = new Size(44, 44),
+            Location = new Point(24, 22)
+        };
+        badge.SetTone(StatusTone.Success);
+
+        var title = NewCardLabel("An Browser senden", Theme.CardTitle, Theme.Ink, new Point(80, 22), new Size(280, 22));
+        var subtitle = NewCardLabel(
+            "Der Browser unter /web ist kein Ecosys-Gerät in der Liste: Er verbindet sich zu diesem PC, sobald du die Anleitung dort befolgst.",
+            Theme.BodySmall, Theme.Muted, new Point(80, 46), new Size(520, 34));
+        subtitle.AutoEllipsis = false;
+
+        browserPill.ShowDot = true;
+        browserPill.SetState("WARTET AUF BROWSER", StatusTone.Warning);
+        browserPill.AccessibleDescription = "Zeigt den Zustand der Browser-Verbindung.";
+
+        browserDeviceLabel.Font = Theme.BodyStrong;
+        browserDeviceLabel.ForeColor = Theme.Ink;
+        browserDeviceLabel.BackColor = Color.Transparent;
+        browserDeviceLabel.AutoSize = false;
+        browserDeviceLabel.AutoEllipsis = true;
+        browserDeviceLabel.UseMnemonic = false;
+        browserDeviceLabel.Location = new Point(24, 96);
+        browserDeviceLabel.Size = new Size(600, 22);
+        browserDeviceLabel.Text = $"Gerät in der Browser-Auswahl: Ecosys ({SafeDeviceName()})";
+
+        browserInstruction.Font = Theme.BodySmall;
+        browserInstruction.ForeColor = Theme.Muted;
+        browserInstruction.BackColor = Color.Transparent;
+        browserInstruction.AutoSize = false;
+        browserInstruction.AutoEllipsis = false;
+        browserInstruction.UseMnemonic = false;
+        browserInstruction.Location = new Point(24, 126);
+        browserInstruction.Size = new Size(700, 92);
+        browserInstruction.Text =
+            "1. Öffne in Chrome oder Edge auf einem Gerät mit Bluetooth https://ecosys.devs.surf/web/ .\n" +
+            "2. Wähle dort „Empfangen“ und dann dieses Gerät „Ecosys“ im Bluetooth-Dialog aus.\n" +
+            "3. Vergleiche den achtstelligen SAS-Code auf beiden Seiten und bestätige ihn auf beiden Geräten.\n" +
+            "4. Wähle hier „Datei an Browser senden“ – der Browser muss jede Datei zuerst annehmen.";
+
+        browserStatus.Font = Theme.BodySmall;
+        browserStatus.ForeColor = Theme.Muted;
+        browserStatus.BackColor = Color.Transparent;
+        browserStatus.AutoSize = false;
+        browserStatus.AutoEllipsis = true;
+        browserStatus.UseMnemonic = false;
+        browserStatus.Location = new Point(24, 230);
+        browserStatus.Size = new Size(600, 22);
+        browserStatus.Text = "Noch kein Browser verbunden. Ecosys ist im Bluetooth sichtbar.";
+
+        sendToBrowserButton.Size = new Size(230, 40);
+        sendToBrowserButton.Enabled = false;
+        sendToBrowserButton.AccessibleName = "Datei an Browser senden";
+        sendToBrowserButton.AccessibleDescription = "Öffnet die Dateiauswahl und sendet die Datei verschlüsselt an den bereits verbundenen Browser, der sie zuerst annehmen muss.";
+        sendToBrowserButton.Location = new Point(24, 256);
+
+        browserCard.Controls.Add(badge);
+        browserCard.Controls.Add(title);
+        browserCard.Controls.Add(subtitle);
+        browserCard.Controls.Add(browserPill);
+        browserCard.Controls.Add(browserDeviceLabel);
+        browserCard.Controls.Add(browserInstruction);
+        browserCard.Controls.Add(browserStatus);
+        browserCard.Controls.Add(sendToBrowserButton);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, browserCard.ClientSize.Width);
+            browserPill.Location = new Point(Math.Max(24, width - 24 - browserPill.Width), 26);
+            var headerWidth = Math.Max(160, width - 80 - 24 - browserPill.Width - 16);
+            subtitle.Width = headerWidth;
+            var contentWidth = Math.Max(200, width - 48);
+            browserDeviceLabel.Width = contentWidth;
+            browserInstruction.Width = contentWidth;
+            browserStatus.Width = contentWidth;
+            browserCard.Height = sendToBrowserButton.Bottom + 20;
+        }
+
+        browserCard.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return browserCard;
+    }
+
+    private static bool IsBrowserPlatform(string? platform)
+    {
+        var key = (platform ?? string.Empty).Trim().ToLowerInvariant();
+        return key is "web" or "browser";
+    }
+
+    private bool BrowserConnected =>
+        transport.CanSendSecurePayload && IsBrowserPlatform(ConnectedPlatformKey ?? connectedPlatform);
+
+    private IReadOnlyList<KnownPeer> NormalKnownPeers =>
+        peers.List.Where(peer => !IsBrowserPlatform(peer.Platform)).ToList();
+
+    private async Task EnsureBrowserAdvertisingAsync()
+    {
+        if (browserAdvertisingStarted || disposed)
+            return;
+        browserAdvertisingStarted = true;
+        try
+        {
+            await transport.EnsureBleAdvertisingAsync(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            browserAdvertisingStarted = false;
+            if (IsUiAlive)
+            {
+                AddLog($"Browser-Bluetooth konnte nicht gestartet werden: {ex.Message}");
+                SetStatus("Browser-Bluetooth konnte nicht gestartet werden");
+            }
+            return;
+        }
+        if (IsUiAlive)
+            UpdateBrowserCard();
+    }
+
+    private void UpdateBrowserCard()
+    {
+        if (!IsUiAlive)
+            return;
+        var secure = transport.CanSendSecurePayload;
+        var browser = BrowserConnected;
+        if (browser)
+        {
+            browserPill.SetState("BROWSER VERBUNDEN", StatusTone.Success);
+            var name = string.IsNullOrWhiteSpace(connectedName) ? "Browser" : connectedName;
+            browserStatus.Text = $"Sicher mit {name} verbunden. Wähle eine Datei bis 100 MB; der Browser muss sie zuerst annehmen.";
+        }
+        else if (transport.IsConnected && !secure)
+        {
+            browserPill.SetState("SAS BESTÄTIGEN", StatusTone.Warning);
+            browserStatus.Text = "Ein Gerät baut die Verbindung auf. Vergleiche den SAS-Code auf beiden Seiten und bestätige ihn.";
+        }
+        else if (secure)
+        {
+            browserPill.SetState("ANDERES GERÄT VERBUNDEN", StatusTone.Neutral);
+            browserStatus.Text = $"Die sichere Verbindung gehört zu {connectedName ?? "einem anderen Gerät"}, nicht zu einem Browser.";
+        }
+        else
+        {
+            browserPill.SetState("WARTET AUF BROWSER", StatusTone.Warning);
+            browserStatus.Text = "Noch kein Browser verbunden. Ecosys ist im Bluetooth sichtbar.";
+        }
+        var canSend = browser && CanTransferFiles() && fileTransfers?.CanStartSend == true;
+        sendToBrowserButton.Enabled = canSend;
+        toolTip.SetToolTip(sendToBrowserButton, browser
+            ? "Öffnet die Dateiauswahl und sendet verschlüsselt an den Browser."
+            : "Erst muss sich ein Browser über die /web-Seite sicher verbinden und der SAS-Code bestätigt werden.");
+        browserDeviceLabel.Text = $"Gerät in der Browser-Auswahl: Ecosys ({SafeDeviceName()})";
+    }
+
+    private async Task SendFileToBrowserAsync()
+    {
+        if (disposed || !IsUiAlive || fileTransfers is null || noiseIdentity is null)
+            return;
+        if (!BrowserConnected)
+        {
+            SetStatus("Kein Browser sicher verbunden");
+            AddLog("Dateiversand an Browser abgebrochen: kein Browser sicher verbunden");
+            return;
+        }
+        if (!CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            SetStatus("Sichere Dateiübertragung ist nicht verfügbar");
+            AddLog("Dateiversand an Browser abgebrochen: sichere Übertragung nicht verfügbar");
+            return;
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Datei an Browser senden",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Alle Dateien (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        if (!BrowserConnected || !CanTransferFiles() || !fileTransfers.CanStartSend)
+        {
+            SetStatus("Browser-Verbindung ist nicht mehr verfügbar");
+            AddLog("Dateiversand an Browser abgebrochen: Verbindung nicht mehr verfügbar");
+            return;
+        }
+        SetStatus("Datei wird an Browser gesendet …");
+        AddLog($"Datei an Browser ausgewählt: {Path.GetFileName(dialog.FileName)}");
+        await fileTransfers.StartSendAsync(dialog.FileName);
     }
 
     private ScrollPage BuildClipboardPage()
@@ -1275,9 +1523,10 @@ internal sealed class EcosysForm : Form
             protection,
             sas,
             dpapi,
-            noCloud), 16);
+            noCloud,
+            peerIntegrityRow), 16);
 
-        var coreCard = new GlassPanel { Height = 118 };
+        var coreCard = new GlassPanel { Height = 168 };
         var coreTitle = new Label
         {
             Text = "Sicherheitskern",
@@ -1295,11 +1544,23 @@ internal sealed class EcosysForm : Form
         noiseSecurityDetail.AutoEllipsis = true;
         noiseSecurityDetail.Location = new Point(24, 46);
         noiseSecurityDetail.Size = new Size(600, 52);
+        peerIntegrityLabel.Text = string.Empty;
+        peerIntegrityLabel.Font = Theme.BodySmall;
+        peerIntegrityLabel.ForeColor = Theme.Warning;
+        peerIntegrityLabel.BackColor = Color.Transparent;
+        peerIntegrityLabel.AutoSize = false;
+        peerIntegrityLabel.AutoEllipsis = false;
+        peerIntegrityLabel.Location = new Point(24, 100);
+        peerIntegrityLabel.Size = new Size(600, 52);
+        peerIntegrityLabel.TabStop = false;
+
         coreCard.Controls.Add(coreTitle);
         coreCard.Controls.Add(noiseSecurityDetail);
+        coreCard.Controls.Add(peerIntegrityLabel);
         coreCard.Resize += (_, _) =>
         {
             noiseSecurityDetail.Width = Math.Max(200, coreCard.ClientSize.Width - 48);
+            peerIntegrityLabel.Width = Math.Max(200, coreCard.ClientSize.Width - 48);
         };
         page.AddItem(coreCard, 0);
         return page;
@@ -1314,6 +1575,7 @@ internal sealed class EcosysForm : Form
             "Gerät, Sicherheit und Darstellung – klar gruppiert und ohne versteckte Schalter."), 16);
 
         page.AddItem(BuildIdentityCard(), 16);
+        page.AddItem(BuildClientIntegrityCard(), 16);
 
         var keyRow = new InfoRow();
         keyRow.SetContent(
@@ -1388,6 +1650,95 @@ internal sealed class EcosysForm : Form
         versionLabel.Height = 24;
         page.AddItem(versionLabel, 0);
         return page;
+    }
+
+    private GlassPanel BuildClientIntegrityCard()
+    {
+        var card = new GlassPanel { Height = 500 };
+        var title = NewCardLabel("Build-Schutz & Updates", Theme.CardTitle, Theme.Ink, new Point(24, 18), new Size(400, 24));
+        var subtitle = NewCardLabel(
+            "Signierte Builds, signierte Dateien und Updates – lokal geprüft mit dem Projekt-Schlüssel.",
+            Theme.BodySmall, Theme.Muted, new Point(24, 44), new Size(600, 20));
+
+        ownBuildRow.SetContent(
+            "Build-Ausweis",
+            Glyph.ShieldCheck,
+            "Wird geprüft …",
+            "Unbekannt",
+            StatusTone.Neutral,
+            false);
+        officialClientsRow.SetContent(
+            "Nur offizielle Clients zulassen",
+            Glyph.ShieldCheck,
+            "Lehnt Verbindungen zu unsignierten oder fremden Clients ab.",
+            updateSettings.RequireOfficialClients ? "An" : "Aus",
+            updateSettings.RequireOfficialClients ? StatusTone.Success : StatusTone.Neutral,
+            false);
+        autoUpdateRow.SetContent(
+            "Automatische Updates",
+            Glyph.Sync,
+            "Prüft beim Start GitHub Releases und installiert nur signierte Pakete.",
+            updateSettings.AutomaticUpdates ? "An" : "Aus",
+            updateSettings.AutomaticUpdates ? StatusTone.Success : StatusTone.Neutral,
+            false);
+        offlineVerifyRow.SetContent(
+            "Offline-Prüfung",
+            Glyph.Folder,
+            "Prüft Dateien mit dem gespeicherten Geräteschlüssel (z. B. von USB).",
+            "Bereit",
+            StatusTone.Neutral,
+            false);
+
+        var rowsTop = 76;
+        ownBuildRow.SetBounds(24, rowsTop, 600, InfoRow.RowHeight);
+        officialClientsRow.SetBounds(24, rowsTop + InfoRow.RowHeight, 600, InfoRow.RowHeight);
+        autoUpdateRow.SetBounds(24, rowsTop + InfoRow.RowHeight * 2, 600, InfoRow.RowHeight);
+        offlineVerifyRow.SetBounds(24, rowsTop + InfoRow.RowHeight * 3, 600, InfoRow.RowHeight);
+
+        var buttonsTop = rowsTop + InfoRow.RowHeight * 4 + 14;
+        officialClientsButton.Size = new Size(280, 40);
+        officialClientsButton.AccessibleDescription = "Wenn aktiv, werden Verbindungen zu unsignierten oder fremden Clients abgelehnt.";
+        autoUpdateButton.Size = new Size(240, 40);
+        autoUpdateButton.AccessibleDescription = "Schaltet die automatische Update-Prüfung beim Start ein oder aus.";
+        updateCheckButton.Size = new Size(220, 40);
+        updateCheckButton.AccessibleDescription = "Prüft GitHub Releases auf eine signierte neue Version.";
+        offlineUpdateButton.Size = new Size(280, 40);
+        offlineUpdateButton.AccessibleDescription = "Installiert ein signiertes Update aus einer Datei oder einem USB-Stick.";
+        offlineVerifyButton.Size = new Size(220, 40);
+        offlineVerifyButton.AccessibleDescription = "Prüft eine Datei und ihr Manifest offline gegen bekannte Geräteschlüssel.";
+
+        card.Controls.Add(title);
+        card.Controls.Add(subtitle);
+        card.Controls.Add(ownBuildRow);
+        card.Controls.Add(officialClientsRow);
+        card.Controls.Add(autoUpdateRow);
+        card.Controls.Add(offlineVerifyRow);
+        card.Controls.Add(officialClientsButton);
+        card.Controls.Add(autoUpdateButton);
+        card.Controls.Add(updateCheckButton);
+        card.Controls.Add(offlineUpdateButton);
+        card.Controls.Add(offlineVerifyButton);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, card.ClientSize.Width);
+            title.Width = Math.Max(160, width - 48);
+            subtitle.Width = Math.Max(160, width - 48);
+            foreach (var row in new[] { ownBuildRow, officialClientsRow, autoUpdateRow, offlineVerifyRow })
+                row.SetBounds(24, row.Top, Math.Max(200, width - 48), InfoRow.RowHeight);
+            var top = buttonsTop;
+            officialClientsButton.Location = new Point(24, top);
+            autoUpdateButton.Location = new Point(officialClientsButton.Right + 12, top);
+            top += 50;
+            updateCheckButton.Location = new Point(24, top);
+            offlineUpdateButton.Location = new Point(updateCheckButton.Right + 12, top);
+            offlineVerifyButton.Location = new Point(offlineUpdateButton.Right + 12, top);
+            card.Height = top + 64;
+        }
+
+        card.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        return card;
     }
 
     private GlassPanel BuildIdentityCard()
@@ -1731,6 +2082,8 @@ internal sealed class EcosysForm : Form
     {
         if (!pages.TryGetValue(page, out var target))
             return;
+        if (page == PageId.Devices && !disposed)
+            _ = EnsureBrowserAdvertisingAsync();
 
         CloseDeviceSwitcher();
         activePage = page;
@@ -1763,6 +2116,14 @@ internal sealed class EcosysForm : Form
         transport.StatusChanged += (_, message) => SetStatus(message);
         transport.DevicesChanged += (_, result) => ShowDevices(result.Path, result.Devices);
         transport.MessageReceived += (_, message) => OnMessage(message);
+        transport.Authenticated += (_, _) => OnSessionAuthenticated();
+        transport.Disconnected += (_, _) => OnSessionDisconnected();
+        announceTimer.Tick += async (_, _) => await OnAnnounceTimeoutAsync();
+        officialClientsButton.Click += (_, _) => ToggleRequireOfficialClients();
+        autoUpdateButton.Click += (_, _) => ToggleAutomaticUpdates();
+        updateCheckButton.Click += async (_, _) => await CheckForUpdatesAsync(silent: false);
+        offlineUpdateButton.Click += (_, _) => InstallOfflineUpdate();
+        offlineVerifyButton.Click += (_, _) => VerifyOfflineFile();
 
         if (fileTransfers is not null)
         {
@@ -1777,6 +2138,7 @@ internal sealed class EcosysForm : Form
             };
             chooseFileButton.Click += async (_, _) => await ChooseFileAsync();
         }
+        sendToBrowserButton.Click += async (_, _) => await SendFileToBrowserAsync();
 
         nfcSendButton.Click += async (_, _) => await SendFileViaNfcAsync();
 
@@ -2171,7 +2533,7 @@ internal sealed class EcosysForm : Form
         foreach (var device in networkDevices)
             AddDiscoveredChoice(choices, seen, device, TransportKind.Network);
 
-        foreach (var peer in peers.List)
+        foreach (var peer in NormalKnownPeers)
         {
             if (!seen.Add(peer.Id))
                 continue;
@@ -2249,6 +2611,14 @@ internal sealed class EcosysForm : Form
             fileTransfers?.OnSessionEnded();
         fileChannelWasReady = channelReady;
 
+        var authenticatedPeerId = transport.AuthenticatedPeerDeviceId;
+        if (channelReady && authenticatedPeerId is not null &&
+            !string.Equals(announcedForPeerId, authenticatedPeerId, StringComparison.Ordinal))
+        {
+            announcedForPeerId = authenticatedPeerId;
+            _ = SendDeviceAnnounceAsync();
+        }
+
         if (clipboardSessionReady != channelReady)
         {
             clipboardSessionReady = channelReady;
@@ -2274,6 +2644,8 @@ internal sealed class EcosysForm : Form
         UpdateFeatureUi();
         UpdateChannelPill();
         RefreshFileTransferUi();
+        UpdatePeerIntegrityUi();
+        UpdateBrowserCard();
         UpdateDeviceBar();
         RefreshDeviceSwitcherIfOpen();
         LayoutStatusBar();
@@ -3388,6 +3760,499 @@ internal sealed class EcosysForm : Form
         }
     }
 
+    // -------------------------------------------------- client integrity & updates
+
+    private void OnSessionAuthenticated()
+    {
+        if (!IsUiAlive)
+            return;
+        PostToUi(() =>
+        {
+            var peerId = transport.AuthenticatedPeerDeviceId;
+            if (!string.Equals(peerOfficialDeviceId, peerId, StringComparison.Ordinal))
+                ResetPeerIntegrity(peerId);
+            announceTimer.Stop();
+            announceTimer.Start();
+            UpdatePeerIntegrityUi();
+            UpdateAllState();
+        });
+    }
+
+    private void OnSessionDisconnected()
+    {
+        if (!IsUiAlive)
+            return;
+        PostToUi(() =>
+        {
+            ResetPeerIntegrity(null);
+            announceTimer.Stop();
+            UpdatePeerIntegrityUi();
+        });
+    }
+
+    private void ResetPeerIntegrity(string? peerDeviceId)
+    {
+        peerOfficialDeviceId = peerDeviceId;
+        peerIsOfficial = null;
+        peerOfficialReason = null;
+        peerSigningKey = null;
+        announceSentForSession = false;
+        announcedForPeerId = null;
+    }
+
+    private async Task SendDeviceAnnounceAsync()
+    {
+        if (noiseIdentity is null || !transport.CanSendSecurePayload || announceSentForSession)
+            return;
+        var identity = noiseIdentity;
+        announceSentForSession = true;
+        byte[]? envelope = null;
+        try
+        {
+            var claim = buildAttestation.IsOfficial
+                ? new NativeNoise.BuildClaim(buildAttestation.Version, buildAttestation.ArtifactSha256, buildAttestation.Signature)
+                : null;
+            var deviceName = SafeDeviceName();
+            var messageId = Guid.NewGuid().ToString("N");
+            var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            envelope = identity.WithPrivateKey(privateKey => NativeNoise.EncodeDeviceAnnounce(
+                identity.PublicKey, privateKey, messageId, timestamp, deviceName, "windows", claim));
+            await transport.SendSecurePayloadAsync(envelope, lifetime.Token);
+            if (IsUiAlive)
+                AddLog(buildAttestation.IsOfficial
+                    ? $"Build-Ausweis gesendet (offiziell, Version {buildAttestation.Version})"
+                    : "Build-Ausweis gesendet (inoffizieller Build)");
+        }
+        catch (Exception error) when (error is InvalidOperationException or InvalidDataException or CryptographicException or IOException or ObjectDisposedException)
+        {
+            if (IsUiAlive)
+                AddLog($"Build-Ausweis konnte nicht gesendet werden: {error.Message}");
+        }
+        finally
+        {
+            if (envelope is not null)
+                CryptographicOperations.ZeroMemory(envelope);
+        }
+    }
+
+    private static string SafeDeviceName()
+    {
+        var name = Environment.MachineName;
+        if (string.IsNullOrWhiteSpace(name))
+            return "Ecosys-Windows";
+        return name.Length > 32 ? name[..32] : name;
+    }
+
+    private async Task OnAnnounceTimeoutAsync()
+    {
+        announceTimer.Stop();
+        if (!IsUiAlive || !transport.CanSendSecurePayload || peerIsOfficial is not null)
+            return;
+        MarkUnannouncedPeer(transport.AuthenticatedPeerDeviceId);
+        if (!updateSettings.RequireOfficialClients)
+            return;
+        const string reason = "Kein gültiger Build-Ausweis erhalten – Verbindung abgelehnt, weil nur offizielle Clients zugelassen sind.";
+        AddLog(reason);
+        SetStatus("Verbindung abgelehnt: kein offizieller Client");
+        NoticeDialog.Show(this, "Client-Prüfung", "Verbindung abgelehnt", reason, null, NoticeKind.Warning);
+        await DisconnectAsync();
+    }
+
+    private void HandlePeerAnnounce(
+        string? deviceId, string deviceName, string platform, string signingKey,
+        bool officialValid, string reason)
+    {
+        if (string.IsNullOrEmpty(deviceId))
+            return;
+        if (!PeerSigningKeys.IsDeviceId(deviceId) || !PeerSigningKeys.IsHex(signingKey, 32))
+        {
+            officialValid = false;
+            reason = "Ungültiger Geräteschlüssel im Build-Ausweis";
+        }
+        else
+        {
+            var bind = peerSigningKeys.Bind(deviceId, signingKey);
+            if (bind is SigningKeyBindResult.Changed or SigningKeyBindResult.Invalid)
+            {
+                officialValid = false;
+                reason = bind == SigningKeyBindResult.Changed
+                    ? "Geräteschlüssel hat sich geändert – mögliche Manipulation"
+                    : "Geräteschlüssel konnte nicht gespeichert werden";
+            }
+            else
+            {
+                peerSigningKey = signingKey;
+            }
+        }
+
+        peerOfficialDeviceId = deviceId;
+        peerIsOfficial = officialValid;
+        peerOfficialReason = officialValid ? reason : reason;
+        connectedName = deviceName;
+        connectedPlatform = platform;
+        if (IsUiAlive)
+        {
+            connectionTitle.Text = deviceName;
+            connectionDetail.Text = officialValid
+                ? $"{deviceName} ({platform}) · {reason}"
+                : $"{deviceName} ({platform}) · Kein offizieller Build – nicht verifiziert";
+            AddLog(officialValid
+                ? $"Client-Prüfung: {deviceName} ({platform}) ist ein offizieller Build ({reason})"
+                : $"WARNUNG: {deviceName} ({platform}) ist kein offizieller Build: {reason}");
+            SetStatus(officialValid
+                ? $"{deviceName} ist als offizieller Client bestätigt"
+                : $"Warnung: {deviceName} ist kein offizieller Ecosys-Build");
+        }
+
+        announceTimer.Stop();
+
+        UpdatePeerIntegrityUi();
+
+        if (!officialValid && updateSettings.RequireOfficialClients)
+        {
+            var message = $"Verbindung abgelehnt: {deviceName} ist kein offizieller, signierter Ecosys-Client ({reason}).";
+            AddLog(message);
+            SetStatus("Verbindung abgelehnt: kein offizieller Client");
+            if (IsUiAlive)
+            {
+                NoticeDialog.Show(this, "Client-Prüfung", "Nur offizielle Clients zugelassen", message, null, NoticeKind.Warning);
+                _ = DisconnectAsync();
+            }
+        }
+    }
+
+    /// <summary>A peer that never announced itself is treated as an unknown/foreign client.</summary>
+    private void MarkUnannouncedPeer(string? deviceId)
+    {
+        var name = connectedName ?? "Das verbundene Gerät";
+        var reason = deviceId is null
+            ? "Absender unbekannt"
+            : "Kein Build-Ausweis empfangen (älterer oder fremder Client)";
+        peerIsOfficial = false;
+        peerOfficialReason = reason;
+        if (IsUiAlive)
+        {
+            AddLog($"WARNUNG: {name} hat keinen Build-Ausweis gesendet: {reason}");
+            SetStatus($"Warnung: {name} ist kein verifizierter offizieller Client");
+        }
+        UpdatePeerIntegrityUi();
+    }
+
+    private string? VerifyIncomingOfferSignature(
+        string? deviceId, string transferId, string fileName, ulong size, uint chunks,
+        string sha256, string signer, string signature)
+    {
+        if (string.IsNullOrEmpty(deviceId))
+            return "Datei abgelehnt: Absender konnte nicht authentifiziert werden.";
+        if (string.IsNullOrEmpty(signer) || string.IsNullOrEmpty(signature))
+            return "Datei abgelehnt: Signatur der SHA-256-Prüfsumme fehlt – möglicherweise beschädigt oder manipuliert.";
+        if (!NativeNoise.VerifyFileSignature(signer, transferId, fileName, size, chunks, sha256, signature))
+            return "Datei abgelehnt: Signatur der SHA-256-Prüfsumme ist ungültig – die Datei ist möglicherweise beschädigt oder manipuliert.";
+        var bound = peerSigningKey;
+        if (bound is null && !peerSigningKeys.TryGet(deviceId, out bound))
+            return "Datei abgelehnt: Der Geräteschlüssel des Absenders wurde noch nicht bestätigt.";
+        if (!string.Equals(bound, signer, StringComparison.Ordinal))
+            return "Datei abgelehnt: Die Prüfsumme ist nicht an den Geräteschlüssel dieses Geräts gebunden – möglicherweise manipuliert.";
+        return null;
+    }
+
+    private void UpdatePeerIntegrityUi()
+    {
+        if (!IsUiAlive)
+            return;
+        var connected = transport.CanSendSecurePayload && peerOfficialDeviceId is not null;
+        if (connected && peerOfficialDeviceId is not null &&
+            !string.Equals(peerOfficialDeviceId, transport.AuthenticatedPeerDeviceId, StringComparison.Ordinal))
+        {
+            peerIsOfficial = null;
+            peerOfficialReason = null;
+        }
+
+        string detail;
+        string trailing;
+        StatusTone tone;
+        if (!connected)
+        {
+            detail = "Beim Verbinden tauschen beide Seiten einen signierten Build-Ausweis aus.";
+            trailing = "—";
+            tone = StatusTone.Neutral;
+        }
+        else if (peerIsOfficial == true)
+        {
+            detail = $"Offizieller, mit dem Projekt-Schlüssel signierter Build ({peerOfficialReason}).";
+            trailing = "Offiziell";
+            tone = StatusTone.Success;
+        }
+        else if (peerIsOfficial == false)
+        {
+            detail = $"Kein offizieller Ecosys-Build: {peerOfficialReason}. Die Verbindung ist nicht verifiziert.";
+            trailing = "Nicht offiziell";
+            tone = StatusTone.Error;
+        }
+        else
+        {
+            detail = "Build-Ausweis des verbundenen Geräts wird geprüft …";
+            trailing = "Wird geprüft";
+            tone = StatusTone.Warning;
+        }
+
+        peerIntegrityRow.SetContent("Client-Prüfung", Glyph.ShieldCheck, detail, trailing, tone, true);
+        var warning = connected && peerIsOfficial != true;
+        clientWarningCard.Visible = warning;
+        clientWarningCard.Height = warning ? 78 : 0;
+        clientWarningCard.SetContent(
+            Glyph.ShieldCheck,
+            peerIsOfficial == false ? "Verbindung nicht verifiziert" : "Client wird geprüft",
+            peerIsOfficial == false
+                ? $"Kein offizieller Ecosys-Build: {peerOfficialReason}"
+                : "Der Build-Ausweis des verbundenen Geräts wird noch geprüft.");
+        peerIntegrityLabel.Text = !connected
+            ? string.Empty
+            : peerIsOfficial == true
+                ? $"Offizieller Client: {peerOfficialReason}"
+                : $"Warnung: Kein offizieller Ecosys-Build – {peerOfficialReason}. Die Verbindung ist nicht verifiziert.";
+        peerIntegrityLabel.ForeColor = peerIsOfficial == true ? Theme.Accent : Theme.Warning;
+
+        ownBuildRow.SetContent(
+            "Build-Ausweis",
+            Glyph.ShieldCheck,
+            buildAttestation.IsOfficial
+                ? $"Dieser Build ist offiziell signiert (Version {buildAttestation.Version})."
+                : $"Inoffizieller Build: {buildAttestation.Reason}",
+            buildAttestation.IsOfficial ? "Offiziell" : "Inoffiziell",
+            buildAttestation.IsOfficial ? StatusTone.Success : StatusTone.Warning,
+            false);
+        officialClientsRow.SetContent(
+            "Nur offizielle Clients zulassen",
+            Glyph.ShieldCheck,
+            updateSettings.RequireOfficialClients
+                ? "Unsignierte oder fremde Clients werden abgelehnt."
+                : "Warnung bei unsignierten oder fremden Clients; Verbindung bleibt erlaubt.",
+            updateSettings.RequireOfficialClients ? "An" : "Aus",
+            updateSettings.RequireOfficialClients ? StatusTone.Success : StatusTone.Neutral,
+            false);
+        autoUpdateRow.SetContent(
+            "Automatische Updates",
+            Glyph.Sync,
+            updateSettings.AutomaticUpdates
+                ? "Prüft beim Start GitHub Releases und installiert nur signierte Pakete."
+                : "Update-Kanal ist ausgeschaltet; manuelle Prüfung bleibt möglich.",
+            updateSettings.AutomaticUpdates ? "An" : "Aus",
+            updateSettings.AutomaticUpdates ? StatusTone.Success : StatusTone.Neutral,
+            false);
+        officialClientsButton.Text = updateSettings.RequireOfficialClients
+            ? "Nur offizielle Clients: An"
+            : "Nur offizielle Clients zulassen";
+        autoUpdateButton.Text = updateSettings.AutomaticUpdates
+            ? "Automatische Updates: An"
+            : "Automatische Updates: Aus";
+        if (pages.TryGetValue(PageId.Dashboard, out var dashboard))
+            dashboard.Relayout();
+    }
+
+    private void ToggleRequireOfficialClients()
+    {
+        updateSettings.RequireOfficialClients = !updateSettings.RequireOfficialClients;
+        if (!updateSettings.Save())
+            AddLog("Einstellung konnte nicht gespeichert werden");
+        AddLog(updateSettings.RequireOfficialClients
+            ? "Nur offizielle Clients zulassen aktiviert"
+            : "Nur offizielle Clients zulassen deaktiviert");
+        UpdatePeerIntegrityUi();
+        if (updateSettings.RequireOfficialClients && transport.CanSendSecurePayload && peerIsOfficial != true)
+        {
+            announceTimer.Stop();
+            if (peerIsOfficial == false)
+            {
+                var reason = peerOfficialReason ?? "Kein offizieller Build-Ausweis";
+                AddLog($"Verbindung wird wegen nicht-offiziellem Client getrennt: {reason}");
+                _ = DisconnectAsync();
+            }
+            else
+            {
+                announceTimer.Start();
+            }
+        }
+    }
+
+    private void ToggleAutomaticUpdates()
+    {
+        updateSettings.AutomaticUpdates = !updateSettings.AutomaticUpdates;
+        if (!updateSettings.Save())
+            AddLog("Einstellung konnte nicht gespeichert werden");
+        AddLog(updateSettings.AutomaticUpdates
+            ? "Automatische Updates aktiviert"
+            : "Automatische Updates deaktiviert");
+        UpdatePeerIntegrityUi();
+    }
+
+    private async Task CheckForUpdatesAsync(bool silent)
+    {
+        if (updateCheckRunning || !IsUiAlive)
+            return;
+        updateCheckRunning = true;
+        try
+        {
+            if (!silent)
+                SetStatus("Suche nach Updates …");
+            var result = await new UpdateService().CheckAndInstallAsync(buildAttestation.Version, lifetime.Token).ConfigureAwait(true);
+            if (!IsUiAlive)
+                return;
+            AddLog(result.Message);
+            if (!silent || result.UpdateStarted)
+                SetStatus(result.Message);
+            if (!silent)
+            {
+                NoticeDialog.Show(
+                    this,
+                    "Updates",
+                    result.UpdateStarted ? "Update wird installiert" : "Update-Prüfung",
+                    result.Message,
+                    result.UpdateStarted ? "Ecosys beendet sich, ersetzt die Dateien und startet neu." : null,
+                    result.UpdateStarted ? NoticeKind.Info : NoticeKind.Warning);
+            }
+            if (result.RequiresExit)
+                Close();
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or DllNotFoundException or System.Net.Http.HttpRequestException)
+        {
+            if (IsUiAlive)
+            {
+                AddLog($"Update-Prüfung fehlgeschlagen: {error.Message}");
+                if (!silent)
+                    NoticeDialog.Show(this, "Updates", "Update-Prüfung fehlgeschlagen", error.Message, null, NoticeKind.Warning);
+            }
+        }
+        finally
+        {
+            updateCheckRunning = false;
+        }
+    }
+
+    private void InstallOfflineUpdate()
+    {
+        if (!IsUiAlive)
+            return;
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Signiertes Update auswählen (ecosys-update.json oder ZIP)",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Ecosys Update (ecosys-update.json, *.zip)|ecosys-update.json;*.zip|Alle Dateien (*.*)|*.*"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        var result = UpdateService.InstallFromOfflineFile(dialog.FileName, buildAttestation.Version);
+        AddLog(result.Message);
+        SetStatus(result.Message);
+        NoticeDialog.Show(
+            this,
+            "Offline-Update",
+            result.UpdateStarted ? "Update wird installiert" : "Offline-Update",
+            result.Message,
+            result.UpdateStarted
+                ? "Signatur und SHA-256 wurden geprüft. Ecosys beendet sich und startet mit der neuen Version neu."
+                : "Es wurde nichts installiert, wenn Signatur oder Prüfsumme nicht stimmen.",
+            result.UpdateStarted ? NoticeKind.Info : NoticeKind.Warning);
+        if (result.RequiresExit)
+            Close();
+    }
+
+    private void VerifyOfflineFile()
+    {
+        if (!IsUiAlive)
+            return;
+        using var fileDialog = new OpenFileDialog
+        {
+            Title = "Zu prüfende Datei auswählen",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Alle Dateien (*.*)|*.*"
+        };
+        if (fileDialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        using var manifestDialog = new OpenFileDialog
+        {
+            Title = "Signiertes Datei-Manifest auswählen (.json)",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "Ecosys Datei-Manifest (*.json)|*.json|Alle Dateien (*.*)|*.*"
+        };
+        if (manifestDialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        string title;
+        string message;
+        string? detail = null;
+        NoticeKind kind;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(manifestDialog.FileName));
+            var root = document.RootElement;
+            string Text(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? string.Empty : string.Empty;
+            ulong Number(string name) => root.TryGetProperty(name, out var value) && value.TryGetUInt64(out var parsed) ? parsed : 0;
+            if (!string.Equals(Text("format"), "ecosys-file-manifest/1", StringComparison.Ordinal))
+                throw new InvalidDataException("Unbekanntes Manifest-Format.");
+            var transferId = Text("transferId");
+            var fileName = Text("fileName");
+            var size = Number("size");
+            var chunks = (uint)Math.Min(uint.MaxValue, Number("chunks"));
+            var sha256 = Text("sha256");
+            var senderDeviceId = Text("senderDeviceId");
+            var signer = Text("signer");
+            var signature = Text("signature");
+            if (!NativeNoise.VerifyFileSignature(signer, transferId, fileName, size, chunks, sha256, signature))
+            {
+                title = "Manifest-Signatur ungültig";
+                message = "Das Datei-Manifest ist nicht gültig signiert. Die Datei ist möglicherweise beschädigt oder manipuliert.";
+                kind = NoticeKind.Error;
+            }
+            else if (!peerSigningKeys.TryGet(senderDeviceId, out var knownKey) ||
+                     !string.Equals(knownKey, signer, StringComparison.Ordinal))
+            {
+                title = "Unbekanntes Gerät";
+                message = "Der Absender oder sein Geräteschlüssel ist nicht bekannt. Offline werden nur Dateien bekannter, gekoppelter Geräte geprüft.";
+                kind = NoticeKind.Warning;
+            }
+            else
+            {
+                var bytes = File.ReadAllBytes(fileDialog.FileName);
+                var actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+                if ((ulong)bytes.LongLength != size || !string.Equals(actual, sha256, StringComparison.Ordinal))
+                {
+                    title = "Datei beschädigt oder manipuliert";
+                    message = "Die SHA-256-Prüfsumme der Datei weicht von der signierten Prüfsumme ab.";
+                    detail = $"Erwartet: {sha256}";
+                    kind = NoticeKind.Error;
+                }
+                else
+                {
+                    title = "Datei gültig";
+                    message = $"Signatur und SHA-256 passen zum bekannten Gerät {senderDeviceId}.";
+                    detail = $"SHA-256: {actual}";
+                    kind = NoticeKind.Info;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or CryptographicException or InvalidOperationException or DllNotFoundException)
+        {
+            title = "Offline-Prüfung fehlgeschlagen";
+            message = error.Message;
+            kind = NoticeKind.Error;
+        }
+
+        offlineVerifyRow.SetContent(
+            "Offline-Prüfung",
+            Glyph.Folder,
+            message,
+            kind == NoticeKind.Error ? "Ungültig" : kind == NoticeKind.Warning ? "Unbekannt" : "Gültig",
+            kind == NoticeKind.Error ? StatusTone.Error : kind == NoticeKind.Warning ? StatusTone.Warning : StatusTone.Success,
+            false);
+        AddLog($"Offline-Prüfung: {title}");
+        NoticeDialog.Show(this, "Offline-Prüfung", title, message, detail, kind);
+    }
+
     private void OnMessage(string raw)
     {
         if (!IsUiAlive)
@@ -3498,15 +4363,73 @@ internal sealed class EcosysForm : Form
                 case "pong":
                     AddLog("Authentifizierter Pong empfangen");
                     break;
+                case "device.announce":
+                {
+                    var deviceName = payload.TryGetProperty("deviceName", out var nameElement) && nameElement.ValueKind == JsonValueKind.String
+                        ? nameElement.GetString() ?? "Ecosys-Gerät" : "Ecosys-Gerät";
+                    var platform = payload.TryGetProperty("platform", out var platformElement) && platformElement.ValueKind == JsonValueKind.String
+                        ? platformElement.GetString() ?? "unbekannte Plattform" : "unbekannte Plattform";
+                    var signingKey = payload.TryGetProperty("signingKey", out var keyElement) && keyElement.ValueKind == JsonValueKind.String
+                        ? keyElement.GetString() ?? string.Empty : string.Empty;
+                    var binding = payload.TryGetProperty("signingKeySignature", out var bindingElement) && bindingElement.ValueKind == JsonValueKind.String
+                        ? bindingElement.GetString() ?? string.Empty : string.Empty;
+                    var claimsOfficial = payload.TryGetProperty("official", out var officialElement) && officialElement.ValueKind == JsonValueKind.True;
+                    var officialVersion = payload.TryGetProperty("officialVersion", out var versionElement) && versionElement.ValueKind == JsonValueKind.String
+                        ? versionElement.GetString() ?? string.Empty : string.Empty;
+                    var officialArtifact = payload.TryGetProperty("officialArtifactSha256", out var artifactElement) && artifactElement.ValueKind == JsonValueKind.String
+                        ? artifactElement.GetString() ?? string.Empty : string.Empty;
+                    var officialSignature = payload.TryGetProperty("officialSignature", out var signatureElement) && signatureElement.ValueKind == JsonValueKind.String
+                        ? signatureElement.GetString() ?? string.Empty : string.Empty;
+                    var bindingValid = !string.IsNullOrEmpty(validatedSender) &&
+                        NativeNoise.VerifyDeviceAnnounce(validatedSender, signingKey, binding);
+                    var officialValid = claimsOfficial && bindingValid &&
+                        NativeNoise.VerifyOfficialClaim(platform, officialVersion, officialArtifact, officialSignature);
+                    var reason = officialValid
+                        ? $"Offizieller Build {officialVersion}"
+                        : !bindingValid
+                            ? "Geräteschlüssel-Bindung ungültig"
+                            : claimsOfficial
+                                ? "Build-Signatur ungültig"
+                                : "Nicht signierter oder fremder Client";
+                    HandlePeerAnnounce(validatedSender, deviceName, platform, signingKey, officialValid, reason);
+                    break;
+                }
                 case "file.offer":
                 case "file.start":
-                    fileTransfers?.HandleIncomingOffer(
-                        payload.GetProperty("transferId").GetString() ?? string.Empty,
-                        payload.GetProperty("fileName").GetString() ?? string.Empty,
-                        payload.GetProperty("size").GetInt64(),
-                        payload.GetProperty("chunks").GetInt64(),
-                        payload.GetProperty("sha256").GetString() ?? string.Empty);
+                {
+                    var transferId = payload.GetProperty("transferId").GetString() ?? string.Empty;
+                    var fileName = payload.GetProperty("fileName").GetString() ?? string.Empty;
+                    var fileSize = payload.GetProperty("size").GetInt64();
+                    var fileChunks = payload.GetProperty("chunks").GetInt64();
+                    var fileSha256 = payload.GetProperty("sha256").GetString() ?? string.Empty;
+                    var signer = payload.TryGetProperty("signer", out var signerElement) && signerElement.ValueKind == JsonValueKind.String
+                        ? signerElement.GetString() ?? string.Empty : string.Empty;
+                    var signature = payload.TryGetProperty("signature", out var signatureElement) && signatureElement.ValueKind == JsonValueKind.String
+                        ? signatureElement.GetString() ?? string.Empty : string.Empty;
+                    if (peerIsOfficial is null)
+                        MarkUnannouncedPeer(validatedSender);
+                    if (updateSettings.RequireOfficialClients && peerIsOfficial != true)
+                    {
+                        var reason = "Datei abgelehnt: Nur offizielle Clients sind zugelassen.";
+                        fileTransfers?.RejectUntrustedOffer(transferId, fileName, fileSize, fileChunks, fileSha256, reason);
+                        AddLog(reason);
+                        SetStatus(reason);
+                        _ = DisconnectAsync();
+                        break;
+                    }
+                    var signatureError = VerifyIncomingOfferSignature(
+                        validatedSender, transferId, fileName, (ulong)Math.Max(0, fileSize), (uint)Math.Max(0, fileChunks),
+                        fileSha256, signer, signature);
+                    if (signatureError is not null)
+                    {
+                        fileTransfers?.RejectUntrustedOffer(transferId, fileName, fileSize, fileChunks, fileSha256, signatureError);
+                        AddLog(signatureError);
+                        SetStatus(signatureError);
+                        break;
+                    }
+                    fileTransfers?.HandleIncomingOffer(transferId, fileName, fileSize, fileChunks, fileSha256);
                     break;
+                }
                 case "file.accept":
                     fileTransfers?.HandleIncomingAccept(payload.GetProperty("transferId").GetString() ?? string.Empty);
                     break;
@@ -3846,7 +4769,7 @@ internal sealed class EcosysForm : Form
 
     private void RefreshPeers()
     {
-        peersCard.Refresh(peers.List, null);
+        peersCard.Refresh(NormalKnownPeers, null);
         if (pages.TryGetValue(PageId.Devices, out var devicesPage))
             devicesPage.Relayout();
         UpdateDeviceBar();

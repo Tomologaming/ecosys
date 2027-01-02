@@ -140,15 +140,25 @@ test('envelope validation binds sender, rejects replay and invalid payloads', ()
   assert.equal(init2.isActive(), false);
 
   // Unsafe file names and invalid chunk data are rejected by the encoder.
-  assert.throws(() => E.encodeFileOffer(local.publicKey, {
+  assert.throws(() => E.encodeFileOffer(local.publicKey, local.privateKey, {
     transferId: 't-1', fileName: '../secret', size: 0, chunks: 0,
     sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
   }));
-  const offer = E.encodeFileOffer(local.publicKey, {
+  const offer = E.encodeFileOffer(local.publicKey, local.privateKey, {
     transferId: 't-1', fileName: 'bericht.pdf', size: 3, chunks: 1,
     sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   });
   assert.equal(E.parseEnvelope(offer).type, 'file.offer');
+  // An offer without a device signature must fail closed.
+  const unsigned = JSON.stringify({
+    protocol: 'ecosys/1', type: 'file.offer', messageId: 'u-1',
+    sender: E.deviceIdFromStaticKey(local.publicKey), timestamp: 1,
+    payload: {
+      transferId: 't-1', fileName: 'bericht.pdf', size: 3, chunks: 1,
+      sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    },
+  });
+  assert.throws(() => E.parseEnvelope(unsigned), /signature/i);
   const chunk = E.encodeFileChunk(local.publicKey, 't-1', 0, E.utf8('abc'));
   assert.equal(E.parseEnvelope(chunk).payload.data, 'YWJj');
 });
@@ -328,3 +338,78 @@ test('interop: noise-c initiator <-> JS responder', async () => {
   }
 });
 
+
+test('device file signature matches the Rust core reference vector', () => {
+  const privateKey = fromHex('09'.repeat(32));
+  const publicKey = E.derivePublicKey(privateKey);
+  const offer = {
+    transferId: 't-1',
+    fileName: 'bericht.pdf',
+    size: 3,
+    chunks: 1,
+    sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+  };
+  assert.equal(
+    E.deviceSigningPublicKey(privateKey),
+    '1ba0cd1ab1bc962a48aa6f6a01a8ef0115c1f51a515f5d98dee9406c66712b33',
+  );
+  const encoded = E.encodeFileOffer(publicKey, privateKey, offer);
+  const envelope = E.parseEnvelope(encoded);
+  assert.equal(envelope.payload.signer, E.deviceSigningPublicKey(privateKey));
+  assert.equal(
+    envelope.payload.signature,
+    '5af241b5a9498d3a8db97e2b75005a579e81c490804930324db83893f3ad3c12343353dedaf139da3237ca4a8c48e3440c41dcb3f6fd322ff9759c56e089600a',
+  );
+  assert.equal(
+    E.verifyFileOfferSignature(envelope.payload.signer, offer, envelope.payload.signature),
+    true,
+  );
+  assert.equal(
+    E.verifyFileOfferSignature(envelope.payload.signer, { ...offer, size: 4 }, envelope.payload.signature),
+    false,
+  );
+});
+
+test('device.announce binds the signing key and verifies official claims', () => {
+  const local = E.generateStaticKeypair();
+  const claim = {
+    version: '0.1.0',
+    artifactSha256: '',
+    signature: '50b2de53107b1831cb506b4b881a89576a5ce5c8e5cb389709a2f13d2d91ec45637bf4e295c69d944d9b4dd7795a43becff1f59b2ba06b196c29d81a0b0a1200',
+  };
+  assert.equal(E.verifyOfficialClaim('web', '0.1.0', '', claim.signature), true);
+  assert.equal(E.verifyOfficialClaim('web', '0.1.1', '', claim.signature), false);
+  assert.equal(E.verifyOfficialClaim('windows', '0.1.0', '', claim.signature), false);
+  assert.equal(E.verifyOfficialClaim('web', '0.1.0', '0'.repeat(64), claim.signature), false);
+
+  const envelope = E.parseEnvelope(E.encodeDeviceAnnounce(local.publicKey, local.privateKey, {
+    deviceName: 'ecosys web',
+    platform: 'web',
+    officialClaim: claim,
+  }));
+  assert.equal(envelope.type, 'device.announce');
+  assert.equal(envelope.payload.official, true);
+  assert.equal(envelope.payload.signingKey, E.deviceSigningPublicKey(local.privateKey));
+  assert.equal(
+    E.verifyDeviceAnnounce(envelope.sender, envelope.payload.signingKey, envelope.payload.signingKeySignature),
+    true,
+  );
+  const unsigned = E.parseEnvelope(E.encodeDeviceAnnounce(local.publicKey, local.privateKey, {
+    deviceName: 'ecosys web',
+    platform: 'web',
+  }));
+  assert.equal(unsigned.payload.official, false);
+
+  // A binding signature from another device ID or key is rejected.
+  assert.equal(
+    E.verifyDeviceAnnounce('noise-' + 'f'.repeat(64), envelope.payload.signingKey, envelope.payload.signingKeySignature),
+    false,
+  );
+  // Tampering with the signing key inside a parsed envelope fails closed.
+  const broken = JSON.parse(E.decodeUtf8(E.encodeDeviceAnnounce(local.publicKey, local.privateKey, {
+    deviceName: 'ecosys web',
+    platform: 'web',
+  })));
+  broken.payload.signingKey = '11'.repeat(32);
+  assert.throws(() => E.parseEnvelope(JSON.stringify(broken)), /binding/i);
+});

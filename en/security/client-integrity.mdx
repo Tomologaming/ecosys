@@ -1,0 +1,35 @@
+---
+title: "Client integrity and signed files"
+description: "How Ecosys recognizes official builds, binds file checksums to the device key and warns about foreign clients."
+---
+Bluetooth discovery and Noise pairing alone do not say whether the peer is an official Ecosys build. Ecosys therefore verifies build signatures and signed file checksums as an additional layer. Details are in [docs/client-integrity.md](https://github.com/Tomologaming/ecosys/blob/main/docs/client-integrity.md) and [docs/update-signing.md](https://github.com/Tomologaming/ecosys/blob/main/docs/update-signing.md).
+
+## Recognizing official builds
+Every official build carries a build attestation (`ecosys-build.json`). It is signed with the project release key (Ed25519). The public key is committed in `security/ecosys-release-public-key.txt` and embedded in the Rust core; the private key exists only as the GitHub secret `ECOSYS_RELEASE_SIGNING_KEY`.
+
+After Noise authentication, both devices automatically exchange a `device.announce` message. It contains:
+- device name and platform,
+- the Ed25519 device signing key derived from the Noise device key,
+- whether the build is official, with version and project signature.
+
+The app verifies the project signature locally. Unsigned or foreign clients show a clear warning. The setting **Only allow official clients** rejects such connections. It is off by default so that Sideloadly builds with a free Apple ID, debug builds and self-built clients keep working. A device that never announces is treated as unofficial.
+
+## Signed file checksums
+Every file offer (`file.offer`) carries its SHA-256 checksum plus a signature made with the device signing key. The signature covers transfer ID, file name, size, chunk count and SHA-256.
+
+The receiver:
+1. verifies the signature in the Rust core,
+2. compares the signing key with the device key bound during pairing,
+3. recomputes SHA-256 over the quarantined bytes after the transfer,
+4. deletes the file on any mismatch and clearly reports that the file is **damaged or manipulated**.
+
+## Offline verification
+- **Files:** A companion manifest `ecosys-file-manifest/1` (JSON with `transferId`, `fileName`, `size`, `chunks`, `sha256`, `senderDeviceId`, `signer`, `signature`) allows verification without a live session, for example from USB. The signature is checked locally, the signing key must belong to a previously known device, and SHA-256 is recomputed.
+- **Updates (Windows):** The app installs only update packages and an update manifest (`ecosys-update.json`) with valid Ed25519 project signatures and SHA-256. Startup checks GitHub Releases and can be disabled in the settings. **Install update from file…** applies the same checks offline (USB). Details are in [docs/update-signing.md](https://github.com/Tomologaming/ecosys/blob/main/docs/update-signing.md).
+
+## Limits
+- Signatures prove origin and integrity of builds and files, not the runtime integrity of a client. A modified client can strip the check or present a copied build attestation.
+- The peer's signing key is pinned on the first `device.announce` after Noise pairing (TOFU). A later key change is reported, not silently trusted. The pinned Noise key and the SAS code remain the identity anchor.
+- The project private key must stay secret. Loss or compromise requires a new key and a new client release.
+- Platform status: Windows, iOS, Android and the browser exchange build state and warnings; the full update installer and offline update file exist in the Windows client. iOS and Android updates are installed by the OS (Sideloadly/App Store/APK). The website is published separately from `main` and has no updater.
+- Swift/Xcode, Kotlin/Gradle, physical iPhone/Android devices, a real Windows 11 update run and a real browser↔device test were not available in the development environment.

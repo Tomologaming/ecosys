@@ -40,7 +40,21 @@ class NativeNoise {
     private external fun nativeEncodeDeliveryReceipt(localKey: ByteArray, messageId: String, timestampMs: Long, receivedId: String): ByteArray?
     private external fun nativeEncodeClipboardSet(localKey: ByteArray, messageId: String, timestampMs: Long, text: String): ByteArray?
     private external fun nativeEncodeClipboardState(localKey: ByteArray, messageId: String, timestampMs: Long, enabled: Boolean, maxChars: Int): ByteArray?
-    private external fun nativeEncodeFileOffer(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, fileName: String, size: Long, chunks: Int, sha256: String): ByteArray?
+    private external fun nativeEncodeFileOffer(localKey: ByteArray, localPrivateKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, fileName: String, size: Long, chunks: Int, sha256: String): ByteArray?
+    private external fun nativeDeviceSigningPublicKey(localPrivateKey: ByteArray): String?
+    private external fun nativeEncodeDeviceAnnounce(
+        localKey: ByteArray, localPrivateKey: ByteArray, messageId: String, timestampMs: Long,
+        deviceName: String, platform: String, officialVersion: String, officialArtifactSha256: String,
+        officialSignature: String
+    ): ByteArray?
+    private external fun nativeVerifyEd25519(publicKeyHex: String, message: ByteArray, signatureHex: String): Boolean
+    private external fun nativeVerifyOfficialClaim(platform: String, version: String, artifactSha256: String, signatureHex: String): Boolean
+    private external fun nativeVerifyFileSignature(
+        signerHex: String, transferId: String, fileName: String, size: Long, chunks: Int,
+        sha256: String, signatureHex: String
+    ): Boolean
+    private external fun nativeVerifyDeviceAnnounce(deviceId: String, signingKeyHex: String, signatureHex: String): Boolean
+    private external fun nativeProjectPublicKey(): String?
     private external fun nativeEncodeFileAccept(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
     private external fun nativeEncodeFileReject(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray?
     private external fun nativeEncodeFileChunk(localKey: ByteArray, messageId: String, timestampMs: Long, transferId: String, index: Int, data: ByteArray): ByteArray?
@@ -83,11 +97,47 @@ class NativeNoise {
         maxChars: Int = ClipboardSync.MAX_CHARS
     ): ByteArray? = nativeEncodeClipboardState(localKey, messageId, timestampMs, enabled, maxChars)
 
+    /** Encodes a signed `file.offer`; the device signing key is derived from the Noise private key. */
     fun encodeFileOffer(
-        localPublicKey: ByteArray, messageId: String, timestampMs: Long,
+        localPublicKey: ByteArray, localPrivateKey: ByteArray, messageId: String, timestampMs: Long,
         transferId: String, fileName: String, size: Long, chunks: Int, sha256: String
-    ): ByteArray = nativeEncodeFileOffer(localPublicKey, messageId, timestampMs, transferId, fileName, size, chunks, sha256)
+    ): ByteArray = nativeEncodeFileOffer(localPublicKey, localPrivateKey, messageId, timestampMs, transferId, fileName, size, chunks, sha256)
         ?: error("Rust file offer encoding failed.")
+
+    /** 64 lowercase hex characters: Ed25519 device signing public key derived from the Noise private key. */
+    fun deviceSigningPublicKey(localPrivateKey: ByteArray): String? =
+        nativeDeviceSigningPublicKey(localPrivateKey)?.takeIf { it.length == 64 }
+
+    /** Encodes the automatic post-auth `device.announce`; empty officialVersion means unofficial build. */
+    fun encodeDeviceAnnounce(
+        localPublicKey: ByteArray, localPrivateKey: ByteArray, messageId: String, timestampMs: Long,
+        deviceName: String, platform: String, officialVersion: String = "",
+        officialArtifactSha256: String = "", officialSignature: String = ""
+    ): ByteArray? = nativeEncodeDeviceAnnounce(
+        localPublicKey, localPrivateKey, messageId, timestampMs, deviceName, platform,
+        officialVersion, officialArtifactSha256, officialSignature
+    )
+
+    fun verifyEd25519(publicKeyHex: String, message: ByteArray, signatureHex: String): Boolean =
+        if (publicKeyHex.length == 64 && signatureHex.length == 128) {
+            nativeVerifyEd25519(publicKeyHex, message, signatureHex)
+        } else false
+
+    fun verifyOfficialClaim(platform: String, version: String, artifactSha256: String, signatureHex: String): Boolean =
+        version.isNotEmpty() && signatureHex.length == 128 &&
+            nativeVerifyOfficialClaim(platform, version, artifactSha256, signatureHex)
+
+    fun verifyFileSignature(
+        signerHex: String, transferId: String, fileName: String, size: Long, chunks: Int,
+        sha256: String, signatureHex: String
+    ): Boolean = signerHex.length == 64 && signatureHex.length == 128 &&
+        nativeVerifyFileSignature(signerHex, transferId, fileName, size, chunks, sha256, signatureHex)
+
+    fun verifyDeviceAnnounce(deviceId: String, signingKeyHex: String, signatureHex: String): Boolean =
+        signingKeyHex.length == 64 && signatureHex.length == 128 &&
+            nativeVerifyDeviceAnnounce(deviceId, signingKeyHex, signatureHex)
+
+    fun projectPublicKey(): String? = nativeProjectPublicKey()?.takeIf { it.length == 64 }
 
     fun encodeFileAccept(localPublicKey: ByteArray, messageId: String, timestampMs: Long, transferId: String): ByteArray =
         nativeEncodeFileAccept(localPublicKey, messageId, timestampMs, transferId)

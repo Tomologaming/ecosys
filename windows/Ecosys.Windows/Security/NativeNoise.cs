@@ -12,7 +12,7 @@ namespace Ecosys.Windows.Security;
 public sealed class NativeNoise
 {
     private const string Library = "ecosys_core";
-    public const uint AbiVersion = 1;
+    public const uint AbiVersion = 2;
     public const uint Initiator = 0;
     public const uint Responder = 1;
     private const int MaxPinnedKeys = 128;
@@ -166,9 +166,56 @@ public sealed class NativeNoise
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_offer", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeFileOffer(
-            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] localKey, [In] byte[] localPrivateKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
             [In] byte[] transferId, nuint transferIdLength, [In] byte[] fileName, nuint fileNameLength,
             ulong size, uint chunks, [In] byte[] sha256, nuint sha256Length, out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_device_announce", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeDeviceAnnounce(
+            [In] byte[] localKey, [In] byte[] localPrivateKey,
+            [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] deviceName, nuint deviceNameLength,
+            [In] byte[] platform, nuint platformLength,
+            [In] byte[] officialVersion, nuint officialVersionLength,
+            [In] byte[] officialArtifact, nuint officialArtifactLength,
+            [In] byte[] officialSignature, nuint officialSignatureLength,
+            out NativeBuffer output);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_verify_ed25519", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int VerifyEd25519(
+            [In] byte[] publicKeyHex, nuint publicKeyHexLength,
+            [In] byte[] message, nuint messageLength,
+            [In] byte[] signatureHex, nuint signatureHexLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_verify_official_claim", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int VerifyOfficialClaim(
+            [In] byte[] platform, nuint platformLength,
+            [In] byte[] version, nuint versionLength,
+            [In] byte[] artifactSha256, nuint artifactSha256Length,
+            [In] byte[] signatureHex, nuint signatureHexLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_verify_file_signature", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int VerifyFileSignature(
+            [In] byte[] signerHex, nuint signerHexLength,
+            [In] byte[] transferId, nuint transferIdLength,
+            [In] byte[] fileName, nuint fileNameLength,
+            ulong size, uint chunks,
+            [In] byte[] sha256, nuint sha256Length,
+            [In] byte[] signatureHex, nuint signatureHexLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_verify_device_announce", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int VerifyDeviceAnnounce(
+            [In] byte[] deviceId, nuint deviceIdLength,
+            [In] byte[] signingKeyHex, nuint signingKeyHexLength,
+            [In] byte[] signatureHex, nuint signatureHexLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_verify_project_signature", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int VerifyProjectSignature(
+            [In] byte[] data, nuint dataLength,
+            [In] byte[] signatureText, nuint signatureTextLength);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_project_public_key", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int ProjectPublicKey(out NativeBuffer output);
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_accept", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeFileAccept(
@@ -635,10 +682,13 @@ public sealed class NativeNoise
     }
 
     public static byte[] EncodeFileOffer(
-        byte[] localPublicKey, string messageId, long timestampMs,
+        byte[] localPublicKey, byte[] localPrivateKey, string messageId, long timestampMs,
         string transferId, string fileName, ulong size, uint chunks, string sha256)
     {
         RequireFileKey(localPublicKey);
+        ArgumentNullException.ThrowIfNull(localPrivateKey);
+        if (localPrivateKey.Length != 32)
+            throw new ArgumentException("Noise private keys must be 32 bytes.", nameof(localPrivateKey));
         var id = Encoding.UTF8.GetBytes(messageId);
         var transfer = Encoding.UTF8.GetBytes(transferId);
         var name = Encoding.UTF8.GetBytes(fileName);
@@ -646,7 +696,7 @@ public sealed class NativeNoise
         try
         {
             var status = NativeMethods.EncodeFileOffer(
-                localPublicKey, id, (nuint)id.Length, timestampMs,
+                localPublicKey, localPrivateKey, id, (nuint)id.Length, timestampMs,
                 transfer, (nuint)transfer.Length, name, (nuint)name.Length,
                 size, chunks, digest, (nuint)digest.Length, out var output);
             return ConsumeBuffer(status, output, "file offer encoding");
@@ -658,6 +708,97 @@ public sealed class NativeNoise
             CryptographicOperations.ZeroMemory(name);
             CryptographicOperations.ZeroMemory(digest);
         }
+    }
+
+    /// <summary>Encodes the automatic post-authentication device announce message.</summary>
+    public static byte[] EncodeDeviceAnnounce(
+        byte[] localPublicKey, byte[] localPrivateKey, string messageId, long timestampMs,
+        string deviceName, string platform, BuildClaim? officialClaim)
+    {
+        RequireFileKey(localPublicKey);
+        ArgumentNullException.ThrowIfNull(localPrivateKey);
+        if (localPrivateKey.Length != 32)
+            throw new ArgumentException("Noise private keys must be 32 bytes.", nameof(localPrivateKey));
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var name = Encoding.UTF8.GetBytes(deviceName);
+        var platformBytes = Encoding.UTF8.GetBytes(platform);
+        var version = Encoding.UTF8.GetBytes(officialClaim?.Version ?? "");
+        var artifact = Encoding.UTF8.GetBytes(officialClaim?.ArtifactSha256 ?? "");
+        var signature = Encoding.UTF8.GetBytes(officialClaim?.Signature ?? "");
+        try
+        {
+            var status = NativeMethods.EncodeDeviceAnnounce(
+                localPublicKey, localPrivateKey, id, (nuint)id.Length, timestampMs,
+                name, (nuint)name.Length, platformBytes, (nuint)platformBytes.Length,
+                version, (nuint)version.Length, artifact, (nuint)artifact.Length,
+                signature, (nuint)signature.Length, out var output);
+            return ConsumeBuffer(status, output, "device announce encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(name);
+            CryptographicOperations.ZeroMemory(platformBytes);
+            CryptographicOperations.ZeroMemory(version);
+            CryptographicOperations.ZeroMemory(artifact);
+            CryptographicOperations.ZeroMemory(signature);
+        }
+    }
+
+    public sealed record BuildClaim(string Version, string ArtifactSha256, string Signature);
+
+    /// <summary>Verifies an official build claim with the embedded project public key.</summary>
+    public static bool VerifyOfficialClaim(string platform, string version, string artifactSha256, string signatureHex)
+    {
+        var platformBytes = Encoding.UTF8.GetBytes(platform);
+        var versionBytes = Encoding.UTF8.GetBytes(version);
+        var artifactBytes = Encoding.UTF8.GetBytes(artifactSha256);
+        var signatureBytes = Encoding.UTF8.GetBytes(signatureHex);
+        return NativeMethods.VerifyOfficialClaim(
+            platformBytes, (nuint)platformBytes.Length,
+            versionBytes, (nuint)versionBytes.Length,
+            artifactBytes, (nuint)artifactBytes.Length,
+            signatureBytes, (nuint)signatureBytes.Length) == 0;
+    }
+
+    /// <summary>Verifies a device signature over one file offer descriptor.</summary>
+    public static bool VerifyFileSignature(
+        string signerHex, string transferId, string fileName, ulong size, uint chunks, string sha256, string signatureHex)
+    {
+        var signer = Encoding.UTF8.GetBytes(signerHex);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        var name = Encoding.UTF8.GetBytes(fileName);
+        var digest = Encoding.UTF8.GetBytes(sha256);
+        var signature = Encoding.UTF8.GetBytes(signatureHex);
+        return NativeMethods.VerifyFileSignature(
+            signer, (nuint)signer.Length, transfer, (nuint)transfer.Length,
+            name, (nuint)name.Length, size, chunks, digest, (nuint)digest.Length,
+            signature, (nuint)signature.Length) == 0;
+    }
+
+    /// <summary>Verifies the binding of a device signing key to its Noise device ID.</summary>
+    public static bool VerifyDeviceAnnounce(string deviceId, string signingKeyHex, string signatureHex)
+    {
+        var id = Encoding.UTF8.GetBytes(deviceId);
+        var key = Encoding.UTF8.GetBytes(signingKeyHex);
+        var signature = Encoding.UTF8.GetBytes(signatureHex);
+        return NativeMethods.VerifyDeviceAnnounce(
+            id, (nuint)id.Length, key, (nuint)key.Length, signature, (nuint)signature.Length) == 0;
+    }
+
+    /// <summary>Verifies a detached project signature with the embedded public key.</summary>
+    public static bool VerifyProjectSignature(byte[] data, string signatureText)
+    {
+        var signature = Encoding.UTF8.GetBytes(signatureText.Trim());
+        return NativeMethods.VerifyProjectSignature(data, (nuint)data.Length, signature, (nuint)signature.Length) == 0;
+    }
+
+    /// <summary>Returns the embedded project public key as 64 lowercase hex characters.</summary>
+    public static string ProjectPublicKey()
+    {
+        var status = NativeMethods.ProjectPublicKey(out var output);
+        var encoded = ConsumeBuffer(status, output, "project public key");
+        return Encoding.UTF8.GetString(encoded);
     }
 
     public static byte[] EncodeFileAccept(byte[] localPublicKey, string messageId, long timestampMs, string transferId)

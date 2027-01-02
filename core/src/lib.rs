@@ -12,6 +12,7 @@ pub mod message;
 pub mod noise;
 pub mod pairing;
 pub mod receipts;
+pub mod security;
 pub mod session;
 pub mod trust;
 pub mod android_jni;

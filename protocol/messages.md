@@ -46,6 +46,43 @@ be interpreted as proof of identity.
 Acknowledges hello and communicates the responder's protocol capabilities. This message is also
 encrypted inside an authenticated Noise frame.
 
+### device.announce
+
+Sent automatically by every client after the Noise session is authorized (and before any file
+offer). It announces the device's Ed25519 signing key and whether the running build is an
+official project-signed build:
+
+```json
+{
+  "deviceName": "Momos Laptop",
+  "platform": "windows",
+  "signingKey": "<64 lowercase hex Ed25519 public key>",
+  "signingKeySignature": "<128 lowercase hex>",
+  "official": true,
+  "officialVersion": "1.2.0",
+  "officialArtifactSha256": "",
+  "officialSignature": "<128 lowercase hex>"
+}
+```
+
+- `deviceName`: non-empty, at most 64 UTF-8 bytes, no control characters.
+- `platform`: non-empty, at most 16 bytes (`windows`, `ios`, `android`, `web`).
+- `signingKey`: Ed25519 public key derived deterministically from the local Noise static
+  private key: `seed = SHA-256("ecosys/device-signing-key/1" || 0x00 || noise_private_key)`.
+- `signingKeySignature`: signature with `signingKey` over
+  `ecosys/device-announce/1\n<deviceId>\n<signingKey>`. `deviceId` is the `noise-…` ID of the
+  authenticated envelope sender; the Rust validator rejects a signature that does not match
+  the envelope sender.
+- `official`: whether the client embeds a valid project-signed `ecosys-build.json`. If `true`,
+  `officialVersion` (non-empty, at most 32 bytes) and `officialSignature` (128 hex) are required.
+  `officialArtifactSha256` is optional (empty or 64 hex). The project signature covers
+  `ecosys/build-attestation/1\n<platform>\n<officialVersion>\n<officialArtifactSha256>` and is
+  verified against the project public key embedded in the Rust core. A forged official
+  signature does not invalidate the envelope; the peer is then treated as **unofficial**.
+- Peers pin `signingKey` per `noise-…` device ID. A changed key for a known device is shown as a
+  warning. An unexpected or missing `device.announce` marks the peer as unofficial; the
+  setting "only allow official clients" disconnects unofficial peers.
+
 ### ping / pong
 
 Keep-alive and connection diagnostics. Payload is an empty object. These messages are encrypted
@@ -161,7 +198,15 @@ uses RFCOMM only, so Android-to-iOS file transfer remains impossible.
 ### file.offer (legacy alias: file.start)
 
 ```json
-{ "transferId": "8f6c...", "fileName": "foto.jpg", "size": 184320, "chunks": 6, "sha256": "<64 lowercase hex characters>" }
+{
+  "transferId": "8f6c...",
+  "fileName": "foto.jpg",
+  "size": 184320,
+  "chunks": 6,
+  "sha256": "<64 lowercase hex characters>",
+  "signer": "<64 lowercase hex Ed25519 device signing key>",
+  "signature": "<128 lowercase hex characters>"
+}
 ```
 
 - `transferId`: fresh random ASCII transfer identifier per file offer (maximum 128 bytes).
@@ -171,6 +216,17 @@ uses RFCOMM only, so Android-to-iOS file transfer remains impossible.
 - `size`: exact byte length; maximum 100 MiB (zero-length files have `chunks: 0`).
 - `chunks`: exact number of 32 KiB chunks, calculated as `ceil(size / 32768)`.
 - `sha256`: lowercase hexadecimal SHA-256 digest of the complete original file.
+- `signer`: Ed25519 public key derived from the sender's Noise static private key (same
+  derivation as in `device.announce`).
+- `signature`: signature with `signer` over
+  `ecosys/file-sha256/1\n<transferId>\n<fileName>\n<size>\n<chunks>\n<sha256>`.
+
+Unsigned offers and offers with an invalid signature are rejected fail-closed by the shared
+Rust validator. The receiver also requires `signer` to equal the signing key pinned for the
+authenticated peer from `device.announce`. A receiver that recomputes a different SHA-256,
+length or signature reports the file as damaged or manipulated, deletes the quarantined bytes
+and never publishes the file. Legacy clients that emit unsigned `file.start` offers are not
+compatible with this rule.
 
 ### file.accept / file.reject / file.cancel
 

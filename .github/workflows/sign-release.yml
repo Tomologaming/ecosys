@@ -1,0 +1,155 @@
+name: Sign Release Assets
+
+# Signs the assets of an existing GitHub release with the Ed25519 project key
+# stored in the `ECOSYS_RELEASE_SIGNING_KEY` secret. Adds `<asset>.sig` files
+# and the signed Windows update manifest `ecosys-update.json` plus its `.sig`.
+# The private key is never printed or written into the repository.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sign (for example v1.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Sign and publish signed release assets
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.release.tag_name || inputs.tag }}"
+          tag="${tag//[[:space:]]/}"
+          if [[ -z "$tag" ]]; then
+            echo "::error::No release tag was provided."
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::Tag must look like v1.2 or v1.2.3."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version_plain=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify signing secret matches committed project public key
+        shell: bash
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ECOSYS_RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "::error::Secret ECOSYS_RELEASE_SIGNING_KEY is missing. Add the 64-hex Ed25519 seed in the repository secrets."
+            exit 1
+          fi
+          keycheck="$(mktemp)"
+          printf 'ecosys-release-key-check' > "$keycheck"
+          cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+            sign --in "$keycheck" --out "$keycheck.sig"
+          if ! cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+            verify --in "$keycheck" --sig "$keycheck.sig" --public-key security/ecosys-release-public-key.txt; then
+            echo "::error::ECOSYS_RELEASE_SIGNING_KEY does not match security/ecosys-release-public-key.txt. Refusing to sign."
+            exit 1
+          fi
+          rm -f "$keycheck" "$keycheck.sig"
+
+      - name: Download release assets
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          rm -rf release-assets signed-assets
+          mkdir -p release-assets signed-assets
+          gh release download "$TAG" --dir release-assets --pattern '*'
+
+      - name: Sign release assets
+        shell: bash
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          count=0
+          for file in release-assets/*; do
+            name="$(basename "$file")"
+            case "$name" in
+              *.sha256|*.sig|ecosys-update.json) continue ;;
+            esac
+            cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+              sign --in "$file" --out "signed-assets/${name}.sig"
+            count=$((count + 1))
+          done
+          if [[ "$count" -eq 0 ]]; then
+            echo "::error::No release assets found to sign."
+            exit 1
+          fi
+          echo "Signed $count release asset(s)."
+
+      - name: Create signed Windows update manifest
+        shell: bash
+        env:
+          ECOSYS_RELEASE_SIGNING_KEY: ${{ secrets.ECOSYS_RELEASE_SIGNING_KEY }}
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION_PLAIN: ${{ steps.release.outputs.version_plain }}
+        run: |
+          set -euo pipefail
+          zip_name="Ecosys-Windows-${TAG}.zip"
+          zip_path="release-assets/${zip_name}"
+          if [[ ! -f "$zip_path" ]]; then
+            echo "::error::Missing Windows update package: $zip_name"
+            exit 1
+          fi
+          sha256="$(sha256sum "$zip_path" | awk '{print $1}')"
+          size="$(stat -c '%s' "$zip_path")"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${zip_name}"
+          cargo run --quiet --manifest-path core/Cargo.toml --bin ecosys-release -- \
+            manifest \
+            --version "$VERSION_PLAIN" \
+            --platform windows \
+            --channel stable \
+            --asset-name "$zip_name" \
+            --asset-sha256 "$sha256" \
+            --asset-size "$size" \
+            --asset-url "$url" \
+            --out signed-assets/ecosys-update.json
+
+      - name: Upload signed assets to release
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find signed-assets -maxdepth 1 -type f -print | sort)
+          if [[ "${#files[@]}" -eq 0 ]]; then
+            echo "::error::No signed assets to upload."
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+          {
+            echo "### Signed release assets"
+            echo "- Tag: \`$TAG\`"
+            echo "- Uploaded: ${#files[@]} file(s) (detached \`.sig\` files and signed \`ecosys-update.json\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -274,18 +274,38 @@ try
     Check("file receiver rejects an invalid offer", Throws<InvalidDataException>(() =>
         NativeNoise.CreateFileReceiver("t-1", "../bad", 1, 1, emptySha)));
 
-    var fileOfferEnvelope = NativeNoise.EncodeFileOffer(
-        aliceIdentity.PublicKey, "fm-1", 1, fileOffer.TransferId, fileOffer.FileName,
-        (ulong)fileOffer.Size, fileOffer.Chunks, fileOffer.Sha256);
+    var fileOfferEnvelope = aliceIdentity.WithPrivateKey(privateKey => NativeNoise.EncodeFileOffer(
+        aliceIdentity.PublicKey, privateKey, "fm-1", 1, fileOffer.TransferId, fileOffer.FileName,
+        (ulong)fileOffer.Size, fileOffer.Chunks, fileOffer.Sha256));
     using (var document = JsonDocument.Parse(fileOfferEnvelope))
     {
         var root = document.RootElement;
-        Check("Rust file.start encoder produces a valid ecosys/1 offer",
+        var offerPayload = root.GetProperty("payload");
+        Check("Rust file.offer encoder produces a valid signed ecosys/1 offer",
             root.GetProperty("protocol").GetString() == "ecosys/1" &&
-            root.GetProperty("type").GetString() == "file.start" &&
-            root.GetProperty("payload").GetProperty("fileName").GetString() == "bericht.bin" &&
-            root.GetProperty("payload").GetProperty("chunks").GetInt64() == 2);
+            root.GetProperty("type").GetString() == "file.offer" &&
+            offerPayload.GetProperty("fileName").GetString() == "bericht.bin" &&
+            offerPayload.GetProperty("chunks").GetInt64() == 2 &&
+            NativeNoise.VerifyFileSignature(
+                offerPayload.GetProperty("signer").GetString()!,
+                fileOffer.TransferId, fileOffer.FileName, (ulong)fileOffer.Size, fileOffer.Chunks,
+                fileOffer.Sha256, offerPayload.GetProperty("signature").GetString()!));
     }
+    var announce = aliceIdentity.WithPrivateKey(privateKey => NativeNoise.EncodeDeviceAnnounce(
+        aliceIdentity.PublicKey, privateKey, "ann-1", 1, "SelfTest", "windows", null));
+    using (var document = JsonDocument.Parse(announce))
+    {
+        var payload = document.RootElement.GetProperty("payload");
+        Check("Rust device.announce encoder binds an unofficial device signing key",
+            document.RootElement.GetProperty("type").GetString() == "device.announce" &&
+            payload.GetProperty("official").GetBoolean() == false &&
+            NativeNoise.VerifyDeviceAnnounce(
+                document.RootElement.GetProperty("sender").GetString()!,
+                payload.GetProperty("signingKey").GetString()!,
+                payload.GetProperty("signingKeySignature").GetString()!));
+    }
+    Check("forged project build claim is rejected",
+        !NativeNoise.VerifyOfficialClaim("windows", "99.0.0", "", new string('0', 128)));
     var fileChunkEnvelope = NativeNoise.EncodeFileChunk(
         aliceIdentity.PublicKey, "fm-2", 2, fileOffer.TransferId, 0, new byte[] { 1, 2, 3 });
     using (var document = JsonDocument.Parse(fileChunkEnvelope))

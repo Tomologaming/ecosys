@@ -17,7 +17,7 @@ Ecosys places security-critical protocol logic in a shared Rust core. Native app
 | Android | JNI/Kotlin | RFCOMM | Android Keystore |
 | iOS | C ABI/Swift | CoreBluetooth BLE | Device-only Keychain |
 | Windows | C ABI/.NET | RFCOMM and BLE GATT | DPAPI CurrentUser |
-| Web | Browser bridge | Local discovery/staging | No Noise core binding |
+| Web | bundled JS Noise module | Web Bluetooth (GATT central) | memory-only, not persisted |
 
 The shared core prevents three independent cryptographic implementations from drifting apart. A LocalSend-inspired WLAN/LAN fast path (no LocalSend code) is implemented in source for Windows and iOS; macOS, Linux, USB and WLAN on Android are not implemented yet.
 

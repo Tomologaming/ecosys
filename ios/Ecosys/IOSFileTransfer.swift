@@ -9,6 +9,7 @@ final class IOSFileQuarantineReceiver {
         case invalidOffer
         case notAccepted
         case invalidChunk
+        case integrityMismatch
         case ioFailure
         case insufficientSpace
 
@@ -17,6 +18,7 @@ final class IOSFileQuarantineReceiver {
             case .invalidOffer: return "Das Dateiangebot ist ungültig."
             case .notAccepted: return "Die Datei wurde noch nicht angenommen."
             case .invalidChunk: return "Der Datei-Chunk ist ungültig."
+            case .integrityMismatch: return "Die Datei ist beschädigt oder manipuliert: Die SHA-256-Prüfsumme stimmt nicht überein."
             case .ioFailure: return "Die Datei konnte nicht sicher gespeichert werden."
             case .insufficientSpace: return "Auf diesem Gerät ist nicht genügend Speicherplatz frei."
             }
@@ -152,12 +154,12 @@ final class IOSFileQuarantineReceiver {
         }
         guard onDisk.size == offer.size, onDisk.sha256 == offer.sha256 else {
             discard()
-            throw StoreError.invalidChunk
+            throw StoreError.integrityMismatch
         }
         let verificationResult = ecosys_ios_file_receiver_finish(core)
         guard verificationResult == 0 else {
             discard()
-            throw StoreError.invalidChunk
+            throw StoreError.integrityMismatch
         }
         do {
             let received = try Self.receivedDirectory()
@@ -275,20 +277,21 @@ final class IOSFileQuarantineReceiver {
 enum IOSFileMessageEncoder {
     static func offer(
         localPublicKey: Data,
+        localPrivateKey: Data,
         offer: IOSIncomingFileOffer,
         messageID: String = IOSFileTransferRules.randomMessageID()
     ) throws -> Data {
-        try encode(
-            type: "file.offer",
-            payload: [
-                "transferId": offer.transferID,
-                "fileName": offer.fileName,
-                "size": NSNumber(value: offer.size),
-                "chunks": NSNumber(value: offer.chunks),
-                "sha256": offer.sha256
-            ],
+        let timestampMs = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        return try IOSNoiseMessageEncoder.fileOffer(
+            localPublicKey: localPublicKey,
+            localPrivateKey: localPrivateKey,
             messageID: messageID,
-            localPublicKey: localPublicKey
+            timestampMs: timestampMs,
+            transferID: offer.transferID,
+            fileName: offer.fileName,
+            size: offer.size,
+            chunks: offer.chunks,
+            sha256: offer.sha256
         )
     }
 

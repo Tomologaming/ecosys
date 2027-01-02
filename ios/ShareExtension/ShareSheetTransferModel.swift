@@ -516,7 +516,13 @@ final class ShareSheetTransferModel: ObservableObject {
 
         case .sendOffer:
             guard canSendFileData else { throw IOSNoiseError.missingHandle }
-            let envelope = try IOSFileMessageEncoder.offer(localPublicKey: try localPublicKey(), offer: offer)
+            var privateKey = try localPrivateKey()
+            defer { privateKey.resetBytes(in: 0..<privateKey.count) }
+            let envelope = try IOSFileMessageEncoder.offer(
+                localPublicKey: try localPublicKey(),
+                localPrivateKey: privateKey,
+                offer: offer
+            )
             try bluetooth.sendAuthenticatedEnvelope(envelope)
             scheduleSenderTimeout(seconds: offerTimeoutSeconds)
             detailText = "Biete \(offer.fileName) an. Warte auf Annahme…"
@@ -821,6 +827,10 @@ final class ShareSheetTransferModel: ObservableObject {
 
     private func localPublicKey() throws -> Data {
         try IOSNoiseIdentityStore().loadOrCreateIdentity().publicKey
+    }
+
+    private func localPrivateKey() throws -> Data {
+        try IOSNoiseIdentityStore().withPrivateKey { Data($0) }
     }
 
     private func sendFileCancel(transferID: String) {

@@ -8,10 +8,11 @@ Dieser Ordner enthält die Website, die über GitHub Pages veröffentlicht wird
 - `index.html` – deutschsprachige Landingpage: Was ist ecosys, wie funktioniert es,
   Funktionen (mit ehrlichem Status), Sicherheit, Downloads, Verweise auf Doku und GitHub.
 - `web/index.html` – die Web-App unter `/web`: lokale Dateiauswahl, Web-Bluetooth-
-  Verbindung, authentifizierte Noise-XX-Sitzung mit SAS-Code und verschlüsselter
-  Dateiversand im Browser.
+  Verbindung, authentifizierte Noise-XX-Sitzung mit SAS-Code sowie verschlüsselter
+  Dateiversand und Dateiempfang im Browser mit Umschalter Senden/Empfangen.
 - `web/app.js` – die UI- und Transportlogik der Web-App (Web Bluetooth, SAS-Dialog,
-  Dateiversand).
+  Dateiversand, Annahme eingehender Angebote, Empfangsfortschritt, signierte
+  Prüfsummenprüfung und Speichern per Browser-Download).
 - `web/ecosys-noise.js` – gebündeltes lokales Browser-Modul für Noise XX, SAS,
   verschlüsselte Frames, BLE-Fragmentierung und `ecosys/1`-Envelopes. Quelle, Build
   und Tests liegen unter `web/tools/` (`npm install && npm run build && npm test`).
@@ -32,29 +33,37 @@ Die Website beschreibt nur, was im Code vorhanden ist:
   Dateiübertragung in den nativen Apps (mit den jeweiligen Plattformgrenzen).
 - Zwischenablage: in Arbeit, in den Apps noch deaktiviert.
 - NFC: geplant, noch nicht implementiert.
-- `/web`: Dateiauswahl, BLE-Verbindung und verschlüsselter Dateiversand im Browser
-  nach Noise-XX-Handshake und SAS-Bestätigung. Der Browser ist Sender und nutzt den
-  bestätigten Dateiablauf (`file.offer` → `file.accept` → `file.chunk`/`file.ack` →
-  `file.finish` → `file.complete`). Die physische Prüfung mit echten Geräten steht
-  noch aus.
+- `/web`: Dateiauswahl, BLE-Verbindung und verschlüsselter Dateiversand **und**
+  Dateiempfang im Browser nach Noise-XX-Handshake und SAS-Bestätigung. Der Browser
+  wählt zwischen Senden und Empfangen. Beide Richtungen nutzen den bestätigten
+  Dateiablauf (`file.offer` → `file.accept` → `file.chunk`/`file.ack` →
+  `file.finish` → `file.complete`) und signierte SHA-256-Prüfsummen. Eingehende
+  Angebote werden nie still angenommen; nach der Prüfung speichert der Nutzer die
+  Datei über den normalen Browser-Download. Die Windows- und iOS-App haben dafür
+  einen getrennten Bereich „Browser“ mit Anleitung. Die physische Prüfung mit echten
+  Geräten steht noch aus.
 
 ## Sicherheitszustand von `/web`
 
-Web Bluetooth (Erkennung und GATT-Verbindung), die lokale Dateiauswahl und der
-verschlüsselte Dateiversand sind verfügbar. Der Browser ist der Noise-XX-Initiator
-und spricht mit einem Ecosys-BLE-Peripheral (Windows- oder iOS-App) über dieselbe
-BLE-Fragmentierung wie die nativen Apps. Vor jeder Anwendungsnachricht stehen der
-Noise-XX-Handshake, die Anzeige und lokale Bestätigung des SAS-Codes auf beiden
-Seiten und die verschlüsselte gegenseitige Bestätigung (`CONFIRM_PAIR`). Es gibt
-keinen Klartext-Fallback; Fehler in Handshake, Entschlüsselung oder Fragmentierung
-schließen die Sitzung.
+Web Bluetooth (Erkennung und GATT-Verbindung), die lokale Dateiauswahl sowie der
+verschlüsselte Dateiversand und Dateiempfang sind verfügbar. Der Browser ist der
+Noise-XX-Initiator (BLE-Central) und spricht mit einem Ecosys-BLE-Peripheral
+(Windows- oder iOS-App) über dieselbe BLE-Fragmentierung wie die nativen Apps. Vor
+jeder Anwendungsnachricht stehen der Noise-XX-Handshake, die Anzeige und lokale
+Bestätigung des SAS-Codes auf beiden Seiten und die verschlüsselte gegenseitige
+Bestätigung (`CONFIRM_PAIR`). Es gibt keinen Klartext-Fallback; Fehler in Handshake,
+Entschlüsselung oder Fragmentierung schließen die Sitzung.
 
 Der Browser hat keinen geschützten System-Schlüsselspeicher. Seine Noise-Identität
-entsteht bei jedem Verbindungsaufbau neu im Arbeitsspeicher und wird nicht gespeichert.
-Deshalb erscheint jede neue Browserverbindung beim Gegenüber als neues Gerät und
-verlangt immer den SAS-Vergleich; vorhandene Pin-Einträge der nativen Apps bleiben
-unverändert. Eingehende Dateiangebote lehnt `/web` ab, weil die Seite nur sendet.
-Details stehen in `docs/web-browser-transfer.md`.
+und sein Signaturschlüssel entstehen bei jedem Verbindungsaufbau neu im Arbeitsspeicher
+und werden nicht gespeichert. Deshalb erscheint jede neue Browserverbindung beim
+Gegenüber als neues Gerät und verlangt immer den SAS-Vergleich; vorhandene Pin-Einträge
+der nativen Apps bleiben unverändert. Eingehende Dateiangebote zeigt `/web` mit
+Annehmen/Ablehnen an und akzeptiert sie nie still. Nach dem Empfang prüft der Browser
+die signierte SHA-256-Prüfsumme und den angekündigten Geräteschlüssel; gespeichert wird
+erst über den Knopf „Speichern“ (normaler Browser-Download). Die native App muss dafür
+geöffnet bleiben und bietet einen eigenen Bereich „Browser“. Details stehen in
+`docs/web-browser-transfer.md`.
 
 ## Dokumentation
 
