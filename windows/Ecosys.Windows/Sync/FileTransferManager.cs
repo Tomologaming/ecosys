@@ -29,7 +29,8 @@ public sealed record IncomingFileState(
     IncomingFileOffer? Offer,
     long ReceivedBytes,
     string? SavedPath,
-    string StatusText);
+    string StatusText,
+    uint ResumeChunks = 0);
 
 public sealed record OutgoingFileState(
     FileSendStage Stage,
@@ -41,11 +42,28 @@ public sealed record OutgoingFileState(
     int TotalChunks,
     string StatusText);
 
+/// <summary>One interrupted transfer shown in the Files page list.</summary>
+public sealed record InterruptedTransferInfo(
+    string TransferId,
+    string FileName,
+    long Size,
+    long BytesReceived,
+    bool IsIncoming,
+    string? SenderId,
+    bool CanResume,
+    long UpdatedAtMs,
+    string StatusText);
+
 /// <summary>
 /// Windows-side orchestration for the protocol v1 file transfer. All public
 /// methods must be called on the UI thread; outbound envelopes come from the
 /// shared Rust encoders and every inbound frame has already been authenticated,
 /// validated and replay-checked by the Noise coordinator.
+///
+/// Resume: incoming partial files and outgoing jobs are persisted in
+/// <see cref="TransferResumeStore"/>. A resumed incoming offer is accepted with
+/// <c>file.accept { offset }</c>; a sender receiving an offset continues at that
+/// chunk. The final size and SHA-256 check always covers the whole file.
 /// </summary>
 public sealed class FileTransferManager : IDisposable
 {
@@ -53,14 +71,22 @@ public sealed class FileTransferManager : IDisposable
     private readonly Func<ReadOnlyMemory<byte>, CancellationToken, Task> sendPayload;
     private readonly Func<bool> canSendControl;
     private readonly Func<bool> canTransferFiles;
+    private readonly Func<string?> remoteSenderId;
     private readonly string quarantineDirectory;
     private readonly string receivedDirectory;
+    private readonly TransferResumeStore resumeStore;
 
     private IncomingFileState incoming = new(FileReceiveStage.Idle, null, 0, null, "Bereit für eingehende Dateien.");
     private OutgoingFileState outgoing = new(FileSendStage.Idle, null, null, 0, 0, 0, 0, "Bereit zum Senden.");
     private WindowsFileReceiver? receiver;
     private FileStream? outgoingStream;
     private string? outgoingDigest;
+    private string? outgoingPath;
+    private IncomingResumeRecord? activeIncomingRecord;
+    private OutgoingResumeRecord? outgoingRecord;
+    private string? pendingResumePath;
+    private IncomingResumeRecord? pendingResumeRecord;
+    private string? armedResumeTransferId;
     private bool disposed;
 
     public event EventHandler? StateChanged;
@@ -93,7 +119,8 @@ public sealed class FileTransferManager : IDisposable
         Func<bool> canSendControl,
         Func<bool> canTransferFiles,
         string quarantineDirectory,
-        string receivedDirectory)
+        string receivedDirectory,
+        Func<string?>? remoteSenderId = null)
     {
         this.localPublicKey = localPublicKey ?? throw new ArgumentNullException(nameof(localPublicKey));
         this.sendPayload = sendPayload ?? throw new ArgumentNullException(nameof(sendPayload));
@@ -101,11 +128,17 @@ public sealed class FileTransferManager : IDisposable
         this.canTransferFiles = canTransferFiles ?? throw new ArgumentNullException(nameof(canTransferFiles));
         this.quarantineDirectory = quarantineDirectory ?? throw new ArgumentNullException(nameof(quarantineDirectory));
         this.receivedDirectory = receivedDirectory ?? throw new ArgumentNullException(nameof(receivedDirectory));
+        this.remoteSenderId = remoteSenderId ?? (() => null);
+        var fullQuarantine = Path.GetFullPath(this.quarantineDirectory);
+        var parent = Path.GetDirectoryName(fullQuarantine) ?? fullQuarantine;
+        resumeStore = new TransferResumeStore(fullQuarantine, Path.Combine(parent, "Resume"));
+        try { resumeStore.Prune(Now()); } catch { }
     }
 
     // ------------------------------------------------------------- receiving
 
-    public void HandleIncomingOffer(string transferId, string fileName, long size, long chunks, string sha256)
+    public void HandleIncomingOffer(
+        string transferId, string fileName, long size, long chunks, string sha256, string? senderId = null)
     {
         if (disposed)
             return;
@@ -138,6 +171,62 @@ public sealed class FileTransferManager : IDisposable
             return;
         }
 
+        var bindSenderId = senderId ?? TryCurrentSenderId();
+        uint resumeChunks = 0;
+        string? resumePath = null;
+        IncomingResumeRecord? resumeRecord = null;
+        var stored = resumeStore.FindIncoming(transferId);
+        if (stored is not null)
+        {
+            if (stored.MatchesOffer(offer, bindSenderId) && resumeStore.PartialFileMatches(stored) && stored.ReceivedChunks > 0)
+            {
+                resumeChunks = stored.ReceivedChunks;
+                resumePath = stored.PartialPath;
+                resumeRecord = stored;
+            }
+            else
+            {
+                // Foreign device, changed size/hash or missing partial: never
+                // reuse the old intermediate state. Discard it and ask again.
+                resumeStore.DeleteIncoming(transferId, deletePartial: true);
+                Notify("Zwischenstand verworfen: Gerät oder Datei passt nicht mehr. Bitte erneut entscheiden.");
+            }
+        }
+
+        if (resumeChunks > 0 && resumeRecord is not null)
+        {
+            var autoResume = armedResumeTransferId == transferId &&
+                             string.Equals(TryCurrentSenderId(), bindSenderId, StringComparison.Ordinal);
+            pendingResumePath = resumePath;
+            pendingResumeRecord = resumeRecord;
+            if (autoResume)
+            {
+                armedResumeTransferId = null;
+                SetIncoming(new IncomingFileState(
+                    FileReceiveStage.OfferPending,
+                    offer,
+                    resumeRecord.BytesReceived,
+                    null,
+                    "Datei wird fortgesetzt …",
+                    resumeChunks));
+                _ = AcceptIncomingInternalAsync(offer, resumeChunks, resumePath, resumeRecord);
+                return;
+            }
+
+            var percent = offer.Size <= 0 ? 0 : (int)Math.Clamp(resumeRecord.BytesReceived * 100 / offer.Size, 0, 100);
+            SetIncoming(new IncomingFileState(
+                FileReceiveStage.OfferPending,
+                offer,
+                resumeRecord.BytesReceived,
+                null,
+                $"Abgebrochene Übertragung gefunden – Fortsetzen bei {percent} % (offset {resumeChunks} Chunks).",
+                resumeChunks));
+            OfferReceived?.Invoke(this, offer);
+            return;
+        }
+
+        pendingResumePath = null;
+        pendingResumeRecord = null;
         SetIncoming(new IncomingFileState(
             FileReceiveStage.OfferPending,
             offer,
@@ -157,11 +246,20 @@ public sealed class FileTransferManager : IDisposable
             Notify("Das Dateiangebot ist nicht mehr gültig.");
             return;
         }
+        await AcceptIncomingInternalAsync(offer, incoming.ResumeChunks, pendingResumePath, pendingResumeRecord)
+            .ConfigureAwait(true);
+    }
 
+    private async Task AcceptIncomingInternalAsync(
+        IncomingFileOffer offer,
+        uint resumeChunks,
+        string? resumePath,
+        IncomingResumeRecord? resumeRecord)
+    {
         if (!canTransferFiles() || TryKey() is null)
         {
             await RejectInternalAsync(
-                transferId,
+                offer.TransferId,
                 "Dateiangebot abgelehnt: Der sichere Dateikanal ist nicht verfügbar.").ConfigureAwait(true);
             return;
         }
@@ -170,17 +268,64 @@ public sealed class FileTransferManager : IDisposable
         try
         {
             next = new WindowsFileReceiver(offer, quarantineDirectory, receivedDirectory);
-            next.Accept();
+            IncomingResumeRecord? record;
+            if (resumeChunks > 0 && resumePath is not null && resumeRecord is not null)
+            {
+                next.AcceptResume(resumeChunks, resumePath);
+                record = resumeRecord;
+                record.UpdatedAtMs = Now();
+                resumeStore.SaveIncoming(record);
+            }
+            else
+            {
+                next.Accept();
+                var senderId = TryCurrentSenderId();
+                record = null;
+                if (senderId is not null && next.QuarantinePath is not null)
+                {
+                    record = new IncomingResumeRecord
+                    {
+                        TransferId = offer.TransferId,
+                        FileName = offer.FileName,
+                        Size = offer.Size,
+                        Chunks = offer.Chunks,
+                        Sha256 = offer.Sha256,
+                        ReceivedChunks = 0,
+                        SenderId = senderId,
+                        PartialPath = next.QuarantinePath,
+                        UpdatedAtMs = Now()
+                    };
+                    resumeStore.SaveIncoming(record);
+                }
+            }
             receiver = next;
+            activeIncomingRecord = record;
+            pendingResumePath = null;
+            pendingResumeRecord = null;
             SetIncoming(new IncomingFileState(
-                FileReceiveStage.Receiving, offer, 0, null, "Datei wird empfangen und geprüft …"));
-            await SendControlAsync("accept", transferId).ConfigureAwait(true);
+                FileReceiveStage.Receiving,
+                offer,
+                next.ReceivedBytes,
+                null,
+                resumeChunks > 0
+                    ? $"Datei wird fortgesetzt (ab Chunk {resumeChunks}) und geprüft …"
+                    : "Datei wird empfangen und geprüft …",
+                resumeChunks));
+            if (resumeChunks > 0)
+                await SendAcceptAsync(offer.TransferId, resumeChunks).ConfigureAwait(true);
+            else
+                await SendControlAsync("accept", offer.TransferId).ConfigureAwait(true);
         }
         catch (Exception error)
         {
             next?.Discard();
             if (ReferenceEquals(receiver, next))
                 receiver = null;
+            activeIncomingRecord = null;
+            pendingResumePath = null;
+            pendingResumeRecord = null;
+            // The old partial no longer matches or cannot be resumed: discard it.
+            resumeStore.DeleteIncoming(offer.TransferId, deletePartial: true);
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Failed,
                 offer,
@@ -202,6 +347,8 @@ public sealed class FileTransferManager : IDisposable
 
     private async Task RejectInternalAsync(string transferId, string statusText)
     {
+        pendingResumePath = null;
+        pendingResumeRecord = null;
         SetIncoming(new IncomingFileState(FileReceiveStage.Idle, null, 0, null, statusText));
         if (canSendControl())
             await SendControlBestEffortAsync("reject", transferId, "Ablehnung").ConfigureAwait(true);
@@ -242,6 +389,7 @@ public sealed class FileTransferManager : IDisposable
         try
         {
             receiver.AppendChunk(index, data);
+            PersistIncomingProgress();
             // iOS senders pace chunks on this confirmation; legacy Windows/Android
             // senders ignore it and keep streaming without waiting.
             if (canSendControl())
@@ -251,7 +399,8 @@ public sealed class FileTransferManager : IDisposable
                 activeOffer,
                 receiver.ReceivedBytes,
                 null,
-                "Datei wird empfangen und geprüft …"));
+                "Datei wird empfangen und geprüft …",
+                incoming.ResumeChunks));
         }
         catch (Exception error) when (error is InvalidDataException or IOException or InvalidOperationException)
         {
@@ -261,6 +410,22 @@ public sealed class FileTransferManager : IDisposable
                 DescribeFileError(error, "Der Datei-Chunk wurde abgelehnt. Teil-Datei gelöscht."),
                 received);
             Notify($"Dateiempfang abgebrochen: {error.Message}");
+        }
+    }
+
+    private void PersistIncomingProgress()
+    {
+        if (activeIncomingRecord is null || receiver is null)
+            return;
+        try
+        {
+            activeIncomingRecord.ReceivedChunks = receiver.ReceivedChunks;
+            activeIncomingRecord.UpdatedAtMs = Now();
+            resumeStore.SaveIncoming(activeIncomingRecord);
+        }
+        catch (Exception error)
+        {
+            Notify($"Zwischenstand konnte nicht gespeichert werden: {error.Message}");
         }
     }
 
@@ -352,6 +517,8 @@ public sealed class FileTransferManager : IDisposable
         {
             var savedPath = activeReceiver.CompleteAndPublish();
             receiver = null;
+            activeIncomingRecord = null;
+            resumeStore.DeleteIncoming(activeOffer.TransferId, deletePartial: true);
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Completed,
                 activeOffer,
@@ -364,6 +531,8 @@ public sealed class FileTransferManager : IDisposable
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             receiver = null;
+            activeIncomingRecord = null;
+            resumeStore.DeleteIncoming(activeOffer.TransferId, deletePartial: true);
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Failed,
                 activeOffer,
@@ -384,12 +553,14 @@ public sealed class FileTransferManager : IDisposable
             AbortIncoming(
                 FileReceiveStage.Aborted,
                 "Vom anderen Gerät abgebrochen – Empfang abgebrochen, Teil-Datei gelöscht.");
+            resumeStore.DeleteIncoming(transferId, deletePartial: true);
             return;
         }
         if (outgoing.TransferId == transferId &&
             (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
         {
-            AbortOutgoing(FileSendStage.Aborted, "Vom anderen Gerät abgebrochen – Senden abgebrochen.");
+            DeleteOutgoingRecord();
+            AbortOutgoing(FileSendStage.Aborted, "Vom anderen Gerät abgebrochen – Senden abgebrochen.", keepRecord: false);
             return;
         }
         Notify("Datei-Abbruch ohne aktiven Transfer verworfen.");
@@ -403,13 +574,16 @@ public sealed class FileTransferManager : IDisposable
         if (incoming.Offer?.TransferId == transferId &&
             (incoming.Stage is FileReceiveStage.OfferPending or FileReceiveStage.Receiving))
         {
-            AbortIncoming(FileReceiveStage.Failed, $"Vom anderen Gerät abgebrochen: {reason}");
+            if (incoming.Stage == FileReceiveStage.Receiving)
+                SuspendIncoming(FileReceiveStage.Failed, $"Vom anderen Gerät abgebrochen: {reason} – Teil-Datei bleibt zum Fortsetzen erhalten.");
+            else
+                AbortIncoming(FileReceiveStage.Failed, $"Vom anderen Gerät abgebrochen: {reason}");
             return;
         }
         if (outgoing.TransferId == transferId &&
             (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
         {
-            AbortOutgoing(FileSendStage.Failed, $"Der Empfänger hat abgelehnt: {reason}");
+            AbortOutgoing(FileSendStage.Failed, $"Der Empfänger hat abgelehnt: {reason}", keepRecord: true);
             return;
         }
         Notify($"Datei-Fehlermeldung ohne aktiven Transfer: {reason}");
@@ -421,12 +595,71 @@ public sealed class FileTransferManager : IDisposable
         var received = receivedOverride ?? receiver?.ReceivedBytes ?? incoming.ReceivedBytes;
         receiver?.Discard();
         receiver = null;
+        if (offer is not null)
+            resumeStore.DeleteIncoming(offer.TransferId, deletePartial: true);
+        activeIncomingRecord = null;
+        pendingResumePath = null;
+        pendingResumeRecord = null;
+        SetIncoming(new IncomingFileState(stage, offer, received, null, statusText));
+    }
+
+    /// <summary>Close the receiver but keep its partial file and saved progress.</summary>
+    private void SuspendIncoming(FileReceiveStage stage, string statusText)
+    {
+        var offer = incoming.Offer;
+        var received = receiver?.ReceivedBytes ?? incoming.ReceivedBytes;
+        PersistIncomingProgress();
+        var active = receiver;
+        receiver = null;
+        active?.Suspend();
+        activeIncomingRecord = null;
+        pendingResumePath = null;
+        pendingResumeRecord = null;
         SetIncoming(new IncomingFileState(stage, offer, received, null, statusText));
     }
 
     // -------------------------------------------------------------- sending
 
-    public async Task StartSendAsync(string path)
+    /// <summary>
+    /// Finds an interrupted outgoing job for the same unchanged file and bound
+    /// peer. Hashes the file on the thread pool.
+    /// </summary>
+    public async Task<OutgoingResumeRecord?> FindResumableSendAsync(string path)
+    {
+        if (disposed)
+            return null;
+        var senderId = TryCurrentSenderId();
+        if (senderId is null || string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return null;
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Length < 0 || info.Length > FileTransferRules.MaxFileBytes)
+                return null;
+            var digest = await Task.Run(() =>
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileTransferRules.ChunkBytes, FileOptions.SequentialScan);
+                return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+            }).ConfigureAwait(true);
+            if (disposed)
+                return null;
+            return resumeStore.FindOutgoingForFile(path, info.Length, digest, senderId);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public Task StartSendAsync(string path) => StartSendAsync(path, null);
+
+    /// <summary>
+    /// Offer a file. When <paramref name="resumeTransferId"/> names a persisted
+    /// outgoing job the same transfer ID is reused so the receiver can answer
+    /// with its persisted chunk offset. A fresh start discards stale jobs for
+    /// the same file and peer.
+    /// </summary>
+    public async Task StartSendAsync(string path, string? resumeTransferId)
     {
         if (disposed || !CanStartSend)
             return;
@@ -476,14 +709,66 @@ public sealed class FileTransferManager : IDisposable
             source.Position = 0;
 
             var chunks = FileTransferRules.ChunkCount(size);
-            var transferId = "t-" + Guid.NewGuid().ToString("N");
+            var senderId = TryCurrentSenderId();
+            OutgoingResumeRecord? existing = null;
+            if (!string.IsNullOrEmpty(resumeTransferId))
+            {
+                existing = resumeStore.FindOutgoing(resumeTransferId);
+                if (existing is null ||
+                    !string.Equals(existing.SenderId, senderId, StringComparison.Ordinal) ||
+                    existing.Size != size || existing.Chunks != (uint)chunks ||
+                    !string.Equals(existing.Sha256, digest, StringComparison.Ordinal) ||
+                    !string.Equals(existing.FileName, fileName, StringComparison.Ordinal))
+                {
+                    if (existing is not null)
+                        resumeStore.DeleteOutgoing(existing.TransferId);
+                    throw new InvalidDataException("Der Zwischenstand passt nicht mehr zur Datei oder zum Gerät. Die Datei hat sich geändert.");
+                }
+            }
+            else if (senderId is not null)
+            {
+                // A fresh start replaces stale interrupted jobs for this file/peer.
+                foreach (var stale in resumeStore.ListOutgoing())
+                {
+                    if (string.Equals(stale.SenderId, senderId, StringComparison.Ordinal) &&
+                        stale.Size == size &&
+                        string.Equals(stale.Sha256, digest, StringComparison.Ordinal) &&
+                        string.Equals(Path.GetFullPath(stale.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+                    {
+                        resumeStore.DeleteOutgoing(stale.TransferId);
+                    }
+                }
+            }
+
+            var transferId = existing?.TransferId ?? "t-" + Guid.NewGuid().ToString("N");
             startEnvelope = NativeNoise.EncodeFileOffer(
                 RequireKey(), NewMessageId(), Now(), transferId, fileName,
                 (ulong)size, (uint)chunks, digest);
 
             outgoingStream = stream;
             outgoingDigest = digest;
+            outgoingPath = Path.GetFullPath(path);
             stream = null;
+            if (senderId is not null)
+            {
+                outgoingRecord = new OutgoingResumeRecord
+                {
+                    TransferId = transferId,
+                    FilePath = outgoingPath,
+                    FileName = fileName,
+                    Size = size,
+                    Chunks = (uint)chunks,
+                    Sha256 = digest,
+                    SenderId = senderId,
+                    ConfirmedChunks = existing?.ConfirmedChunks ?? 0,
+                    UpdatedAtMs = Now()
+                };
+                resumeStore.SaveOutgoing(outgoingRecord);
+            }
+            else
+            {
+                outgoingRecord = null;
+            }
             SetOutgoing(new OutgoingFileState(
                 FileSendStage.WaitingForAccept,
                 transferId,
@@ -492,7 +777,9 @@ public sealed class FileTransferManager : IDisposable
                 0,
                 0,
                 chunks,
-                "Warte auf die Annahme durch das andere Gerät …"));
+                existing is not null
+                    ? "Warte auf die Annahme – Fortsetzen wird angeboten …"
+                    : "Warte auf die Annahme durch das andere Gerät …"));
             await SendEnvelopeAsync(startEnvelope).ConfigureAwait(true);
             startEnvelope = null;
         }
@@ -502,16 +789,25 @@ public sealed class FileTransferManager : IDisposable
             if (startEnvelope is not null)
                 CryptographicOperations.ZeroMemory(startEnvelope);
             if (outgoing.Stage == FileSendStage.WaitingForAccept && outgoingStream is not null)
-                AbortOutgoing(FileSendStage.Failed, DescribeFileError(error, "Die Datei konnte nicht gesendet werden."));
+                AbortOutgoing(FileSendStage.Failed, DescribeFileError(error, "Die Datei konnte nicht gesendet werden."), keepRecord: true);
             else
+            {
+                DeleteOutgoingRecord();
                 SetOutgoing(new OutgoingFileState(
                     FileSendStage.Failed, null, null, 0, 0, 0, 0,
                     DescribeFileError(error, "Die Datei konnte nicht gesendet werden.")));
+            }
             Notify($"Datei konnte nicht gesendet werden: {error.Message}");
         }
     }
 
-    public void HandleIncomingAccept(string transferId)
+    public void HandleIncomingAccept(string transferId) => HandleIncomingAccept(transferId, 0);
+
+    /// <summary>
+    /// Accept received. <paramref name="offsetChunks"/> is the receiver's
+    /// persisted chunk offset (0 for a fresh transfer).
+    /// </summary>
+    public void HandleIncomingAccept(string transferId, uint offsetChunks)
     {
         if (disposed)
             return;
@@ -519,14 +815,43 @@ public sealed class FileTransferManager : IDisposable
             outgoing.TransferId == transferId &&
             outgoingStream is not null)
         {
-            SetOutgoing(outgoing with { Stage = FileSendStage.Sending, StatusText = "Datei wird gesendet …" });
-            _ = SendChunksAsync(transferId);
+            if (offsetChunks > (uint)outgoing.TotalChunks)
+            {
+                AbortOutgoing(FileSendStage.Failed, "Ungültiger Fortsetzungsstand vom Empfänger. Senden abgebrochen.", keepRecord: true);
+                Notify("Datei-Annahme mit ungültigem Offset verworfen.");
+                return;
+            }
+            if (offsetChunks > 0)
+            {
+                var record = outgoingRecord;
+                if (record is null ||
+                    !string.Equals(record.TransferId, transferId, StringComparison.Ordinal) ||
+                    record.Chunks != (uint)outgoing.TotalChunks ||
+                    record.Size != outgoing.TotalBytes ||
+                    !string.Equals(record.SenderId, TryCurrentSenderId(), StringComparison.Ordinal))
+                {
+                    AbortOutgoing(FileSendStage.Failed, "Fortsetzung passt nicht zum gespeicherten Sendezustand. Senden abgebrochen.", keepRecord: true);
+                    Notify("Datei-Annahme mit Offset ohne passenden Zwischenstand verworfen.");
+                    return;
+                }
+            }
+            var startBytes = Math.Min((long)offsetChunks * FileTransferRules.ChunkBytes, outgoing.TotalBytes);
+            SetOutgoing(outgoing with
+            {
+                Stage = FileSendStage.Sending,
+                SentBytes = startBytes,
+                ChunksSent = (int)offsetChunks,
+                StatusText = offsetChunks > 0
+                    ? $"Datei wird ab Chunk {offsetChunks} fortgesetzt gesendet …"
+                    : "Datei wird gesendet …"
+            });
+            _ = SendChunksAsync(transferId, offsetChunks);
             return;
         }
 
         if (outgoing.Stage == FileSendStage.Sending)
         {
-            AbortOutgoing(FileSendStage.Failed, "Doppelte oder unerwartete Datei-Annahme. Senden abgebrochen.");
+            AbortOutgoing(FileSendStage.Failed, "Doppelte oder unerwartete Datei-Annahme. Senden abgebrochen.", keepRecord: true);
             Notify("Doppelte Datei-Annahme verworfen.");
             return;
         }
@@ -541,19 +866,20 @@ public sealed class FileTransferManager : IDisposable
         if ((outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending) &&
             outgoing.TransferId == transferId)
         {
-            AbortOutgoing(FileSendStage.Rejected, "Der Empfänger hat die Datei abgelehnt.");
+            DeleteOutgoingRecord();
+            AbortOutgoing(FileSendStage.Rejected, "Der Empfänger hat die Datei abgelehnt.", keepRecord: false);
             return;
         }
         if (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending)
         {
-            AbortOutgoing(FileSendStage.Failed, "Unerwartete Datei-Ablehnung. Senden abgebrochen.");
+            AbortOutgoing(FileSendStage.Failed, "Unerwartete Datei-Ablehnung. Senden abgebrochen.", keepRecord: true);
             Notify("Datei-Ablehnung mit unbekannter Transfer-ID verworfen.");
             return;
         }
         Notify("Unerwartete Datei-Ablehnung ohne aktives Angebot verworfen.");
     }
 
-    private async Task SendChunksAsync(string transferId)
+    private async Task SendChunksAsync(string transferId, uint startChunk)
     {
         var stream = outgoingStream;
         var digest = outgoingDigest;
@@ -565,7 +891,7 @@ public sealed class FileTransferManager : IDisposable
         try
         {
             var key = RequireKey();
-            for (var index = 0; index < state.TotalChunks; index++)
+            for (var index = (int)startChunk; index < state.TotalChunks; index++)
             {
                 if (disposed || outgoing.Stage != FileSendStage.Sending || outgoing.TransferId != transferId)
                     return;
@@ -593,8 +919,11 @@ public sealed class FileTransferManager : IDisposable
                 {
                     SentBytes = offset + expected,
                     ChunksSent = index + 1,
-                    StatusText = "Datei wird gesendet …"
+                    StatusText = index + 1 == state.TotalChunks
+                        ? "Datei wird gesendet …"
+                        : $"Datei wird gesendet … ({index + 1}/{state.TotalChunks})"
                 });
+                PersistOutgoingProgress(index + 1);
             }
 
             if (disposed || outgoing.Stage != FileSendStage.Sending || outgoing.TransferId != transferId)
@@ -605,6 +934,7 @@ public sealed class FileTransferManager : IDisposable
             if (!disposed && outgoing.Stage == FileSendStage.Sending && outgoing.TransferId == transferId)
             {
                 DisposeOutgoingSource();
+                DeleteOutgoingRecord();
                 SetOutgoing(outgoing with
                 {
                     Stage = FileSendStage.Sent,
@@ -616,7 +946,7 @@ public sealed class FileTransferManager : IDisposable
         {
             if (!disposed && outgoing.Stage == FileSendStage.Sending && outgoing.TransferId == transferId)
             {
-                AbortOutgoing(FileSendStage.Failed, DescribeFileError(error, "Das Senden der Datei ist fehlgeschlagen."));
+                AbortOutgoing(FileSendStage.Failed, DescribeFileError(error, "Das Senden der Datei ist fehlgeschlagen."), keepRecord: true);
                 Notify($"Dateiversand fehlgeschlagen: {error.Message}");
             }
         }
@@ -626,29 +956,248 @@ public sealed class FileTransferManager : IDisposable
         }
     }
 
+    private void PersistOutgoingProgress(int confirmedChunks)
+    {
+        if (outgoingRecord is null)
+            return;
+        try
+        {
+            outgoingRecord.ConfirmedChunks = (uint)confirmedChunks;
+            outgoingRecord.UpdatedAtMs = Now();
+            resumeStore.SaveOutgoing(outgoingRecord);
+        }
+        catch (Exception error)
+        {
+            Notify($"Sendezustand konnte nicht gespeichert werden: {error.Message}");
+        }
+    }
+
+    private void DeleteOutgoingRecord()
+    {
+        var record = outgoingRecord;
+        outgoingRecord = null;
+        if (record is not null)
+            resumeStore.DeleteOutgoing(record.TransferId);
+    }
+
+    // ------------------------------------------------------ interrupted list
+
+    public IReadOnlyList<InterruptedTransferInfo> GetInterruptedTransfers()
+    {
+        var list = new List<InterruptedTransferInfo>();
+        if (disposed)
+            return list;
+        var currentSender = TryCurrentSenderId();
+        var activeIncomingId = incoming.Stage is FileReceiveStage.Receiving or FileReceiveStage.OfferPending
+            ? incoming.Offer?.TransferId
+            : null;
+        var activeOutgoingId = outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending
+            ? outgoing.TransferId
+            : null;
+
+        foreach (var record in resumeStore.ListIncoming())
+        {
+            if (record.TransferId == activeIncomingId || !resumeStore.PartialFileMatches(record))
+                continue;
+            var peerMatches = currentSender is not null &&
+                              string.Equals(record.SenderId, currentSender, StringComparison.Ordinal);
+            var percent = record.Size <= 0 ? 0 : (int)Math.Clamp(record.BytesReceived * 100 / record.Size, 0, 100);
+            list.Add(new InterruptedTransferInfo(
+                record.TransferId,
+                record.FileName,
+                record.Size,
+                record.BytesReceived,
+                true,
+                record.SenderId,
+                peerMatches,
+                record.UpdatedAtMs,
+                peerMatches
+                    ? $"Empfang abgebrochen – {percent} % vorhanden. Mit demselben Gerät fortsetzen."
+                    : $"Empfang abgebrochen – {percent} % vorhanden. Fortsetzen nur mit dem ursprünglichen Gerät."));
+        }
+
+        foreach (var record in resumeStore.ListOutgoing())
+        {
+            if (record.TransferId == activeOutgoingId)
+                continue;
+            var peerMatches = currentSender is not null &&
+                              string.Equals(record.SenderId, currentSender, StringComparison.Ordinal);
+            var fileOk = false;
+            try
+            {
+                var info = new FileInfo(record.FilePath);
+                fileOk = info.Exists && info.Length == record.Size;
+            }
+            catch { }
+            var bytes = IncomingResumeRecord.ExpectedPartialBytes(record.Size, record.ConfirmedChunks);
+            var percent = record.Size <= 0 ? 0 : (int)Math.Clamp(bytes * 100 / record.Size, 0, 100);
+            list.Add(new InterruptedTransferInfo(
+                record.TransferId,
+                record.FileName,
+                record.Size,
+                bytes,
+                false,
+                record.SenderId,
+                peerMatches && fileOk && CanStartSend,
+                record.UpdatedAtMs,
+                !fileOk
+                    ? "Quelldatei fehlt oder hat sich geändert. Verwerfen und neu senden."
+                    : peerMatches
+                        ? $"Versand abgebrochen – {percent} % gesendet. Fortsetzen möglich."
+                        : $"Versand abgebrochen – {percent} % gesendet. Fortsetzen nur mit demselben Gerät."));
+        }
+
+        list.Sort((a, b) => b.UpdatedAtMs.CompareTo(a.UpdatedAtMs));
+        return list;
+    }
+
+    /// <summary>
+    /// Resume an interrupted transfer. Incoming records arm an automatic accept
+    /// for the next matching offer from the same peer; outgoing records re-offer
+    /// the same file with the same transfer ID when the peer is connected.
+    /// </summary>
+    public async Task<bool> ResumeInterruptedAsync(string transferId)
+    {
+        if (disposed)
+            return false;
+        var senderId = TryCurrentSenderId();
+        var outgoingItem = resumeStore.FindOutgoing(transferId);
+        if (outgoingItem is not null)
+        {
+            if (!CanStartSend)
+            {
+                Notify("Es läuft bereits eine Dateiübertragung.");
+                return false;
+            }
+            if (senderId is null)
+            {
+                Notify("Verbinde zuerst das ursprüngliche Gerät, um den Versand fortzusetzen.");
+                return false;
+            }
+            if (!string.Equals(outgoingItem.SenderId, senderId, StringComparison.Ordinal))
+            {
+                Notify("Fortsetzen ist nur mit dem ursprünglichen Gerät möglich.");
+                return false;
+            }
+            if (!canTransferFiles() || TryKey() is null)
+            {
+                Notify("Sichere Dateiübertragung ist nicht verfügbar.");
+                return false;
+            }
+            await StartSendAsync(outgoingItem.FilePath, transferId).ConfigureAwait(true);
+            return outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending;
+        }
+
+        var incomingItem = resumeStore.FindIncoming(transferId);
+        if (incomingItem is not null)
+        {
+            if (!resumeStore.PartialFileMatches(incomingItem))
+            {
+                resumeStore.DeleteIncoming(transferId, deletePartial: true);
+                Notify("Die Teil-Datei fehlt oder ist beschädigt und wurde verworfen.");
+                return false;
+            }
+            if (senderId is null)
+            {
+                Notify("Verbinde zuerst das ursprüngliche Gerät. Sobald es die Datei erneut anbietet, setzt Ecosys automatisch fort.");
+                armedResumeTransferId = transferId;
+                return true;
+            }
+            if (!string.Equals(incomingItem.SenderId, senderId, StringComparison.Ordinal))
+            {
+                Notify("Fortsetzen ist nur mit dem ursprünglichen Gerät möglich.");
+                return false;
+            }
+            if (incoming.Stage == FileReceiveStage.OfferPending && incoming.Offer?.TransferId == transferId)
+            {
+                await AcceptIncomingOfferAsync(transferId).ConfigureAwait(true);
+                return true;
+            }
+            armedResumeTransferId = transferId;
+            Notify("Bereit zum Fortsetzen. Sobald das Gerät die Datei erneut anbietet, wird automatisch fortgesetzt.");
+            return true;
+        }
+
+        Notify("Der Zwischenstand wurde nicht gefunden.");
+        return false;
+    }
+
+    public bool DiscardInterrupted(string transferId)
+    {
+        if (disposed)
+            return false;
+        if (incoming.Offer?.TransferId == transferId &&
+            (incoming.Stage is FileReceiveStage.OfferPending or FileReceiveStage.Receiving))
+        {
+            AbortIncoming(FileReceiveStage.Aborted, "Abgebrochene Übertragung verworfen, Teil-Datei gelöscht.");
+            resumeStore.DeleteIncoming(transferId, deletePartial: true);
+            Notify("Zwischenstand verworfen.");
+            return true;
+        }
+        if (outgoing.TransferId == transferId &&
+            (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
+        {
+            DeleteOutgoingRecord();
+            AbortOutgoing(FileSendStage.Aborted, "Versand verworfen.", keepRecord: false);
+            Notify("Sendezustand verworfen.");
+            return true;
+        }
+        var removed = false;
+        if (resumeStore.FindIncoming(transferId) is not null)
+        {
+            resumeStore.DeleteIncoming(transferId, deletePartial: true);
+            removed = true;
+        }
+        if (resumeStore.FindOutgoing(transferId) is not null)
+        {
+            resumeStore.DeleteOutgoing(transferId);
+            removed = true;
+        }
+        if (armedResumeTransferId == transferId)
+            armedResumeTransferId = null;
+        if (removed)
+            Notify("Zwischenstand verworfen.");
+        Notify("Bereit für eingehende Dateien.");
+        return removed;
+    }
+
     // ------------------------------------------------------------- lifecycle
 
-    /// <summary>Discard partial files and stop active transfers when the secure session ends.</summary>
+    /// <summary>
+    /// Keep partial files and persisted jobs when the secure session ends so a
+    /// reconnect can resume. Only explicit discard/cancel or a failed digest
+    /// deletes intermediate state.
+    /// </summary>
     public void OnSessionEnded()
     {
         if (disposed)
             return;
         if (receiver is not null)
         {
-            AbortIncoming(FileReceiveStage.Aborted, "Verbindung getrennt – Empfang abgebrochen, Teil-Datei gelöscht.");
+            SuspendIncoming(FileReceiveStage.Aborted, "Verbindung getrennt – Teil-Datei bleibt zum Fortsetzen erhalten.");
         }
         else if (incoming.Stage == FileReceiveStage.OfferPending)
         {
+            pendingResumePath = null;
+            pendingResumeRecord = null;
             SetIncoming(new IncomingFileState(
                 FileReceiveStage.Aborted, incoming.Offer, 0, null, "Verbindung getrennt – Dateiangebot verworfen."));
         }
 
         if (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending)
-            AbortOutgoing(FileSendStage.Aborted, "Verbindung getrennt – Senden abgebrochen.");
+        {
+            PersistOutgoingProgress(outgoing.ChunksSent);
+            AbortOutgoing(FileSendStage.Aborted, "Verbindung getrennt – Senden abgebrochen. Fortsetzen bleibt möglich.", keepRecord: true);
+        }
     }
 
-    private void AbortOutgoing(FileSendStage stage, string statusText)
+    private void AbortOutgoing(FileSendStage stage, string statusText, bool keepRecord)
     {
+        if (!keepRecord)
+            DeleteOutgoingRecord();
+        else if (outgoingRecord is not null &&
+                 (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending))
+            PersistOutgoingProgress(outgoing.ChunksSent);
         DisposeOutgoingSource();
         SetOutgoing(outgoing with { Stage = stage, StatusText = statusText });
     }
@@ -658,6 +1207,7 @@ public sealed class FileTransferManager : IDisposable
         try { outgoingStream?.Dispose(); } catch { }
         outgoingStream = null;
         outgoingDigest = null;
+        outgoingPath = null;
     }
 
     private async Task SendControlAsync(string kind, string transferId)
@@ -669,6 +1219,14 @@ public sealed class FileTransferManager : IDisposable
             "reject" => NativeNoise.EncodeFileReject(key, NewMessageId(), Now(), transferId),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
+        await SendEnvelopeAsync(envelope).ConfigureAwait(true);
+    }
+
+    private async Task SendAcceptAsync(string transferId, uint offsetChunks)
+    {
+        var envelope = offsetChunks > 0
+            ? NativeNoise.EncodeFileAcceptOffset(RequireKey(), NewMessageId(), Now(), transferId, offsetChunks)
+            : NativeNoise.EncodeFileAccept(RequireKey(), NewMessageId(), Now(), transferId);
         await SendEnvelopeAsync(envelope).ConfigureAwait(true);
     }
 
@@ -731,6 +1289,12 @@ public sealed class FileTransferManager : IDisposable
         return key is { Length: 32 } ? key : null;
     }
 
+    private string? TryCurrentSenderId()
+    {
+        var value = remoteSenderId();
+        return TransferResumeStore.IsValidSenderId(value) ? value : null;
+    }
+
     private static string NewMessageId() => Guid.NewGuid().ToString("N");
 
     private static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -765,6 +1329,15 @@ public sealed class FileTransferManager : IDisposable
     {
         if (disposed)
             return;
+        // Persist and suspend before disposed=true so no partial file is lost.
+        if (receiver is not null)
+        {
+            PersistIncomingProgress();
+            receiver.Suspend();
+            receiver = null;
+        }
+        if (outgoing.Stage is FileSendStage.WaitingForAccept or FileSendStage.Sending)
+            PersistOutgoingProgress(outgoing.ChunksSent);
         disposed = true;
         receiver?.Discard();
         receiver = null;

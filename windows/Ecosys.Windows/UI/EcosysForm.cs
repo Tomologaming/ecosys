@@ -105,6 +105,10 @@ internal sealed class EcosysForm : Form
     private readonly Label receiveFileProgressLabel = new();
     private readonly Label receiveFilePathLabel = new();
     private readonly FileProgressBar receiveFileProgress = new();
+    private readonly GlassPanel interruptedCard = new();
+    private readonly Label interruptedEmptyLabel = new();
+    private readonly Panel interruptedListPanel = new();
+    private bool refreshingInterrupted;
 
     private readonly Label securityTitle = new();
     private readonly Label securityDetail = new();
@@ -197,7 +201,8 @@ internal sealed class EcosysForm : Form
             () => transport.CanSendSecurePayload,
             CanTransferFiles,
             FileTransferManager.DefaultQuarantineDirectory,
-            FileTransferManager.DefaultReceivedDirectory);
+            FileTransferManager.DefaultReceivedDirectory,
+            () => transport.AuthenticatedPeerDeviceId);
         camera = new ContinuityCameraController(
             (payload, token) => transport.SendSecurePayloadAsync(payload, token),
             () => transport.CanSendSecurePayload,
@@ -960,6 +965,7 @@ internal sealed class EcosysForm : Form
 
         page.AddItem(BuildSendFileCard(), 16);
         page.AddItem(BuildReceiveFileCard(), 16);
+        page.AddItem(BuildInterruptedCard(), 16);
 
         var channelCard = BuildChannelCard();
         page.AddItem(channelCard, 16);
@@ -968,7 +974,7 @@ internal sealed class EcosysForm : Form
         note.SetContent(
             Glyph.ShieldCheck,
             "Erst prüfen, dann speichern",
-            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Unvollständige Dateien werden gelöscht. Text aus der Zwischenablage wird nur nach ausdrücklicher Freigabe im Bereich „Zwischenablage“ verschlüsselt geteilt und nicht gespeichert.");
+            "Eingehende Dateien werden erst nach deiner Zustimmung angenommen und nur nach erfolgreicher SHA-256-Prüfung in deinem Downloads-Ordner abgelegt. Abgebrochene Übertragungen bleiben bis zu 7 Tage in einem sicheren Empfangsordner und lassen sich fortsetzen oder verwerfen. Text aus der Zwischenablage wird nur nach ausdrücklicher Freigabe im Bereich „Zwischenablage“ verschlüsselt geteilt und nicht gespeichert.");
         page.AddItem(note, 0);
         return page;
     }
@@ -1172,6 +1178,217 @@ internal sealed class EcosysForm : Form
         card.Resize += (_, _) => LayoutCard();
         LayoutCard();
         return card;
+    }
+
+    private GlassPanel BuildInterruptedCard()
+    {
+        interruptedCard.Height = 300;
+        var badge = new IconBadge
+        {
+            Glyph = Glyph.Sync,
+            Size = new Size(40, 40),
+            Location = new Point(24, 20)
+        };
+        badge.SetTone(StatusTone.Warning);
+
+        var title = NewCardLabel(L("Abgebrochene Übertragungen", "Interrupted transfers"), Theme.CardTitle, Theme.Ink, new Point(76, 18), new Size(400, 22));
+        var subtitle = NewCardLabel(
+            L("Gespeicherte Zwischenstände bleiben 7 Tage erhalten. Fortsetzen ist nur mit demselben Gerät möglich.",
+              "Saved partial transfers stay for 7 days. Resuming only works with the same device."),
+            Theme.BodySmall, Theme.Muted, new Point(76, 42), new Size(520, 20));
+
+        interruptedEmptyLabel.Text = L("Keine abgebrochenen Übertragungen.", "No interrupted transfers.");
+        interruptedEmptyLabel.Font = Theme.BodySmall;
+        interruptedEmptyLabel.ForeColor = Theme.Faint;
+        interruptedEmptyLabel.BackColor = Color.Transparent;
+        interruptedEmptyLabel.AutoSize = false;
+        interruptedEmptyLabel.Location = new Point(24, 88);
+        interruptedEmptyLabel.Size = new Size(600, 22);
+
+        interruptedListPanel.Location = new Point(24, 76);
+        interruptedListPanel.Size = new Size(600, 204);
+        interruptedListPanel.BackColor = Theme.Card;
+        interruptedListPanel.AutoScroll = true;
+
+        interruptedCard.Controls.Add(badge);
+        interruptedCard.Controls.Add(title);
+        interruptedCard.Controls.Add(subtitle);
+        interruptedCard.Controls.Add(interruptedEmptyLabel);
+        interruptedCard.Controls.Add(interruptedListPanel);
+
+        void LayoutCard()
+        {
+            var width = Math.Max(320, interruptedCard.ClientSize.Width);
+            title.Width = Math.Max(160, width - 76 - 24);
+            subtitle.Width = Math.Max(160, width - 76 - 24);
+            interruptedEmptyLabel.Width = Math.Max(200, width - 48);
+            interruptedListPanel.Size = new Size(Math.Max(200, width - 48), 204);
+        }
+
+        interruptedCard.Resize += (_, _) => LayoutCard();
+        LayoutCard();
+        RefreshInterruptedTransfersCard();
+        return interruptedCard;
+    }
+
+    private static string L(string german, string english) =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en" ? english : german;
+
+    private void RefreshInterruptedTransfersCard()
+    {
+        if (refreshingInterrupted || disposed || fileTransfers is null)
+            return;
+        if (InvokeRequired)
+        {
+            PostToUi(RefreshInterruptedTransfersCard);
+            return;
+        }
+        refreshingInterrupted = true;
+        try
+        {
+            var items = fileTransfers.GetInterruptedTransfers();
+            interruptedListPanel.SuspendLayout();
+            interruptedListPanel.Controls.Clear();
+            interruptedEmptyLabel.Visible = items.Count == 0;
+            var width = Math.Max(320, interruptedListPanel.ClientSize.Width - (items.Count > 3 ? SystemInformation.VerticalScrollBarWidth : 0) - 4);
+            var y = 0;
+            foreach (var item in items)
+            {
+                var row = new Panel
+                {
+                    Location = new Point(0, y),
+                    Size = new Size(width, 62),
+                    BackColor = Theme.Surface,
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+                };
+                var name = new Label
+                {
+                    Text = item.FileName,
+                    Font = Theme.BodyStrong,
+                    ForeColor = Theme.Ink,
+                    BackColor = Color.Transparent,
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    UseMnemonic = false,
+                    Location = new Point(12, 7),
+                    Size = new Size(width - 24, 20),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+                };
+                var percent = item.Size <= 0 ? 0 : (int)Math.Clamp(item.BytesReceived * 100 / item.Size, 0, 100);
+                var direction = item.IsIncoming ? L("Empfang", "Receive") : L("Versand", "Send");
+                var meta = new Label
+                {
+                    Text = $"{direction} · {FileTransferRules.FormatSize(item.BytesReceived)} / {FileTransferRules.FormatSize(item.Size)} · {percent} %",
+                    Font = Theme.BodySmall,
+                    ForeColor = Theme.Muted,
+                    BackColor = Color.Transparent,
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    UseMnemonic = false,
+                    Location = new Point(12, 30),
+                    Size = new Size(width - 260, 18),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+                };
+                var status = new Label
+                {
+                    Text = item.StatusText,
+                    Font = Theme.BodySmall,
+                    ForeColor = Theme.Faint,
+                    BackColor = Color.Transparent,
+                    AutoSize = false,
+                    AutoEllipsis = true,
+                    UseMnemonic = false,
+                    Location = new Point(12, 46),
+                    Size = new Size(width - 260, 16),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+                };
+                var resume = RoundedButton.Primary(L("Fortsetzen", "Resume"), Glyph.Sync);
+                resume.Size = new Size(118, 36);
+                resume.Location = new Point(width - 12 - 112 - 8 - 118, 13);
+                resume.Enabled = item.CanResume;
+                resume.AccessibleName = $"{L("Fortsetzen", "Resume")} {item.FileName}";
+                resume.AccessibleDescription = item.StatusText;
+                resume.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                resume.Click += (_, _) => _ = ResumeInterruptedFromUiAsync(item.TransferId);
+                var discard = RoundedButton.Secondary(L("Verwerfen", "Discard"));
+                discard.Size = new Size(112, 36);
+                discard.Location = new Point(width - 12 - discard.Width, 13);
+                discard.AccessibleName = $"{L("Verwerfen", "Discard")} {item.FileName}";
+                discard.AccessibleDescription = L("Löscht Zwischenstand und Teil-Datei.", "Deletes saved progress and the partial file.");
+                discard.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                discard.Click += (_, _) => DiscardInterruptedFromUi(item);
+                row.Controls.Add(name);
+                row.Controls.Add(meta);
+                row.Controls.Add(status);
+                row.Controls.Add(resume);
+                row.Controls.Add(discard);
+                interruptedListPanel.Controls.Add(row);
+                y += 68;
+            }
+            interruptedListPanel.AutoScrollMinSize = new Size(0, y);
+            interruptedListPanel.ResumeLayout();
+        }
+        finally
+        {
+            refreshingInterrupted = false;
+        }
+    }
+
+    private async Task ResumeInterruptedFromUiAsync(string transferId)
+    {
+        if (disposed || fileTransfers is null || !IsUiAlive)
+            return;
+        try
+        {
+            await fileTransfers.ResumeInterruptedAsync(transferId);
+        }
+        catch (Exception ex)
+        {
+            NoticeDialog.Show(this, L("Fortsetzen", "Resume"), L("Fortsetzen nicht möglich", "Cannot resume"), ex.Message, null, NoticeKind.Warning);
+        }
+        if (IsUiAlive)
+        {
+            RefreshInterruptedTransfersCard();
+            RefreshFileTransferUi();
+        }
+    }
+
+    private void DiscardInterruptedFromUi(InterruptedTransferInfo item)
+    {
+        if (disposed || fileTransfers is null || !IsUiAlive)
+            return;
+        var confirm = MessageBox.Show(
+            this,
+            $"{L("Zwischenstand und Teil-Datei verwerfen?", "Discard saved progress and partial file?")}\n{item.FileName}",
+            L("Verwerfen", "Discard"),
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes)
+            return;
+        fileTransfers.DiscardInterrupted(item.TransferId);
+        RefreshInterruptedTransfersCard();
+        RefreshFileTransferUi();
+    }
+
+    private async Task SendFileWithResumePromptAsync(string path)
+    {
+        if (fileTransfers is null)
+            return;
+        var match = await fileTransfers.FindResumableSendAsync(path);
+        if (match is not null)
+        {
+            using var prompt = new ResumeSendDialog(match.FileName, match.Size, match.ConfirmedChunks);
+            var result = prompt.ShowDialog(this);
+            if (result == DialogResult.Cancel)
+                return;
+            if (result == DialogResult.Yes)
+            {
+                await fileTransfers.StartSendAsync(path, match.TransferId);
+                return;
+            }
+        }
+        await fileTransfers.StartSendAsync(path);
     }
 
     private ScrollPage BuildSecurityPage()
@@ -3042,7 +3259,7 @@ internal sealed class EcosysForm : Form
             AddLog("Dateiversand abgebrochen: sichere Übertragung nicht verfügbar");
             return;
         }
-        await fileTransfers.StartSendAsync(dialog.FileName);
+        await SendFileWithResumePromptAsync(dialog.FileName);
     }
 
     private async Task SendFileViaNfcAsync()
@@ -3141,7 +3358,7 @@ internal sealed class EcosysForm : Form
 
             AddLog("NFC bestätigt – Datei wird über die bestehende Verbindung gesendet");
             SetStatus("NFC bestätigt – Datei wird gesendet …");
-            await fileTransfers.StartSendAsync(dialog.FileName);
+            await SendFileWithResumePromptAsync(dialog.FileName);
         }
         catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
         {
@@ -3179,7 +3396,7 @@ internal sealed class EcosysForm : Form
             return;
         }
 
-        using var dialog = new FileOfferDialog(offer, connectedName ?? "Ecosys-Gerät");
+        using var dialog = new FileOfferDialog(offer, connectedName ?? "Ecosys-Gerät", fileTransfers.Incoming.ResumeChunks);
         var accepted = dialog.ShowDialog(this) == DialogResult.Yes;
         if (accepted)
             _ = fileTransfers.AcceptIncomingOfferAsync(offer.TransferId);
@@ -3361,6 +3578,7 @@ internal sealed class EcosysForm : Form
             toolTip.SetToolTip(receiveFilePathLabel, savedPath ?? string.Empty);
         if (receiveLayoutChanged)
             layoutReceiveFileCard?.Invoke();
+        RefreshInterruptedTransfersCard();
     }
 
     private static string FileText(OutgoingFileState state) =>
@@ -3505,11 +3723,20 @@ internal sealed class EcosysForm : Form
                         payload.GetProperty("fileName").GetString() ?? string.Empty,
                         payload.GetProperty("size").GetInt64(),
                         payload.GetProperty("chunks").GetInt64(),
-                        payload.GetProperty("sha256").GetString() ?? string.Empty);
+                        payload.GetProperty("sha256").GetString() ?? string.Empty,
+                        validatedSender);
                     break;
                 case "file.accept":
-                    fileTransfers?.HandleIncomingAccept(payload.GetProperty("transferId").GetString() ?? string.Empty);
+                {
+                    uint offsetChunks = 0;
+                    if (payload.TryGetProperty("offset", out var offsetElement) &&
+                        !offsetElement.TryGetUInt32(out offsetChunks))
+                        offsetChunks = 0;
+                    fileTransfers?.HandleIncomingAccept(
+                        payload.GetProperty("transferId").GetString() ?? string.Empty,
+                        offsetChunks);
                     break;
+                }
                 case "file.reject":
                     fileTransfers?.HandleIncomingReject(payload.GetProperty("transferId").GetString() ?? string.Empty);
                     break;

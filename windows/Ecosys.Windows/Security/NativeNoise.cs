@@ -175,6 +175,11 @@ public sealed class NativeNoise
             [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
             [In] byte[] transferId, nuint transferIdLength, out NativeBuffer output);
 
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_accept_offset", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int EncodeFileAcceptOffset(
+            [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
+            [In] byte[] transferId, nuint transferIdLength, uint offsetChunks, out NativeBuffer output);
+
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_encode_file_reject", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int EncodeFileReject(
             [In] byte[] localKey, [In] byte[] messageId, nuint messageIdLength, long timestampMs,
@@ -210,6 +215,9 @@ public sealed class NativeNoise
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_accept_chunk_ex", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int FileReceiverAcceptChunkEx(IntPtr handle, uint index, [In] byte[] data, nuint dataLength, out byte disposition);
+
+        [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_received_chunks", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int FileReceiverReceivedChunks(IntPtr handle, out uint chunks);
 
         [DllImport("ecosys_core", EntryPoint = "ecosys_windows_file_receiver_finish", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int FileReceiverFinish(IntPtr handle);
@@ -679,6 +687,27 @@ public sealed class NativeNoise
         }
     }
 
+    /// <summary>Accepts an offer and tells the sender to continue at the persisted chunk offset.</summary>
+    public static byte[] EncodeFileAcceptOffset(
+        byte[] localPublicKey, string messageId, long timestampMs, string transferId, uint offsetChunks)
+    {
+        RequireFileKey(localPublicKey);
+        var id = Encoding.UTF8.GetBytes(messageId);
+        var transfer = Encoding.UTF8.GetBytes(transferId);
+        try
+        {
+            var status = NativeMethods.EncodeFileAcceptOffset(
+                localPublicKey, id, (nuint)id.Length, timestampMs,
+                transfer, (nuint)transfer.Length, offsetChunks, out var output);
+            return ConsumeBuffer(status, output, "file accept encoding");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(id);
+            CryptographicOperations.ZeroMemory(transfer);
+        }
+    }
+
     public static byte[] EncodeFileReject(byte[] localPublicKey, string messageId, long timestampMs, string transferId)
     {
         RequireFileKey(localPublicKey);
@@ -808,6 +837,14 @@ public sealed class NativeNoise
             {
                 CryptographicOperations.ZeroMemory(copy);
             }
+        }
+
+        /// <summary>Number of chunks accepted so far (the resume offset).</summary>
+        public uint ReceivedChunks()
+        {
+            ThrowIfFailed(
+                NativeMethods.FileReceiverReceivedChunks(RequireHandle(), out var chunks), "file progress");
+            return chunks;
         }
 
         public void Finish()

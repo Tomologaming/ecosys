@@ -266,6 +266,20 @@ pub unsafe extern "C" fn ecosys_windows_encode_file_accept(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_encode_file_accept_offset(
+    local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
+    timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
+    offset_chunks: u32, output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_encode_file_accept_offset(
+            local_static_key, message_id, message_id_len, timestamp_ms,
+            transfer_id, transfer_id_len, offset_chunks, output,
+        )
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ecosys_windows_encode_file_reject(
     local_static_key: *const u8, message_id: *const u8, message_id_len: usize,
     timestamp_ms: i64, transfer_id: *const u8, transfer_id_len: usize,
@@ -388,6 +402,14 @@ pub unsafe extern "C" fn ecosys_windows_file_receiver_accept_chunk_ex(
             handle, index, data, data_len, disposition_out,
         )
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_file_receiver_received_chunks(
+    handle: *const EcosysWindowsFileReceiver,
+    chunks_out: *mut u32,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_file_receiver_received_chunks(handle, chunks_out) }
 }
 
 #[no_mangle]

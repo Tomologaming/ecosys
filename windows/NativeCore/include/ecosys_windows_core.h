@@ -81,6 +81,14 @@ int32_t ecosys_windows_session_validate_message(
 void ecosys_windows_session_close(EcosysWindowsSession *handle);
 void ecosys_windows_session_free(EcosysWindowsSession *handle);
 
+/* File receiver with retained duplicate disposition and resume offset query. */
+int32_t ecosys_windows_encode_file_accept_offset(
+    const uint8_t *local_static_key, const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms, const uint8_t *transfer_id, size_t transfer_id_len,
+    uint32_t offset_chunks, EcosysWindowsBuffer *output);
+int32_t ecosys_windows_file_receiver_received_chunks(
+    const void *handle, uint32_t *chunks_out);
+
 /* Zeroizes and releases buffers returned by this ABI. */
 void ecosys_windows_buffer_free(EcosysWindowsBuffer buffer);
 

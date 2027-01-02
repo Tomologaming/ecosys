@@ -163,8 +163,18 @@ int32_t ecosys_ios_file_receiver_accept_chunk_ex(
     EcosysIOSFileReceiver *handle, uint32_t index,
     const uint8_t *data, size_t data_len, uint8_t *disposition_out
 );
+/* Reports how many chunks were accepted (the resume offset in chunks). */
+int32_t ecosys_ios_file_receiver_received_chunks(
+    const EcosysIOSFileReceiver *handle, uint32_t *chunks_out);
 int32_t ecosys_ios_file_receiver_finish(EcosysIOSFileReceiver *handle);
 void ecosys_ios_file_receiver_free(EcosysIOSFileReceiver *handle);
+/* Consent response with resume offset; sender continues at offset_chunks. */
+int32_t ecosys_ios_encode_file_accept_offset(
+    const uint8_t *local_static_key,
+    const uint8_t *message_id, size_t message_id_len,
+    int64_t timestamp_ms,
+    const uint8_t *transfer_id, size_t transfer_id_len,
+    uint32_t offset_chunks, EcosysIOSBuffer *output);
 
 /* Transport-only BLE fragmentation for complete encrypted Noise frames. */
 EcosysIOSBleWriter *ecosys_ios_ble_writer_new(const uint8_t *frame, size_t frame_len);

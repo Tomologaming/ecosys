@@ -14,9 +14,10 @@ struct TransferView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            EcosysSectionLabel("DATEIÜBERTRAGUNG")
+            EcosysSectionLabel(IOSResumeText.t("DATEIÜBERTRAGUNG", "FILE TRANSFER"))
             outgoingCard
             incomingCard
+            interruptedCard
         }
         .onChange(of: coordinator.state) { _, newState in
             switch newState {
@@ -63,6 +64,7 @@ struct TransferView: View {
                     itemList(manifest)
                     progressBlock
                 }
+                pendingResumePrompt
                 stateContent
             }
         }
@@ -596,12 +598,22 @@ struct TransferView: View {
                     .foregroundStyle(EcosysTheme.faint)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                if coordinator.incomingResumeChunks > 0 {
+                    EcosysBanner(
+                        text: IOSResumeText.t(
+                            "Gespeicherter Zwischenstand: \(coordinator.incomingResumeChunks) Blöcke bereits empfangen. Nach deiner Zustimmung werden nur die fehlenden Blöcke übertragen.",
+                            "Stored partial transfer: \(coordinator.incomingResumeChunks) blocks already received. After your consent only the missing blocks are sent."
+                        ),
+                        symbol: "arrow.clockwise.circle.fill",
+                        tone: .warning
+                    )
+                }
                 HStack(spacing: 10) {
                     Button {
                         EcosysHaptics.tap()
                         coordinator.rejectIncomingOffer()
                     } label: {
-                        Text("Ablehnen")
+                        Text(IOSResumeText.t("Ablehnen", "Decline"))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: 15))
@@ -609,7 +621,9 @@ struct TransferView: View {
                         EcosysHaptics.tap()
                         coordinator.acceptIncomingOffer()
                     } label: {
-                        Text("Annehmen")
+                        Text(coordinator.incomingResumeChunks > 0
+                             ? IOSResumeText.t("Fortsetzen", "Resume")
+                             : IOSResumeText.t("Annehmen", "Accept"))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 15))
@@ -694,6 +708,125 @@ struct TransferView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
         .animation(reduceMotion ? nil : .snappy(duration: 0.28), value: coordinator.incomingState)
+    }
+
+    // MARK: - Pending outgoing resume prompt
+
+    @ViewBuilder
+    private var pendingResumePrompt: some View {
+        if let record = coordinator.pendingOutgoingResume {
+            VStack(alignment: .leading, spacing: 10) {
+                EcosysBanner(
+                    text: IOSResumeText.t(
+                        "Zwischenstand für \(record.fileName) gefunden: \(record.sentChunks) von \(record.chunks) Blöcken wurden bereits bestätigt.",
+                        "Partial transfer for \(record.fileName) found: \(record.sentChunks) of \(record.chunks) blocks were already confirmed."
+                    ),
+                    symbol: "arrow.clockwise.circle.fill",
+                    tone: .warning
+                )
+                HStack(spacing: 10) {
+                    Button {
+                        EcosysHaptics.tap()
+                        coordinator.declineOutgoingResume()
+                    } label: {
+                        Text(IOSResumeText.t("Neu senden", "Send again"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(EcosysSecondaryButtonStyle(cornerRadius: 15, foreground: ink))
+                    .accessibilityHint(IOSResumeText.t(
+                        "Verwirft den Zwischenstand und beginnt von vorn.",
+                        "Discards the partial transfer and starts from the beginning."
+                    ))
+                    Button {
+                        EcosysHaptics.tap()
+                        coordinator.confirmOutgoingResume()
+                    } label: {
+                        Text(IOSResumeText.t("Fortsetzen", "Resume"))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: 15))
+                    .accessibilityHint(IOSResumeText.t(
+                        "Sendet nur die noch fehlenden Blöcke.",
+                        "Sends only the missing blocks."
+                    ))
+                }
+            }
+        }
+    }
+
+    // MARK: - Interrupted transfers list
+
+    @ViewBuilder
+    private var interruptedCard: some View {
+        if !coordinator.interruptedTransfers.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                header(
+                    title: IOSResumeText.t("Abgebrochene Übertragungen", "Interrupted transfers"),
+                    symbol: "arrow.clockwise.circle.fill",
+                    tone: .warning
+                )
+                ForEach(coordinator.interruptedTransfers) { item in
+                    interruptedRow(item)
+                }
+            }
+            .padding(EcosysTheme.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlass(cornerRadius: EcosysTheme.cardCorner)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: coordinator.interruptedTransfers)
+        }
+    }
+
+    private func interruptedRow(_ item: InterruptedTransferItem) -> some View {
+        let percent = Int((item.progress * 100).rounded(.down))
+        let direction = item.direction == .incoming
+            ? IOSResumeText.t("Eingang", "Incoming")
+            : IOSResumeText.t("Ausgang", "Outgoing")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(item.fileName)
+                    .font(EcosysFont.bodyStrong)
+                    .foregroundStyle(ink)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text("\(percent) %")
+                    .font(EcosysFont.captionStrong.monospacedDigit())
+                    .foregroundStyle(EcosysTheme.muted)
+            }
+            ProgressView(value: item.progress)
+                .progressViewStyle(.linear)
+                .tint(orange)
+            Text("\(direction) · \(formatBytes(item.completedBytes)) / \(formatBytes(item.totalBytes))")
+                .font(EcosysFont.captionMedium.monospacedDigit())
+                .foregroundStyle(EcosysTheme.muted)
+            HStack(spacing: 10) {
+                Button {
+                    EcosysHaptics.tap()
+                    coordinator.discardInterruptedTransfer(id: item.id)
+                } label: {
+                    Text(IOSResumeText.t("Verwerfen", "Discard"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(EcosysDestructiveButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+                .accessibilityLabel(IOSResumeText.t(
+                    "\(item.fileName) verwerfen",
+                    "Discard \(item.fileName)"
+                ))
+                Button {
+                    EcosysHaptics.tap()
+                    coordinator.resumeInterruptedTransfer(id: item.id)
+                } label: {
+                    Text(IOSResumeText.t("Fortsetzen", "Resume"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(EcosysPrimaryButtonStyle(cornerRadius: EcosysTheme.innerCorner))
+                .accessibilityLabel(IOSResumeText.t(
+                    "\(item.fileName) fortsetzen",
+                    "Resume \(item.fileName)"
+                ))
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: EcosysTheme.cardFillColor), in: RoundedRectangle(cornerRadius: EcosysTheme.innerCorner, style: .continuous))
     }
 
     private func header(title: String, symbol: String, tone: EcosysTone) -> some View {

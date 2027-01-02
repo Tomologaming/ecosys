@@ -104,6 +104,7 @@
             "icon": "code",
             "pages": [
               "de/technology/protocol",
+              "de/technology/file-transfer-resume",
               "de/technology/architecture",
               "de/technology/build-and-test"
             ]
@@ -152,6 +153,7 @@
             "icon": "code",
             "pages": [
               "en/technology/protocol",
+              "en/technology/file-transfer-resume",
               "en/technology/architecture",
               "en/technology/build-and-test"
             ]

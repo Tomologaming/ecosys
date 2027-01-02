@@ -115,7 +115,9 @@ enum IOSFileTransferErrorCode: String, CaseIterable, Sendable {
 /// Noise authentication, peer binding, schema validation and replay checks.
 enum IOSFileTransferWire: Equatable, Sendable {
     case offer(IOSIncomingFileOffer)
-    case accept(transferID: String)
+    /// `offset` is the number of chunks already persisted by the receiver.
+    /// Existing peers that do not send `offset` are parsed as 0 (fresh start).
+    case accept(transferID: String, offset: UInt32)
     case reject(transferID: String)
     case chunk(transferID: String, index: UInt32, data: Data)
     case ack(transferID: String, index: UInt32)
@@ -127,7 +129,7 @@ enum IOSFileTransferWire: Equatable, Sendable {
     var transferID: String {
         switch self {
         case .offer(let offer): return offer.transferID
-        case .accept(let transferID), .reject(let transferID), .cancel(let transferID):
+        case .accept(let transferID, _), .reject(let transferID), .cancel(let transferID):
             return transferID
         case .chunk(let transferID, _, _), .ack(let transferID, _):
             return transferID
@@ -168,7 +170,15 @@ enum IOSFileTransferWireParser {
             return .offer(offer)
         case "file.accept":
             guard let transferID = transferID(payload) else { return nil }
-            return .accept(transferID: transferID)
+            var offset: UInt32 = 0
+            if let rawOffset = payload["offset"] {
+                guard let value = unsigned(rawOffset),
+                      value <= UInt64(IOSFileTransferRules.maxChunks) else {
+                    return nil
+                }
+                offset = UInt32(value)
+            }
+            return .accept(transferID: transferID, offset: offset)
         case "file.reject":
             guard let transferID = transferID(payload) else { return nil }
             return .reject(transferID: transferID)

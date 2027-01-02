@@ -64,7 +64,14 @@ final class IOSFileTransferProtocolTests: XCTestCase {
         ]))
         XCTAssertNotNil(legacyOffer)
 
-        XCTAssertEqual(parse(envelope(type: "file.accept", payload: ["transferId": transferID])), .accept(transferID: transferID))
+        XCTAssertEqual(parse(envelope(type: "file.accept", payload: ["transferId": transferID])), .accept(transferID: transferID, offset: 0))
+        XCTAssertEqual(
+            parse(envelope(type: "file.accept", payload: ["transferId": transferID, "offset": NSNumber(value: 3)])),
+            .accept(transferID: transferID, offset: 3)
+        )
+        XCTAssertNil(parse(envelope(type: "file.accept", payload: ["transferId": transferID, "offset": NSNumber(value: -1)])))
+        XCTAssertNil(parse(envelope(type: "file.accept", payload: ["transferId": transferID, "offset": "1"])))
+        XCTAssertNil(parse(envelope(type: "file.accept", payload: ["transferId": transferID, "offset": NSNumber(value: 99999)])))
         XCTAssertEqual(parse(envelope(type: "file.reject", payload: ["transferId": transferID])), .reject(transferID: transferID))
         XCTAssertEqual(parse(envelope(type: "file.cancel", payload: ["transferId": transferID])), .cancel(transferID: transferID))
         XCTAssertEqual(

@@ -72,10 +72,17 @@ final class ShareTransferCoordinator: ObservableObject {
     /// Explicit send path chosen by the user. Nil until the user chooses
     /// Bluetooth or Netzwerk; there is no automatic fallback or preselection.
     @Published private(set) var selectedRoute: EcosysSearchRoute?
+    /// Interrupted incoming and outgoing transfers that can be resumed or discarded.
+    @Published private(set) var interruptedTransfers: [InterruptedTransferItem] = []
+    /// Persisted chunks of the currently offered incoming transfer (0 = fresh).
+    @Published private(set) var incomingResumeChunks: UInt32 = 0
+    /// Matching interrupted outgoing job that asks the user to resume or restart.
+    @Published private(set) var pendingOutgoingResume: IOSOutgoingResumeRecord?
 
     let bluetooth: BluetoothManager
     private let outboxStore: ShareInboxStore?
     private let stateStore: TransferStateStore?
+    private let resumeStore: TransferResumeStore?
     private let liveActivity = TransferLiveActivityManager()
     private var cancellables = Set<AnyCancellable>()
 
@@ -97,6 +104,13 @@ final class ShareTransferCoordinator: ObservableObject {
     private var incomingOffer: IOSIncomingFileOffer?
     private var incomingSenderName = "Ecosys-Gerät"
     private var incomingReceivedBytes: Int64 = 0
+    private var incomingResumeRecord: IOSIncomingResumeRecord?
+    private var incomingResumeSenderID: String?
+    private var outgoingResumeRecord: IOSOutgoingResumeRecord?
+    private var armedIncomingResumeTransferId: String?
+    private var armedOutgoingResumeTransferId: String?
+    private var approvedOutgoingResumeTransferId: String?
+    private var pendingOutgoingResumeIndex: Int?
     private var recentCompletedTransfers: [String: String] = [:]
     private var recentCompletedOrder: [String] = []
 
@@ -112,6 +126,7 @@ final class ShareTransferCoordinator: ObservableObject {
         self.bluetooth = bluetooth
         self.outboxStore = try? ShareInboxStore.applicationSupportStore()
         self.stateStore = try? TransferStateStore()
+        self.resumeStore = try? TransferResumeStore()
         bindBluetooth()
         bindNotifications()
         bluetooth.onFileTransferMessage = { [weak self] message in
@@ -120,6 +135,7 @@ final class ShareTransferCoordinator: ObservableObject {
             }
         }
         reconcileOnLaunch()
+        refreshInterruptedTransfers()
         consumePendingCancelIfNeeded()
     }
 
@@ -253,12 +269,7 @@ final class ShareTransferCoordinator: ObservableObject {
                             self.failOutgoing("Bluetooth ist ausgeschaltet oder nicht verfügbar.", keepJob: true, sendCancel: false)
                         }
                         if self.incomingOffer != nil || self.incomingReceiver != nil {
-                            self.failIncoming(
-                                "Bluetooth ist ausgeschaltet oder nicht verfügbar.",
-                                transferID: self.incomingOffer?.transferID,
-                                code: nil,
-                                sendError: false
-                            )
+                            self.interruptIncoming("Bluetooth ist ausgeschaltet oder nicht verfügbar.")
                         }
                         return
                     }
@@ -274,6 +285,9 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func reconcileOnLaunch() {
         outboxStore?.purgeStaleStagingDirectories()
+        // Prune expired resume records and their partial files, then remove
+        // only old orphaned .part files without a valid record.
+        resumeStore?.prune()
         IOSFileQuarantineReceiver.purgeStaleQuarantineFiles()
         guard let stateStore else {
             liveActivity.endAllOrphans()
@@ -645,8 +659,192 @@ final class ShareTransferCoordinator: ObservableObject {
             failOutgoing("Verbindung wurde während des Transfers getrennt.", keepJob: true, sendCancel: false)
         }
         if incomingOffer != nil || incomingReceiver != nil {
-            failIncoming("Verbindung wurde während des Empfangs getrennt.", transferID: incomingOffer?.transferID, code: nil, sendError: false)
+            interruptIncoming("Verbindung wurde während des Empfangs getrennt.")
         }
+    }
+
+    // MARK: - Interrupted transfer list
+
+    func refreshInterruptedTransfers() {
+        guard let resumeStore else {
+            interruptedTransfers = []
+            return
+        }
+        let incoming = resumeStore.loadIncoming().map { record in
+            InterruptedTransferItem(
+                id: "in:" + record.transferId,
+                direction: .incoming,
+                transferId: record.transferId,
+                fileName: record.fileName,
+                totalBytes: Int64(record.size),
+                completedBytes: Int64(record.partialBytes),
+                peerId: record.senderId
+            )
+        }
+        let outgoing = resumeStore.loadOutgoing().map { record in
+            let bytes = min(UInt64(record.sentChunks) * UInt64(IOSFileTransferRules.chunkBytes), record.size)
+            return InterruptedTransferItem(
+                id: "out:" + record.transferId,
+                direction: .outgoing,
+                transferId: record.transferId,
+                fileName: record.fileName,
+                totalBytes: Int64(record.size),
+                completedBytes: Int64(bytes),
+                peerId: record.peerId
+            )
+        }
+        interruptedTransfers = incoming + outgoing
+    }
+
+    func resumeInterruptedTransfer(id: String) {
+        if id.hasPrefix("in:") {
+            let transferId = String(id.dropFirst(3))
+            armedIncomingResumeTransferId = transferId
+            if incomingOffer?.transferID == transferId, incomingResumeRecord != nil {
+                acceptIncomingOffer()
+            } else {
+                detailText = IOSResumeText.t(
+                    "Warte auf das erneute Angebot des Absenders für denselben Transfer. Der Zwischenstand bleibt erhalten.",
+                    "Waiting for the sender to offer the same transfer again. The partial file is kept."
+                )
+            }
+            return
+        }
+        guard id.hasPrefix("out:"), let resumeStore else { return }
+        let transferId = String(id.dropFirst(3))
+        guard let record = resumeStore.outgoingRecord(transferId: transferId) else {
+            refreshInterruptedTransfers()
+            return
+        }
+        armedOutgoingResumeTransferId = transferId
+        approvedOutgoingResumeTransferId = transferId
+        pendingOutgoingResume = nil
+        pendingOutgoingResumeIndex = nil
+        if activeJob != nil {
+            switch state {
+            case .failed, .cancelled:
+                retryTransfer()
+            default:
+                detailText = IOSResumeText.t(
+                    "Das Gerät bleibt ausgewählt. Wähle dieselbe Datei erneut, um bei \(record.fileName) fortzusetzen.",
+                    "The device stays selected. Choose the same file again to resume \(record.fileName)."
+                )
+            }
+        } else {
+            detailText = IOSResumeText.t(
+                "Wähle \(record.fileName) erneut aus. Ecosys verwendet denselben Transfer und dieselbe Peer-ID weiter.",
+                "Choose \(record.fileName) again. Ecosys reuses the same transfer and peer binding."
+            )
+        }
+    }
+
+    func discardInterruptedTransfer(id: String) {
+        if id.hasPrefix("in:") {
+            let transferId = String(id.dropFirst(3))
+            resumeStore?.deleteIncoming(transferId: transferId)
+            if incomingOffer?.transferID == transferId {
+                incomingReceiver?.discard()
+                incomingReceiver = nil
+                incomingOffer = nil
+                incomingReceivedBytes = 0
+                incomingState = .cancelled
+            }
+            if armedIncomingResumeTransferId == transferId { armedIncomingResumeTransferId = nil }
+            if incomingResumeRecord?.transferId == transferId {
+                incomingResumeRecord = nil
+                incomingResumeChunks = 0
+            }
+        } else if id.hasPrefix("out:") {
+            let transferId = String(id.dropFirst(3))
+            resumeStore?.deleteOutgoing(transferId: transferId)
+            if outgoingResumeRecord?.transferId == transferId { outgoingResumeRecord = nil }
+            if approvedOutgoingResumeTransferId == transferId { approvedOutgoingResumeTransferId = nil }
+            if armedOutgoingResumeTransferId == transferId { armedOutgoingResumeTransferId = nil }
+            if pendingOutgoingResume?.transferId == transferId {
+                pendingOutgoingResume = nil
+                pendingOutgoingResumeIndex = nil
+            }
+        }
+        refreshInterruptedTransfers()
+        detailText = IOSResumeText.t(
+            "Zwischenstand wurde verworfen.",
+            "The partial transfer was discarded."
+        )
+    }
+
+    /// User chose to continue the detected interrupted outgoing transfer.
+    func confirmOutgoingResume() {
+        guard let record = pendingOutgoingResume else { return }
+        approvedOutgoingResumeTransferId = record.transferId
+        armedOutgoingResumeTransferId = record.transferId
+        pendingOutgoingResume = nil
+        pendingOutgoingResumeIndex = nil
+        errorMessage = nil
+        state = .authenticated(peerName ?? sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät"))
+        beginSendingActiveJob()
+    }
+
+    /// User chose a fresh transfer; the stored partial send job is discarded.
+    func declineOutgoingResume() {
+        guard let record = pendingOutgoingResume else { return }
+        resumeStore?.deleteOutgoing(transferId: record.transferId)
+        outgoingResumeRecord = nil
+        approvedOutgoingResumeTransferId = nil
+        pendingOutgoingResume = nil
+        pendingOutgoingResumeIndex = nil
+        errorMessage = nil
+        state = .authenticated(peerName ?? sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät"))
+        beginSendingActiveJob()
+    }
+
+    private func interruptIncoming(_ message: String) {
+        let offer = incomingOffer
+        let bytes = incomingReceivedBytes
+        let receiver = incomingReceiver
+        if let offer, let receiver, receiver.isAccepted, receiver.receivedChunks > 0 {
+            receiver.suspend()
+            if let record = incomingResumeRecord {
+                try? resumeStore?.saveIncoming(record)
+            }
+            let saved = IOSResumeText.t(
+                "\(message) Der Zwischenstand wurde gespeichert und kann in „Abgebrochene Übertragungen“ fortgesetzt werden.",
+                "\(message) The partial transfer was saved and can be resumed from the interrupted transfers list."
+            )
+            incomingReceiver = nil
+            incomingOffer = nil
+            incomingReceivedBytes = 0
+            incomingResumeChunks = 0
+            incomingState = .failed(saved)
+            errorMessage = saved
+            detailText = saved
+            refreshInterruptedTransfers()
+            finishLiveActivity(status: .failed, detail: saved, keepVisibleFor: 4, incomingOfferOverride: offer, incomingBytesOverride: bytes)
+            return
+        }
+        injectInterruptedCleanup(offer: offer, bytes: bytes, receiver: receiver, message: message)
+    }
+
+    private func injectInterruptedCleanup(
+        offer: IOSIncomingFileOffer?,
+        bytes: Int64,
+        receiver: IOSFileQuarantineReceiver?,
+        message: String
+    ) {
+        let wasAccepted = receiver?.isAccepted == true
+        receiver?.discard()
+        if wasAccepted, let id = offer?.transferID {
+            // Explicit failure after acceptance discards the partial and record.
+            resumeStore?.deleteIncoming(transferId: id)
+        }
+        incomingReceiver = nil
+        incomingOffer = nil
+        incomingReceivedBytes = 0
+        incomingResumeRecord = nil
+        incomingResumeChunks = 0
+        incomingState = .failed(message)
+        errorMessage = message
+        refreshInterruptedTransfers()
+        finishLiveActivity(status: .failed, detail: message, keepVisibleFor: 4, incomingOfferOverride: offer, incomingBytesOverride: bytes)
     }
 
     private var isOutgoingActiveState: Bool {
@@ -671,7 +869,7 @@ final class ShareTransferCoordinator: ObservableObject {
             failOutgoing("Sichere Sitzung ist nicht bereit; es wurde keine Datei gesendet.", keepJob: true, sendCancel: false)
             return
         }
-        guard outgoingMachine == nil else { return }
+        guard outgoingMachine == nil, pendingOutgoingResume == nil else { return }
         guard let nextIndex = nextPendingItemIndex(in: job.manifest) else {
             completeJob()
             return
@@ -700,6 +898,43 @@ final class ShareTransferCoordinator: ObservableObject {
             guard source.sha256 == item.sha256 else {
                 throw ShareHandoffError.hashMismatch
             }
+            // Resume detection: only the same authenticated peer, same unchanged
+            // file and same offer identity may reuse a persisted transfer ID.
+            let peerID = bluetooth.authenticatedPeerDeviceID ?? ""
+            var resumeRecord: IOSOutgoingResumeRecord?
+            if let current = outgoingResumeRecord,
+               current.matches(
+                   sourceURL: job.itemURLs[index], fileName: item.fileName,
+                   size: source.size, chunks: source.chunks, sha256: source.sha256, peerId: peerID
+               ) {
+                resumeRecord = current
+            } else if let approved = approvedOutgoingResumeTransferId,
+                      let candidate = resumeStore?.outgoingRecord(transferId: approved),
+                      candidate.matches(
+                          sourceURL: job.itemURLs[index], fileName: item.fileName,
+                          size: source.size, chunks: source.chunks, sha256: source.sha256, peerId: peerID
+                      ) {
+                resumeRecord = candidate
+            } else if let existing = resumeStore?.loadOutgoing().first(where: {
+                $0.matches(
+                    sourceURL: job.itemURLs[index], fileName: item.fileName,
+                    size: source.size, chunks: source.chunks, sha256: source.sha256, peerId: peerID
+                )
+            }), pendingOutgoingResume == nil {
+                // Offer the user a resume choice before sending a fresh offer.
+                pendingOutgoingResume = existing
+                pendingOutgoingResumeIndex = index
+                approvedOutgoingResumeTransferId = nil
+                errorMessage = nil
+                detailText = IOSResumeText.t(
+                    "Ein Zwischenstand für \(existing.fileName) ist vorhanden. Fortsetzen oder neu senden?",
+                    "A partial transfer for \(existing.fileName) exists. Resume or send again?"
+                )
+                state = .authenticated(peerName ?? sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät"))
+                return
+            }
+            approvedOutgoingResumeTransferId = nil
+            outgoingResumeRecord = resumeRecord
             currentChunkSource?.close()
             currentChunkSource = source
             currentItemIndex = index
@@ -711,12 +946,15 @@ final class ShareTransferCoordinator: ObservableObject {
             transferredBytes = completedBytesExcludingCurrent()
             totalBytes = job.manifest.totalBytes
             let offer = IOSIncomingFileOffer(
-                transferID: IOSFileTransferRules.randomTransferID(),
+                transferID: resumeRecord?.transferId ?? IOSFileTransferRules.randomTransferID(),
                 fileName: item.fileName,
                 size: source.size,
                 chunks: source.chunks,
                 sha256: source.sha256
             )
+            if resumeRecord == nil {
+                // A fresh transfer ID never inherits an old persisted record.
+            }
             var machine = IOSFileSenderStateMachine(offer: offer, maxAttempts: 3)
             let effect = machine.handle(.start)
             outgoingMachine = machine
@@ -747,6 +985,7 @@ final class ShareTransferCoordinator: ObservableObject {
             guard canSendOutgoingFileData else { throw IOSNoiseError.missingHandle }
             let envelope = try IOSFileMessageEncoder.offer(localPublicKey: try localPublicKey(), offer: offer)
             try bluetooth.sendAuthenticatedEnvelope(envelope)
+            persistOutgoingResumeRecord(offer: offer, sentChunks: outgoingResumeRecord?.transferId == offer.transferID ? (outgoingResumeRecord?.sentChunks ?? 0) : 0)
             scheduleSenderTimeout(seconds: offerTimeoutSeconds)
             detailText = "Biete \(offer.fileName) an. Warte auf Annahme…"
 
@@ -813,6 +1052,11 @@ final class ShareTransferCoordinator: ObservableObject {
         outgoingMachine = nil
         outgoingOffer = nil
         currentItemIndex = nil
+        if let record = outgoingResumeRecord {
+            resumeStore?.deleteOutgoing(transferId: record.transferId)
+            outgoingResumeRecord = nil
+            refreshInterruptedTransfers()
+        }
         transferredBytes = completedBytesExcludingCurrent()
         persistState(.transferring)
         updateLiveActivity(status: .transferring, detail: "\(item.fileName) abgeschlossen", force: true)
@@ -838,6 +1082,15 @@ final class ShareTransferCoordinator: ObservableObject {
         completedItemIDs = Set(job.manifest.items.map { $0.id })
         buildItemProgress()
         transferredBytes = job.manifest.totalBytes
+        if let record = outgoingResumeRecord {
+            resumeStore?.deleteOutgoing(transferId: record.transferId)
+            outgoingResumeRecord = nil
+        }
+        pendingOutgoingResume = nil
+        pendingOutgoingResumeIndex = nil
+        approvedOutgoingResumeTransferId = nil
+        armedOutgoingResumeTransferId = nil
+        refreshInterruptedTransfers()
         stateStore?.clear()
         outboxStore?.deleteJob(transferId: job.manifest.transferId)
         activeJob = nil
@@ -857,6 +1110,21 @@ final class ShareTransferCoordinator: ObservableObject {
         if sendCancel, let transferID = outgoingOffer?.transferID, canSendOutgoingFileData {
             sendFileCancel(transferID: transferID)
         }
+        if sendCancel {
+            if let record = outgoingResumeRecord {
+                resumeStore?.deleteOutgoing(transferId: record.transferId)
+            } else if let transferID = outgoingOffer?.transferID {
+                resumeStore?.deleteOutgoing(transferId: transferID)
+            }
+            outgoingResumeRecord = nil
+            pendingOutgoingResume = nil
+            pendingOutgoingResumeIndex = nil
+            approvedOutgoingResumeTransferId = nil
+        } else if let record = outgoingResumeRecord {
+            // Interruption: keep the record so the same peer can resume.
+            try? resumeStore?.saveOutgoing(record)
+        }
+        refreshInterruptedTransfers()
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
         currentChunkSource?.close()
@@ -888,6 +1156,14 @@ final class ShareTransferCoordinator: ObservableObject {
 
     private func cancelOutgoingByPeer(_ message: String) {
         cancelSenderTimeout()
+        if let record = outgoingResumeRecord {
+            resumeStore?.deleteOutgoing(transferId: record.transferId)
+        } else if let transferID = outgoingOffer?.transferID {
+            resumeStore?.deleteOutgoing(transferId: transferID)
+        }
+        outgoingResumeRecord = nil
+        approvedOutgoingResumeTransferId = nil
+        refreshInterruptedTransfers()
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
         currentChunkSource?.close()
@@ -969,24 +1245,72 @@ final class ShareTransferCoordinator: ObservableObject {
 
     // MARK: - Incoming file messages on sender side
 
-    private func handleIncomingAccept(_ transferID: String) {
+    private func handleIncomingAccept(_ transferID: String, offset: UInt32) {
         guard let offer = outgoingOffer, offer.transferID == transferID,
               var machine = outgoingMachine else {
             handleUnexpectedTransferID(transferID)
             return
         }
-        let effect = machine.handle(.accepted)
+        // Only this job's persisted transfer may resume at a non-zero offset.
+        if offset > 0 {
+            guard let record = outgoingResumeRecord,
+                  record.transferId == transferID,
+                  record.peerId == bluetooth.authenticatedPeerDeviceID,
+                  record.matches(
+                      sourceURL: currentChunkSource?.url ?? URL(fileURLWithPath: record.sourcePath),
+                      fileName: offer.fileName, size: offer.size, chunks: offer.chunks,
+                      sha256: offer.sha256, peerId: record.peerId
+                  ) else {
+                outgoingMachine = machine
+                failOutgoing(senderFailureMessage("protocol_error"), keepJob: false, sendCancel: true)
+                return
+            }
+        }
+        let effect = machine.handle(.acceptedOffset(offset: offset))
         guard effect != .none else { return }
         cancelSenderTimeout()
         outgoingMachine = machine
-        detailText = "Annahme empfangen. Übertragung startet…"
-        updateLiveActivity(status: .transferring, detail: "Übertragung startet", force: true)
+        if let record = outgoingResumeRecord {
+            let next = max(record.sentChunks, offset)
+            if let updated = record.advance(sentChunks: next) {
+                outgoingResumeRecord = updated
+                try? resumeStore?.saveOutgoing(updated)
+            }
+            refreshInterruptedTransfers()
+        }
+        detailText = offset > 0
+            ? IOSResumeText.t("Fortsetzen ab Block \(offset + 1).", "Resuming at block \(offset + 1).")
+            : "Annahme empfangen. Übertragung startet…"
+        updateLiveActivity(status: .transferring, detail: detailText ?? "Übertragung startet", force: true)
         do {
             try executeSenderEffect(effect)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             failOutgoing("Übertragung konnte nicht gestartet werden: \(message)", keepJob: true, sendCancel: true)
         }
+    }
+
+    private func persistOutgoingResumeRecord(offer: IOSIncomingFileOffer, sentChunks: UInt32) {
+        guard let resumeStore,
+              let peerID = bluetooth.authenticatedPeerDeviceID,
+              IOSIncomingResumeRecord.isValidSenderID(peerID),
+              let index = currentItemIndex,
+              let job = activeJob,
+              job.itemURLs.indices.contains(index) else {
+            return
+        }
+        let record = IOSOutgoingResumeRecord(
+            transferId: offer.transferID,
+            fileName: offer.fileName,
+            size: offer.size,
+            chunks: offer.chunks,
+            sha256: offer.sha256,
+            peerId: peerID,
+            sourcePath: job.itemURLs[index].standardizedFileURL.resolvingSymlinksInPath().path,
+            sentChunks: min(sentChunks, offer.chunks)
+        )
+        try? resumeStore.saveOutgoing(record)
+        outgoingResumeRecord = record
     }
 
     private func handleIncomingAck(_ transferID: String, index: UInt32) {
@@ -1018,6 +1342,11 @@ final class ShareTransferCoordinator: ObservableObject {
         if now.timeIntervalSince(lastProgressPersist) >= 1.0 {
             lastProgressPersist = now
             persistState(.transferring)
+            if let record = outgoingResumeRecord,
+               let updated = record.advance(sentChunks: index + 1) {
+                outgoingResumeRecord = updated
+                try? resumeStore?.saveOutgoing(updated)
+            }
         }
         updateLiveActivity(status: .transferring, detail: "Block \(Int(index) + 1) von \(max(1, Int(offer.chunks))) bestätigt", force: false)
         do {
@@ -1077,7 +1406,7 @@ final class ShareTransferCoordinator: ObservableObject {
             if existing.transferID == offer.transferID {
                 if let receiver = incomingReceiver, receiver.isAccepted {
                     // Accept was lost; re-send it for the already accepted offer.
-                    sendFileAccept(transferID: offer.transferID)
+                    sendFileAccept(transferID: offer.transferID, offset: receiver.receivedChunks)
                 }
             } else {
                 sendFileError(transferID: offer.transferID, code: .busy, message: "Auf diesem Gerät läuft bereits eine Übertragung.")
@@ -1088,16 +1417,48 @@ final class ShareTransferCoordinator: ObservableObject {
             sendFileError(transferID: offer.transferID, code: .busy, message: "Auf diesem Gerät läuft bereits eine Übertragung.")
             return
         }
+
+        let senderID = bluetooth.authenticatedPeerDeviceID ?? ""
+        var resumeRecord: IOSIncomingResumeRecord?
+        if let stored = resumeStore?.incomingRecord(transferId: offer.transferID) {
+            if IOSIncomingResumeRecord.isValidSenderID(senderID), stored.matches(offer: offer, senderID: senderID) {
+                resumeRecord = stored
+            } else {
+                // Changed file, different device or foreign transfer ID: the old
+                // partial state must never be resumed.
+                resumeStore?.deleteIncoming(transferId: offer.transferID)
+                detailText = IOSResumeText.t(
+                    "Der gespeicherte Zwischenstand passt nicht mehr zu diesem Angebot und wurde verworfen. Bitte das neue Angebot prüfen.",
+                    "The stored partial transfer no longer matches this offer and was discarded. Please review the new offer."
+                )
+                refreshInterruptedTransfers()
+            }
+        }
         do {
-            let receiver = try IOSFileQuarantineReceiver(offer: offer)
+            let receiver = try IOSFileQuarantineReceiver(
+                offer: offer,
+                resumePartialURL: resumeRecord?.partialURL
+            )
             incomingOffer = offer
             incomingReceiver = receiver
+            incomingResumeRecord = resumeRecord
+            incomingResumeSenderID = senderID
+            incomingResumeChunks = resumeRecord?.receivedChunks ?? 0
             incomingSenderName = sanitizedPeerName(bluetooth.connectedName ?? "Ecosys-Gerät", fallback: "Ecosys-Gerät")
-            incomingReceivedBytes = 0
+            incomingReceivedBytes = Int64(resumeRecord?.partialBytes ?? 0)
             lastIncomingProgressUpdate = .distantPast
             incomingState = .offer(offer, senderName: incomingSenderName)
-            detailText = "Eingehendes Dateiangebot von \(incomingSenderName): \(offer.fileName)."
+            detailText = resumeRecord.map { record in
+                IOSResumeText.t(
+                    "Eingehendes Dateiangebot von \(incomingSenderName): \(offer.fileName). Zwischenstand mit \(record.receivedChunks) Blöcken kann fortgesetzt werden.",
+                    "Incoming offer from \(incomingSenderName): \(offer.fileName). A partial transfer with \(record.receivedChunks) blocks can be resumed."
+                )
+            } ?? "Eingehendes Dateiangebot von \(incomingSenderName): \(offer.fileName)."
             startIncomingLiveActivity(offer: offer, status: .awaitingConfirmation, detail: "Wartet auf deine Bestätigung", canCancel: true)
+            if armedIncomingResumeTransferId == offer.transferID, resumeRecord != nil {
+                armedIncomingResumeTransferId = nil
+                acceptIncomingOffer()
+            }
         } catch {
             sendFileError(transferID: offer.transferID, code: .invalidTransfer, message: "Das Dateiangebot ist ungültig.")
         }
@@ -1129,8 +1490,9 @@ final class ShareTransferCoordinator: ObservableObject {
             failIncoming("Sichere Sitzung ist nicht bereit. Die Datei wurde nicht angenommen.", transferID: offer.transferID, code: .protocolError, sendError: false)
             return
         }
+        let resumeChunks = incomingResumeRecord?.receivedChunks ?? 0
         do {
-            try receiver.accept()
+            try receiver.accept(resumeFromChunks: resumeChunks)
         } catch let error as IOSFileQuarantineReceiver.StoreError where error == .insufficientSpace {
             sendFileError(transferID: offer.transferID, code: .noSpace, message: "Nicht genügend Speicherplatz.")
             failIncoming("Auf diesem Gerät ist nicht genügend Speicherplatz frei.", transferID: offer.transferID, code: nil, sendError: false)
@@ -1140,11 +1502,35 @@ final class ShareTransferCoordinator: ObservableObject {
             failIncoming("Die Datei konnte nicht in Quarantäne vorbereitet werden.", transferID: offer.transferID, code: nil, sendError: false)
             return
         }
-        incomingState = .receiving(offer, receivedBytes: 0)
+        let alreadyBytes = Int64(IOSFileQuarantineReceiver.expectedPartialBytes(forChunks: resumeChunks, offer: offer))
+        incomingReceivedBytes = alreadyBytes
+        incomingState = .receiving(offer, receivedBytes: alreadyBytes)
         lastIncomingProgressUpdate = Date()
         updateIncomingLiveActivity(status: .transferring, detail: "Empfange \(offer.fileName)…")
         errorMessage = nil
-        sendFileAccept(transferID: offer.transferID)
+        // Persist the partial record bound to the authenticated sender device.
+        if let senderID = incomingResumeSenderID,
+           IOSIncomingResumeRecord.isValidSenderID(senderID),
+           let partialURL = receiver.partialFileURL {
+            let record = IOSIncomingResumeRecord(
+                transferId: offer.transferID,
+                fileName: offer.fileName,
+                size: offer.size,
+                chunks: offer.chunks,
+                sha256: offer.sha256,
+                receivedChunks: resumeChunks,
+                senderId: senderID,
+                partialPath: partialURL.path
+            )
+            do {
+                try resumeStore?.saveIncoming(record)
+            } catch {
+                // Resume persistence is best effort; the active transfer still runs.
+            }
+            incomingResumeRecord = record
+        }
+        refreshInterruptedTransfers()
+        sendFileAccept(transferID: offer.transferID, offset: resumeChunks)
     }
 
     func rejectIncomingOffer() {
@@ -1155,6 +1541,9 @@ final class ShareTransferCoordinator: ObservableObject {
         incomingReceiver = nil
         incomingOffer = nil
         incomingReceivedBytes = 0
+        incomingResumeRecord = nil
+        incomingResumeChunks = 0
+        refreshInterruptedTransfers()
         incomingState = .cancelled
         finishLiveActivity(status: .cancelled, detail: "Dateiangebot abgelehnt", keepVisibleFor: 2, incomingOfferOverride: offer, incomingBytesOverride: bytes)
     }
@@ -1164,11 +1553,15 @@ final class ShareTransferCoordinator: ObservableObject {
         let bytes = incomingReceivedBytes
         if let offer {
             sendFileCancel(transferID: offer.transferID)
+            resumeStore?.deleteIncoming(transferId: offer.transferID)
         }
         incomingReceiver?.discard()
         incomingReceiver = nil
         incomingOffer = nil
         incomingReceivedBytes = 0
+        incomingResumeRecord = nil
+        incomingResumeChunks = 0
+        refreshInterruptedTransfers()
         incomingState = .cancelled
         if activeJob == nil && (bluetooth.isTransportConnected || bluetooth.isNoiseAuthenticated || bluetooth.pendingPairingCode != nil) {
             bluetooth.disconnect()
@@ -1204,6 +1597,11 @@ final class ShareTransferCoordinator: ObservableObject {
             if wrote {
                 let upperBound = UInt64(index + 1) * UInt64(IOSFileTransferRules.chunkBytes)
                 incomingReceivedBytes = Int64(min(upperBound, offer.size))
+                if let record = incomingResumeRecord,
+                   let updated = record.advance(receivedChunks: receiver.receivedChunks) {
+                    incomingResumeRecord = updated
+                    try? resumeStore?.saveIncoming(updated)
+                }
             }
             // Acknowledge immediately, then refresh SwiftUI progress at most
             // ten times per second so WLAN bursts do not re-render the view
@@ -1253,6 +1651,10 @@ final class ShareTransferCoordinator: ObservableObject {
             if acknowledge {
                 sendFileComplete(transferID: offer.transferID, sha256: offer.sha256)
             }
+            resumeStore?.deleteIncoming(transferId: offer.transferID)
+            incomingResumeRecord = nil
+            incomingResumeChunks = 0
+            refreshInterruptedTransfers()
             incomingReceivedBytes = Int64(offer.size)
             incomingReceiver = nil
             incomingOffer = nil
@@ -1269,7 +1671,10 @@ final class ShareTransferCoordinator: ObservableObject {
             let isVerificationFailure = (error as? IOSFileQuarantineReceiver.StoreError) == .invalidChunk
             let code: IOSFileTransferErrorCode = isVerificationFailure ? .hashMismatch : .ioFailure
             let message = isVerificationFailure
-                ? "Datei konnte nicht verifiziert werden. Die Quarantänedatei wurde gelöscht."
+                ? IOSResumeText.t(
+                    "Datei passt nicht mehr zur angekündigten Größe oder SHA-256. Der Zwischenstand wurde verworfen. Bitte den Absender um erneutes Senden bitten.",
+                    "The file no longer matches the announced size or SHA-256. The partial transfer was discarded. Please ask the sender to send it again."
+                  )
                 : "Datei konnte nicht sicher veröffentlicht werden. Die Quarantänedatei wurde gelöscht."
             failIncoming(
                 message,
@@ -1297,9 +1702,13 @@ final class ShareTransferCoordinator: ObservableObject {
         if let offer = incomingOffer, offer.transferID == transferID {
             let bytes = incomingReceivedBytes
             incomingReceiver?.discard()
+            resumeStore?.deleteIncoming(transferId: offer.transferID)
             incomingReceiver = nil
             incomingOffer = nil
             incomingReceivedBytes = 0
+            incomingResumeRecord = nil
+            incomingResumeChunks = 0
+            refreshInterruptedTransfers()
             incomingState = .cancelled
             finishLiveActivity(status: .cancelled, detail: "Vom anderen Gerät abgebrochen", keepVisibleFor: 3, incomingOfferOverride: offer, incomingBytesOverride: bytes)
             return
@@ -1334,9 +1743,15 @@ final class ShareTransferCoordinator: ObservableObject {
         let offerForLive = incomingOffer
         let bytesForLive = incomingReceivedBytes
         incomingReceiver?.discard()
+        if let id = incomingOffer?.transferID {
+            resumeStore?.deleteIncoming(transferId: id)
+        }
         incomingReceiver = nil
         incomingOffer = nil
         incomingReceivedBytes = 0
+        incomingResumeRecord = nil
+        incomingResumeChunks = 0
+        refreshInterruptedTransfers()
         incomingState = .failed(message)
         errorMessage = message
         if sendError, let transferID, let code, canSendFileData {
@@ -1357,8 +1772,8 @@ final class ShareTransferCoordinator: ObservableObject {
         switch message {
         case .offer(let offer):
             handleIncomingOffer(offer)
-        case .accept(let transferID):
-            handleIncomingAccept(transferID)
+        case .accept(let transferID, let offset):
+            handleIncomingAccept(transferID, offset: offset)
         case .reject(let transferID), .cancel(let transferID):
             handleIncomingCancel(transferID)
         case .chunk(let transferID, let index, let data):
@@ -1380,10 +1795,14 @@ final class ShareTransferCoordinator: ObservableObject {
         try IOSNoiseIdentityStore().loadOrCreateIdentity().publicKey
     }
 
-    private func sendFileAccept(transferID: String) {
+    private func sendFileAccept(transferID: String, offset: UInt32 = 0) {
         guard canSendFileData else { return }
         do {
-            let envelope = try IOSFileMessageEncoder.accept(localPublicKey: try localPublicKey(), transferID: transferID)
+            let envelope = try IOSFileMessageEncoder.accept(
+                localPublicKey: try localPublicKey(),
+                transferID: transferID,
+                offset: offset
+            )
             try bluetooth.sendAuthenticatedEnvelope(envelope)
         } catch {
             failIncoming("Annahme konnte nicht sicher gesendet werden.", transferID: transferID, code: .protocolError, sendError: false)
@@ -1455,11 +1874,26 @@ final class ShareTransferCoordinator: ObservableObject {
         }
         if let offer = incomingOffer {
             sendFileCancel(transferID: offer.transferID)
+            resumeStore?.deleteIncoming(transferId: offer.transferID)
             incomingReceiver?.discard()
             incomingReceiver = nil
             incomingOffer = nil
+            incomingResumeRecord = nil
+            incomingResumeChunks = 0
             incomingState = .cancelled
         }
+        if let record = outgoingResumeRecord {
+            resumeStore?.deleteOutgoing(transferId: record.transferId)
+            outgoingResumeRecord = nil
+        } else if let transferID {
+            resumeStore?.deleteOutgoing(transferId: transferID)
+        }
+        pendingOutgoingResume = nil
+        pendingOutgoingResumeIndex = nil
+        approvedOutgoingResumeTransferId = nil
+        armedOutgoingResumeTransferId = nil
+        armedIncomingResumeTransferId = nil
+        refreshInterruptedTransfers()
         cancelSenderTimeout()
         connectionTimeoutTask?.cancel()
         connectionTimeoutTask = nil
