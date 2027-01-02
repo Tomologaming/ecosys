@@ -14,3 +14,7 @@ Ecosys separates finding a Bluetooth device from cryptographically authenticatin
 </Steps>
 
 A Bluetooth socket alone is not proof of trust. On errors, the session closes; there is no plaintext fallback.
+
+## Known devices
+
+After a successfully authenticated connection, Ecosys remembers the device in the user profile: device ID, display name, platform, confirmed Noise public key, last used address and last connection time. Known devices are available in the fixed device bar on every page and can be connected directly even when a search does not find them. The saved address is tried first, then a short search; if the device is unreachable, a clear message appears. Direct connect is available only for previously confirmed devices. Every connection keeps using Noise XX with a visible SAS code on both devices. If the key of a known device changes, Ecosys warns clearly and requires a new confirmation. Devices can be renamed and removed. See [docs/known-devices.md](https://github.com/Tomologaming/ecosys/blob/main/docs/known-devices.md).

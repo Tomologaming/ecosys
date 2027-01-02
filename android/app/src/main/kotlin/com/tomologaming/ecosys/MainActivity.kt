@@ -46,6 +46,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +141,10 @@ class MainActivity : ComponentActivity() {
     private var noiseIdentityStore: NoiseIdentityStore? = null
     private var noiseIdentity: NoiseIdentityMaterial? = null
     private val knownPeers = KnownPeers()
+    /// Confirmed devices with public key and last address, persisted by the Rust core.
+    private var confirmedDevices: KnownDeviceStore? = null
+    private lateinit var confirmedDevicesDetail: TextView
+    private lateinit var confirmedDevicesContainer: LinearLayout
     private val knownDevices = LinkedHashMap<String, BluetoothDevice>()
     private val log = ArrayDeque<String>()
     private var receiverRegistered = false
@@ -222,6 +227,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         knownPeers.load(prefs.getString(PEERS_KEY, null))
+        confirmedDevices = runCatching {
+            KnownDeviceStore(File(filesDir, "known-devices.json").absolutePath)
+        }.getOrNull()
         buildUi()
 
         identity = runCatching { DeviceIdentity() }.getOrNull()
@@ -669,6 +677,15 @@ class MainActivity : ComponentActivity() {
             val detail = listOfNotNull(platform, path, state).joinToString(" · ")
             entries.add("$name\n$detail" to {})
             if (connectedName != null) listed.add(connectedName.lowercase(Locale.ROOT))
+        }
+        for (device in confirmedDevices?.list().orEmpty()) {
+            if (!listed.add(device.name.lowercase(Locale.ROOT))) continue
+            val parts = mutableListOf(
+                platformLabel(device.platform),
+                getString(R.string.device_bar_state_known)
+            )
+            if (!device.lastAddress.isNullOrBlank()) parts.add(device.lastAddress)
+            entries.add("${device.name}\n${parts.joinToString(" · ")}" to { connectToConfirmedDevice(device) })
         }
         for (peer in knownPeers.list()) {
             if (!listed.add(peer.name.lowercase(Locale.ROOT))) continue
@@ -1452,14 +1469,33 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(12.dp, 0, 0, 0)
         }
-        headerTexts.addView(label("Frühere Verbindungen", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        headerTexts.addView(label(getString(R.string.known_devices_title), R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        confirmedDevicesDetail = label("", R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
+            setPadding(0, 3.dp, 0, 0)
+            setLineSpacing(2.dp.toFloat(), 1f)
+        }
+        headerTexts.addView(confirmedDevicesDetail)
+        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
+
+        confirmedDevicesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(confirmedDevicesContainer, topMargin(6))
+
+        card.addView(divider(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1.dp).apply {
+            topMargin = 12.dp
+            bottomMargin = 12.dp
+        })
+
+        val legacyHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        legacyHeader.addView(label("Frühere Verbindungen", R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
         knownPeersDetail = label("", R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
             setPadding(0, 3.dp, 0, 0)
             setLineSpacing(2.dp.toFloat(), 1f)
         }
-        headerTexts.addView(knownPeersDetail)
-        header.addView(headerTexts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(header)
+        legacyHeader.addView(knownPeersDetail)
+        card.addView(legacyHeader)
 
         knownPeersContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         card.addView(knownPeersContainer, topMargin(6))
@@ -1841,6 +1877,7 @@ class MainActivity : ComponentActivity() {
             state.startsWith("Noise XX und verschlüsselte Gerätebestätigung erfolgreich")
         if (authenticated) {
             connectionDetail.text = "Geräte authentifiziert · verschlüsselte Nachrichten bereit."
+            recordAuthenticatedKnownDevice(source)
             val path = source?.path
             if (path != null && pendingSendPath == path) flushPendingSend(path)
             val pendingShare = pendingNfcSendUri
@@ -2741,10 +2778,319 @@ class MainActivity : ComponentActivity() {
         if (::activityText.isInitialized) activityText.text = log.joinToString("\n")
     }
 
+    // ------------------------------------------------------ confirmed known devices
+
+    private fun renderKnownDevices() {
+        if (!::confirmedDevicesContainer.isInitialized || !::confirmedDevicesDetail.isInitialized) return
+        val store = confirmedDevices
+        val devices = store?.list().orEmpty()
+        confirmedDevicesDetail.text = when {
+            store == null || !store.isAvailable -> getString(R.string.known_devices_unavailable)
+            devices.isEmpty() -> getString(R.string.known_devices_empty)
+            else -> getString(R.string.known_devices_count, devices.size)
+        }
+        confirmedDevicesContainer.removeAllViews()
+        var first = true
+        for (device in devices) {
+            if (!first) {
+                confirmedDevicesContainer.addView(
+                    divider(),
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1.dp).apply {
+                        topMargin = 10.dp
+                        bottomMargin = 10.dp
+                    }
+                )
+            }
+            first = false
+            confirmedDevicesContainer.addView(knownDeviceRow(device))
+        }
+    }
+
+    private fun knownDeviceRow(device: KnownDevice): View {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(iconTile(R.drawable.ic_lock, 36, color(R.color.ecosys_accent), 18))
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12.dp, 0, 0, 0)
+        }
+        texts.addView(label(device.name, R.dimen.text_body, color(R.color.ecosys_ink), medium = true))
+        val seen = KnownPeers.describeLastSeen(System.currentTimeMillis(), device.lastConnectedAt)
+        val parts = mutableListOf(
+            platformLabel(device.platform),
+            getString(R.string.known_device_last_connected, seen)
+        )
+        texts.addView(
+            label(parts.joinToString(" · "), R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
+                setPadding(0, 2.dp, 0, 0)
+            }
+        )
+        if (!device.lastAddress.isNullOrBlank()) {
+            texts.addView(
+                label(device.lastAddress, R.dimen.text_caption, color(R.color.ecosys_muted)).apply {
+                    setPadding(0, 2.dp, 0, 0)
+                }
+            )
+        }
+        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        container.addView(row)
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val connect = compactButton(getString(R.string.known_device_connect), primary = true).apply {
+            contentDescription = getString(R.string.cd_known_device_connect, device.name)
+        }
+        connect.setOnClickListener { connectToConfirmedDevice(device) }
+        val rename = compactButton(getString(R.string.known_device_rename), primary = false).apply {
+            contentDescription = getString(R.string.cd_known_device_rename, device.name)
+        }
+        rename.setOnClickListener { promptRenameKnownDevice(device) }
+        val forget = compactButton(getString(R.string.known_device_forget), primary = false).apply {
+            contentDescription = getString(R.string.cd_known_device_forget, device.name)
+        }
+        forget.setOnClickListener { promptForgetKnownDevice(device) }
+        buttons.addView(connect)
+        buttons.addView(rename, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = 6.dp
+        })
+        buttons.addView(forget, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = 6.dp
+        })
+        container.addView(buttons, topMargin(8))
+        return container
+    }
+
+    private fun isConnectedToDeviceName(name: String): Boolean {
+        val transport = activeTransport
+        if (transport?.isConnected != true) return false
+        return transport.peerName?.equals(name, ignoreCase = true) == true ||
+            pendingDeviceName?.equals(name, ignoreCase = true) == true
+    }
+
+    /**
+     * Direct reconnect is offered only for devices stored in the confirmed list.
+     * First the last used address is tried, then a short search covers a changed IP.
+     */
+    @SuppressLint("MissingPermission")
+    private fun connectToConfirmedDevice(device: KnownDevice) {
+        val store = confirmedDevices
+        if (store == null || !store.isAvailable || store.find(device.id) == null) {
+            setStatus(getString(R.string.known_device_not_confirmed))
+            return
+        }
+        val lan = KnownDeviceAddress.parseLan(device.lastAddress)
+        if (lan != null) {
+            if (lanTransport == null) startLanTransport()
+            if (lanTransport != null) {
+                setStatus(getString(R.string.known_device_connecting_direct, device.name))
+                addLog("Direktverbindung zu ${device.name} über ${device.lastAddress}")
+                switchTarget(
+                    TransportPath.NETWORK,
+                    lanDevice = LanDevice(lan.host, lan.port, device.name, device.platform.ifEmpty { "unbekannt" })
+                )
+                scheduleKnownDeviceFallback(device)
+                return
+            }
+        }
+        val mac = KnownDeviceAddress.parseRfcomm(device.lastAddress)
+        if (mac != null) {
+            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+            if (adapter != null && hasRequiredPermissions()) {
+                val btDevice = runCatching { adapter.getRemoteDevice(mac) }.getOrNull()
+                if (btDevice != null) {
+                    if (btTransport == null) startBluetooth()
+                    if (btTransport != null) {
+                        setStatus(getString(R.string.known_device_connecting_direct, device.name))
+                        addLog("Direktverbindung zu ${device.name} über ${device.lastAddress}")
+                        switchTarget(TransportPath.BLUETOOTH, btDevice = btDevice)
+                        scheduleKnownDeviceFallback(device)
+                        return
+                    }
+                }
+            }
+        }
+        shortSearchForKnownDevice(device)
+    }
+
+    private fun scheduleKnownDeviceFallback(device: KnownDevice) {
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            if (!isConnectedToDeviceName(device.name)) {
+                shortSearchForKnownDevice(device)
+            }
+        }, 3000L)
+    }
+
+    /** Short discovery after a direct attempt; reports a clear message when the device stays unreachable. */
+    @SuppressLint("MissingPermission")
+    private fun shortSearchForKnownDevice(device: KnownDevice) {
+        setStatus(getString(R.string.known_device_searching, device.name))
+        addLog("Kurze Suche nach ${device.name}")
+        val wantsNetwork = KnownDeviceAddress.parseLan(device.lastAddress) != null || device.lastAddress == null
+        val wantsBluetooth = KnownDeviceAddress.parseRfcomm(device.lastAddress) != null || device.lastAddress == null
+        if (wantsNetwork) startLanDiscovery()
+        if (wantsBluetooth && hasRequiredPermissions()) startDiscovery()
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            if (isConnectedToDeviceName(device.name)) return@postDelayed
+            val lan = knownLanDevices.values.firstOrNull {
+                it.name.equals(device.name, ignoreCase = true) ||
+                    (KnownDeviceAddress.parseLan(device.lastAddress)?.let { saved ->
+                        it.host == saved.host && it.port == saved.port
+                    } == true)
+            }
+            if (lan != null) {
+                switchTarget(TransportPath.NETWORK, lanDevice = lan)
+                return@postDelayed
+            }
+            val bt = knownDevices.values.firstOrNull {
+                val savedMac = KnownDeviceAddress.parseRfcomm(device.lastAddress)
+                it.name.equals(device.name, ignoreCase = true) ||
+                    (savedMac != null && it.address.equals(savedMac, ignoreCase = true))
+            }
+            if (bt != null) {
+                switchTarget(TransportPath.BLUETOOTH, btDevice = bt)
+                return@postDelayed
+            }
+            val message = getString(R.string.known_device_unreachable, device.name)
+            setStatus(message)
+            addLog(message)
+        }, 9000L)
+    }
+
+    private fun promptRenameKnownDevice(device: KnownDevice) {
+        val input = EditText(this).apply {
+            setText(device.name)
+            setSelectAllOnFocus(true)
+            hint = getString(R.string.known_device_rename_hint)
+            setSingleLine(true)
+        }
+        val wrapper = FrameLayout(this).apply {
+            setPadding(24.dp, 8.dp, 24.dp, 0)
+            addView(input)
+        }
+        AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+            .setTitle(getString(R.string.known_device_rename_title))
+            .setView(wrapper)
+            .setPositiveButton(getString(R.string.known_device_rename_save)) { _, _ ->
+                val newName = input.text.toString().trim()
+                val ok = confirmedDevices?.rename(device.id, newName) == true
+                setStatus(
+                    if (ok) getString(R.string.known_device_renamed, newName)
+                    else getString(R.string.known_device_rename_failed)
+                )
+                renderKnownPeers()
+                updateDeviceBar()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun promptForgetKnownDevice(device: KnownDevice) {
+        AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+            .setTitle(getString(R.string.known_device_forget_title))
+            .setMessage(getString(R.string.known_device_forget_message, device.name))
+            .setPositiveButton(getString(R.string.known_device_forget)) { _, _ ->
+                val removed = confirmedDevices?.forget(device.id) == true
+                if (removed) {
+                    setStatus(getString(R.string.known_device_forgot, device.name))
+                    addLog("${device.name} aus den bestätigten Geräten entfernt")
+                }
+                renderKnownPeers()
+                updateDeviceBar()
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    /**
+     * Stores a confirmed device after a completed Noise session. If the peer key
+     * differs from the stored key, a clear warning requires a fresh confirmation
+     * before the new key replaces the old one; the old key is never overwritten silently.
+     */
+    private fun recordAuthenticatedKnownDevice(source: EcosysTransport?) {
+        val store = confirmedDevices ?: return
+        if (!store.isAvailable) return
+        val transport = source ?: activeTransport ?: return
+        val peerId = transport.authenticatedPeerDeviceId ?: return
+        val key = transport.authenticatedPeerStaticKey ?: return
+        if (key.size != 32) return
+        val name = transport.peerName ?: pendingDeviceName ?: getString(R.string.device_fallback_name)
+        val platform = currentPeerPlatform ?: "unbekannt"
+        val address = transport.lastUsedAddress
+        val now = System.currentTimeMillis()
+        // The device ID is derived from the Noise key, so a changed key also
+        // produces a new ID. Detect that case through the stored address/name.
+        val keyHex = key.joinToString("") { "%02x".format(it) }
+        val alias = store.list().firstOrNull { stored ->
+            stored.id != peerId &&
+                !stored.publicKey.equals(keyHex, ignoreCase = true) &&
+                ((address != null && stored.lastAddress == address) ||
+                    stored.name.equals(name, ignoreCase = true))
+        }
+        val keyStatus = if (alias != null) KnownDeviceKeyStatus.CHANGED else store.keyStatus(peerId, key)
+        when (keyStatus) {
+            KnownDeviceKeyStatus.CHANGED -> {
+                val message = getString(R.string.known_device_key_changed_message, name)
+                setStatus(getString(R.string.known_device_key_changed_status, name))
+                addLog("Schlüssel von $name hat sich geändert")
+                AlertDialog.Builder(ContextThemeWrapper(this, R.style.EcosysDialogTheme))
+                    .setTitle(getString(R.string.known_device_key_changed_title))
+                    .setMessage(message)
+                    .setPositiveButton(getString(R.string.known_device_key_changed_accept)) { _, _ ->
+                        val remembered = store.remember(
+                            id = peerId,
+                            name = name,
+                            platform = platform,
+                            publicKey = key,
+                            address = address,
+                            nowMs = now,
+                            replaceChangedKey = true
+                        )
+                        if (alias != null && remembered != KnownDeviceRememberResult.KEY_CHANGED_REQUIRES_CONFIRMATION && remembered != KnownDeviceRememberResult.FAILED) {
+                            store.forget(alias.id)
+                        }
+                        setStatus(getString(R.string.known_device_key_changed_saved, name))
+                        renderKnownPeers()
+                    }
+                    .setNegativeButton(getString(R.string.known_device_key_changed_keep)) { _, _ ->
+                        if (alias == null) store.recordConnection(peerId, null, now)
+                        renderKnownPeers()
+                    }
+                    .setOnCancelListener {
+                        if (alias == null) store.recordConnection(peerId, null, now)
+                        renderKnownPeers()
+                    }
+                    .show()
+            }
+            KnownDeviceKeyStatus.UNKNOWN -> {
+                store.remember(
+                    id = peerId,
+                    name = name,
+                    platform = platform,
+                    publicKey = key,
+                    address = address,
+                    nowMs = now
+                )
+                renderKnownPeers()
+            }
+            KnownDeviceKeyStatus.MATCHES -> {
+                store.recordConnection(peerId, address, now)
+                renderKnownPeers()
+            }
+        }
+    }
+
     // ------------------------------------------------------ known peers
 
     private fun renderKnownPeers() {
         if (!::knownPeersContainer.isInitialized) return
+        renderKnownDevices()
 
         val peers = knownPeers.list()
         val trusted = peers.count { it.trusted }
@@ -2940,6 +3286,8 @@ class MainActivity : ComponentActivity() {
         lanTransport?.close()
         lanTransport = null
         activeTransport = null
+        confirmedDevices?.close()
+        confirmedDevices = null
         noiseIdentity?.close()
         noiseIdentity = null
         super.onDestroy()

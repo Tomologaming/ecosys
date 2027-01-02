@@ -8,6 +8,7 @@ use crate::ios_ffi::{
     self, EcosysIOSBleReassembler, EcosysIOSBleWriter, EcosysIOSBuffer, EcosysIOSFileReceiver,
     EcosysIOSHandshake, EcosysIOSPending, EcosysIOSSession,
 };
+pub use crate::ios_ffi::EcosysKnownDevices;
 
 pub type EcosysWindowsBuffer = EcosysIOSBuffer;
 pub type EcosysWindowsHandshake = EcosysIOSHandshake;
@@ -16,6 +17,7 @@ pub type EcosysWindowsSession = EcosysIOSSession;
 pub type EcosysWindowsFileReceiver = EcosysIOSFileReceiver;
 pub type EcosysWindowsBleWriter = EcosysIOSBleWriter;
 pub type EcosysWindowsBleReassembler = EcosysIOSBleReassembler;
+pub type EcosysWindowsKnownDevices = EcosysKnownDevices;
 
 #[no_mangle]
 pub extern "C" fn ecosys_windows_abi_version() -> u32 {
@@ -448,6 +450,99 @@ pub unsafe extern "C" fn ecosys_windows_ble_reassembler_free(
     handle: *mut EcosysWindowsBleReassembler,
 ) {
     unsafe { ios_ffi::ecosys_ios_ble_reassembler_free(handle) }
+}
+
+/// Opens or creates the persistent known-device store at `path` (UTF-8).
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_new(
+    path: *const u8,
+    path_len: usize,
+) -> *mut EcosysWindowsKnownDevices {
+    unsafe { ios_ffi::ecosys_ios_known_devices_new(path, path_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_list(
+    handle: *const EcosysWindowsKnownDevices,
+    output: *mut EcosysWindowsBuffer,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_known_devices_list(handle, output) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_key_status(
+    handle: *const EcosysWindowsKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    public_key: *const u8,
+    status_out: *mut u8,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_known_devices_key_status(handle, id, id_len, public_key, status_out) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_remember(
+    handle: *mut EcosysWindowsKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    name: *const u8,
+    name_len: usize,
+    platform: *const u8,
+    platform_len: usize,
+    public_key: *const u8,
+    address: *const u8,
+    address_len: usize,
+    now_ms: i64,
+    replace_changed_key: u8,
+    outcome_out: *mut u8,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_known_devices_remember(
+            handle, id, id_len, name, name_len, platform, platform_len, public_key,
+            address, address_len, now_ms, replace_changed_key, outcome_out,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_rename(
+    handle: *mut EcosysWindowsKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    name: *const u8,
+    name_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_known_devices_rename(handle, id, id_len, name, name_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_forget(
+    handle: *mut EcosysWindowsKnownDevices,
+    id: *const u8,
+    id_len: usize,
+) -> i32 {
+    unsafe { ios_ffi::ecosys_ios_known_devices_forget(handle, id, id_len) }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_record_connection(
+    handle: *mut EcosysWindowsKnownDevices,
+    id: *const u8,
+    id_len: usize,
+    address: *const u8,
+    address_len: usize,
+    now_ms: i64,
+) -> i32 {
+    unsafe {
+        ios_ffi::ecosys_ios_known_devices_record_connection(
+            handle, id, id_len, address, address_len, now_ms,
+        )
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ecosys_windows_known_devices_free(handle: *mut EcosysWindowsKnownDevices) {
+    unsafe { ios_ffi::ecosys_ios_known_devices_free(handle) }
 }
 
 /// Zeroizes and releases a buffer returned from this ABI.

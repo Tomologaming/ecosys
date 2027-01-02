@@ -42,7 +42,9 @@ internal sealed record DeviceChoice(
     string State,
     bool IsConnected,
     bool IsKnownPeer,
-    BluetoothDeviceInfo? Discoverable);
+    BluetoothDeviceInfo? Discoverable,
+    bool IsConfirmedKnown = false,
+    string? KnownAddress = null);
 
 /// <summary>
 /// Fixed device bar shown at the top of every page. It shows the connected or
@@ -251,9 +253,11 @@ internal sealed class DeviceChoiceRow : Control
         AccessibleName = $"{choice.Name}, {choice.Platform}, {choice.State}";
         AccessibleDescription = choice.IsConnected
             ? "Dieses Gerät ist das aktuelle Zielgerät."
-            : choice.Discoverable is not null
-                ? "Verbindet dieses Gerät als Zielgerät."
-                : "Öffnet die Suche, um dieses Gerät erneut zu finden.";
+            : choice.IsConfirmedKnown
+                ? "Bekanntes, zuvor bestätigtes Gerät. Verbindet direkt über die gespeicherte Adresse und bei Bedarf eine kurze Suche."
+                : choice.Discoverable is not null
+                    ? "Verbindet dieses Gerät als Zielgerät."
+                    : "Öffnet die Suche, um dieses Gerät erneut zu finden.";
         Height = 62;
     }
 
@@ -330,7 +334,11 @@ internal sealed class DeviceChoiceRow : Control
             new RectangleF(badgeRect.X + 8, badgeRect.Y + 8, badge - 16, badge - 16),
             choice.IsConnected ? Theme.Accent : Theme.Muted);
 
-        var action = choice.IsConnected ? "Aktiv" : choice.Discoverable is not null ? "Verbinden" : "Suchen";
+        var action = choice.IsConnected
+            ? "Aktiv"
+            : choice.IsConfirmedKnown || choice.Discoverable is not null
+                ? "Verbinden"
+                : "Suchen";
         var actionWidth = TextRenderer.MeasureText(
             action,
             Theme.Value,

@@ -177,6 +177,39 @@ int32_t ecosys_ios_ble_reassembler_push(
     EcosysIOSBuffer *output);
 void ecosys_ios_ble_reassembler_free(EcosysIOSBleReassembler *handle);
 
+/* Persistent known-device store (public metadata only, never private keys).
+ * The path points into the current user profile. Mutations persist atomically.
+ * Status codes: 0 = ok/success, 1 = invalid argument or not found/unchanged,
+ * 2 = storage failure (rename/forget/record: 1 = not found, 2 = invalid, 3 = storage). */
+typedef struct EcosysKnownDevices EcosysKnownDevices;
+EcosysKnownDevices *ecosys_ios_known_devices_new(const uint8_t *path, size_t path_len);
+int32_t ecosys_ios_known_devices_list(
+    const EcosysKnownDevices *handle, EcosysIOSBuffer *output);
+/* status_out: 0 = unknown id, 1 = key matches, 2 = key changed. */
+int32_t ecosys_ios_known_devices_key_status(
+    const EcosysKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *public_key, uint8_t *status_out);
+/* outcome_out: 0 = added, 1 = updated, 2 = unchanged,
+ * 3 = key changed and confirmation required (nothing written).
+ * replace_changed_key must be 1 only after a new SAS confirmation. */
+int32_t ecosys_ios_known_devices_remember(
+    EcosysKnownDevices *handle,
+    const uint8_t *id, size_t id_len,
+    const uint8_t *name, size_t name_len,
+    const uint8_t *platform, size_t platform_len,
+    const uint8_t *public_key,
+    const uint8_t *address, size_t address_len,
+    int64_t now_ms, uint8_t replace_changed_key, uint8_t *outcome_out);
+int32_t ecosys_ios_known_devices_rename(
+    EcosysKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *name, size_t name_len);
+int32_t ecosys_ios_known_devices_forget(
+    EcosysKnownDevices *handle, const uint8_t *id, size_t id_len);
+int32_t ecosys_ios_known_devices_record_connection(
+    EcosysKnownDevices *handle, const uint8_t *id, size_t id_len,
+    const uint8_t *address, size_t address_len, int64_t now_ms);
+void ecosys_ios_known_devices_free(EcosysKnownDevices *handle);
+
 /* Zeroizes and releases every buffer returned by this ABI. */
 void ecosys_ios_buffer_free(EcosysIOSBuffer buffer);
 

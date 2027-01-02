@@ -16,6 +16,10 @@ interface EcosysTransport {
     val path: TransportPath
     val peerName: String?
     val authenticatedPeerDeviceId: String?
+    /** Copy of the authenticated peer's 32-byte Noise static public key, or null before authentication. */
+    val authenticatedPeerStaticKey: ByteArray?
+    /** Transport address of the current peer ("lan:host:port" or "rfcomm:MAC") for known-device reconnect. */
+    val lastUsedAddress: String?
     val isConnected: Boolean
     val securityState: SecureSessionGate.State
     val canSendSecurePayload: Boolean

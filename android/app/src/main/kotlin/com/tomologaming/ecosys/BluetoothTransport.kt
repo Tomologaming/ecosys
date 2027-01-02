@@ -46,6 +46,15 @@ class BluetoothTransport internal constructor(
     @Volatile override var authenticatedPeerDeviceId: String? = null
         private set
 
+    /** Confirmed Noise static public key of the authenticated peer; cleared on disconnect. */
+    @Volatile override var authenticatedPeerStaticKey: ByteArray? = null
+        private set
+
+    @Volatile private var peerRfcommAddress: String? = null
+
+    override val lastUsedAddress: String?
+        get() = peerRfcommAddress?.let { "rfcomm:$it" }
+
     override val isConnected: Boolean
         get() = socket?.isConnected == true
 
@@ -110,6 +119,7 @@ class BluetoothTransport internal constructor(
         closeSession()
         runCatching { socket?.close() }
         socket = connected
+        peerRfcommAddress = connected.remoteDevice.address
         peerName = connected.remoteDevice.name ?: "Ecosys-Gerät"
         sessionGate.onTransportConnected()
         onConnected(true)
@@ -138,6 +148,7 @@ class BluetoothTransport internal constructor(
                     ?: throw IllegalStateException("Authenticated peer device ID is unavailable.")
                 secureSession = established
                 authenticatedPeerDeviceId = peerId
+                authenticatedPeerStaticKey = established.remoteStaticKey().copyOf()
                 sessionGate.onApplicationFramesReady()
                 // Runs only after the frame gate is open, so an allowlisted peer can announce
                 // clipboard.state immediately through the authenticated send path.
@@ -240,6 +251,8 @@ class BluetoothTransport internal constructor(
 
     private fun closeSession() {
         authenticatedPeerDeviceId = null
+        authenticatedPeerStaticKey = null
+        peerRfcommAddress = null
         runCatching { secureSession?.close() }
         secureSession = null
     }

@@ -14,3 +14,7 @@ Ecosys trennt das Finden eines Bluetooth-Geräts von der kryptografischen Authen
 </Steps>
 
 Ein Bluetooth-Socket allein ist kein Vertrauensnachweis. Bei Fehlern wird die Sitzung geschlossen; es gibt keinen Klartext-Fallback.
+
+## Bekannte Geräte
+
+Nach einer erfolgreich authentifizierten Verbindung merkt sich Ecosys das Gerät im Benutzerprofil: Geräte-ID, Anzeigename, Plattform, bestätigter öffentlicher Noise-Schlüssel, zuletzt verwendete Adresse und Zeitpunkt der letzten Verbindung. Bekannte Geräte stehen auf jeder Seite in der festen Geräteleiste bereit und lassen sich direkt verbinden, auch wenn eine Suche sie gerade nicht findet. Zuerst wird die gespeicherte Adresse versucht, danach eine kurze Suche; ist das Gerät nicht erreichbar, erscheint eine klare Meldung. Die direkte Verbindung gibt es nur für zuvor bestätigte Geräte. Jede Verbindung nutzt weiter Noise XX mit sichtbarem SAS-Code auf beiden Geräten. Ändert sich der Schlüssel eines bekannten Geräts, warnt Ecosys deutlich und verlangt eine neue Bestätigung. Geräte lassen sich umbenennen und entfernen. Siehe [docs/known-devices.md](https://github.com/Tomologaming/ecosys/blob/main/docs/known-devices.md).

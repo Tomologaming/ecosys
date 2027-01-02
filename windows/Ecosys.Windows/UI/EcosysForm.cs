@@ -80,6 +80,7 @@ internal sealed class EcosysForm : Form
 
     private readonly NearbyDevicesCard nearbyCard = new();
     private readonly KnownPeersCard peersCard = new();
+    private readonly KnownDevicesCard knownDevicesCard = new();
     private readonly CalloutCard bluetoothHint = new();
 
     private readonly InfoRow fileConnectionRow = new();
@@ -119,6 +120,8 @@ internal sealed class EcosysForm : Form
     private readonly Label versionLabel = new();
 
     private KnownPeers peers = new();
+    private KnownDeviceStore knownDevices = KnownDeviceStore.Open();
+    private string? lastRecordedSessionSignature;
     private ClipboardPeerStore clipboardPeers = new();
     private ClipboardCoordinator? clipboard;
     private readonly System.Windows.Forms.Timer clipboardTimer = new() { Interval = 700 };
@@ -188,6 +191,7 @@ internal sealed class EcosysForm : Form
         KeyPreview = true;
 
         peers = KnownPeers.Open(PeerStorePath());
+        knownDevices = KnownDeviceStore.Open(KnownDevicesStorePath());
         clipboardPeers = ClipboardPeerStore.Open(ClipboardStorePath());
         clipboard = new ClipboardCoordinator(clipboardPeers);
         clipboardTimer.Tick += async (_, _) => await PollClipboardAsync();
@@ -240,6 +244,7 @@ internal sealed class EcosysForm : Form
             try { clipboard?.ClearSensitive(); } catch { }
             try { fileTransfers?.Dispose(); } catch { }
             try { nfcPairingService?.Dispose(); } catch { }
+            try { knownDevices.Dispose(); } catch { }
             try { await transport.DisposeAsync(); } catch { }
             try { identity?.Dispose(); } catch { }
             try { noiseIdentity?.Dispose(); } catch { }
@@ -628,6 +633,7 @@ internal sealed class EcosysForm : Form
         nearbyCard.SetCount(TransportKind.Network, "Noch nicht gesucht");
         nearbyCard.Visible = deviceSearchVisible;
         page.AddItem(nearbyCard, 16);
+        page.AddItem(knownDevicesCard, 16);
         page.AddItem(peersCard, 16);
 
         bluetoothHint.SetContent(
@@ -1784,6 +1790,9 @@ internal sealed class EcosysForm : Form
         nearbyCard.ConnectRequested += async (_, device) => await ConnectAsync(device);
         peersCard.TrustToggled += (_, id) => TogglePeerTrust(id);
         peersCard.ClearRequested += (_, _) => ClearPeerHistory();
+        knownDevicesCard.ConnectRequested += async (_, device) => await ConnectKnownDeviceAsync(device.Id, device.Name);
+        knownDevicesCard.RenameRequested += (_, device) => RenameKnownDevice(device);
+        knownDevicesCard.ForgetRequested += (_, device) => ForgetKnownDevice(device);
 
         heroScanButton.Click += (_, _) => RevealDeviceSearch();
         heroDevicesButton.Click += (_, _) => ShowPage(PageId.Devices);
@@ -2166,6 +2175,36 @@ internal sealed class EcosysForm : Form
                 seen.Add(id);
         }
 
+        // Confirmed known devices are always listed, even when the current
+        // search does not find them. Only these entries offer the direct,
+        // address-first connect path.
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var known in knownDevices.List())
+        {
+            if (!seen.Add(known.Id))
+                continue;
+            var address = known.LastAddress;
+            var routeName = address is null
+                ? string.Empty
+                : address.StartsWith("lan:", StringComparison.Ordinal)
+                    ? "WLAN"
+                    : "Bluetooth";
+            var discovered = bluetoothDevices.Concat(networkDevices)
+                .FirstOrDefault(device => DeviceMatchesKnown(device, known));
+            var lastSeen = KnownPeers.DescribeLastSeen(now, known.LastConnectedAt);
+            choices.Add(new DeviceChoice(
+                known.Id,
+                known.Name,
+                PlatformPresentation.DisplayName(known.Platform),
+                routeName,
+                discovered is not null ? "Bekannt · in Reichweite" : $"Bekannt · zuletzt {lastSeen}",
+                false,
+                true,
+                discovered,
+                IsConfirmedKnown: true,
+                KnownAddress: address));
+        }
+
         foreach (var device in bluetoothDevices)
             AddDiscoveredChoice(choices, seen, device, TransportKind.Bluetooth);
         foreach (var device in networkDevices)
@@ -2195,12 +2234,19 @@ internal sealed class EcosysForm : Form
         return choices;
     }
 
+    private static bool DeviceMatchesKnown(BluetoothDeviceInfo device, KnownDevice known) =>
+        !string.IsNullOrWhiteSpace(known.LastAddress) &&
+            string.Equals(device.Id, known.LastAddress, StringComparison.Ordinal) ||
+        string.Equals(device.Name, known.Name, StringComparison.OrdinalIgnoreCase);
+
     private void AddDiscoveredChoice(List<DeviceChoice> choices, HashSet<string> seen, BluetoothDeviceInfo device, TransportKind kind)
     {
         if (!seen.Add(device.Id))
             return;
-        // Known peers are listed below with their stored platform and last-seen state.
+        // Known devices and peers are listed with stored metadata above.
         if (peers.Find(device.Id) is not null)
+            return;
+        if (knownDevices.List().Any(known => DeviceMatchesKnown(device, known)))
             return;
         choices.Add(new DeviceChoice(
             device.Id,
@@ -2218,6 +2264,11 @@ internal sealed class EcosysForm : Form
         CloseDeviceSwitcher();
         if (choice.IsConnected)
             return;
+        if (choice.IsConfirmedKnown && choice.Id is not null)
+        {
+            _ = ConnectKnownDeviceAsync(choice.Id, choice.Name);
+            return;
+        }
         if (choice.Discoverable is not null)
         {
             _ = ConnectAsync(choice.Discoverable);
@@ -2239,6 +2290,241 @@ internal sealed class EcosysForm : Form
         AddLog($"Gerät {choice.Name} nicht in Reichweite – Suche geöffnet");
     }
 
+    // ------------------------------------------------------ known devices
+
+    private static bool IsUsableKnownAddress(string? address) =>
+        address is not null &&
+        (address.StartsWith("lan:", StringComparison.Ordinal) ||
+         address.StartsWith("ble:", StringComparison.Ordinal) ||
+         address.StartsWith("gatt:", StringComparison.Ordinal) ||
+         address.StartsWith("rfcomm:", StringComparison.Ordinal));
+
+    private static TransportKind? KindOfKnownAddress(string? address)
+    {
+        if (address is null)
+            return null;
+        if (address.StartsWith("lan:", StringComparison.Ordinal))
+            return TransportKind.Network;
+        if (address.StartsWith("ble:", StringComparison.Ordinal) ||
+            address.StartsWith("gatt:", StringComparison.Ordinal) ||
+            address.StartsWith("rfcomm:", StringComparison.Ordinal))
+            return TransportKind.Bluetooth;
+        return null;
+    }
+
+    /// <summary>
+    /// Connects only to a device that was previously confirmed and stored in
+    /// the known-device store. Tries the saved address first and then a short
+    /// search for the same device name/address before reporting it unreachable.
+    /// </summary>
+    private async Task ConnectKnownDeviceAsync(string knownId, string name)
+    {
+        if (!IsUiAlive)
+            return;
+        var known = knownDevices.Find(knownId);
+        if (known is null)
+        {
+            NoticeDialog.Show(
+                this,
+                "Bekanntes Gerät",
+                "Gerät nicht bestätigt",
+                "Nur zuvor bestätigte Geräte lassen sich direkt verbinden. Starte für ein neues Gerät „Neues Gerät suchen“.",
+                null,
+                NoticeKind.Info);
+            return;
+        }
+        if (transport.CanSendSecurePayload && string.Equals(transport.AuthenticatedPeerDeviceId, known.Id, StringComparison.Ordinal))
+            return;
+        CloseDeviceSwitcher();
+        AddLog($"Verbinde mit bekanntem Gerät {known.Name}");
+
+        if (IsUsableKnownAddress(known.LastAddress))
+        {
+            var direct = new BluetoothDeviceInfo(known.LastAddress!, known.Name, "Gespeicherte Adresse · bekanntes Gerät");
+            SetConnection(known.Name, "Direkte Verbindung über gespeicherte Adresse wird aufgebaut …");
+            try
+            {
+                await transport.ConnectAsync(direct, lifetime.Token);
+                connectedDeviceId = direct.Id;
+                connectedName = known.Name;
+                SetConnection(known.Name, $"Verbunden über gespeicherte Adresse · Noise-XX-Authentifizierung läuft …");
+                connectedPlatform = known.Platform;
+                lastRecordedSessionSignature = null;
+                AddLog($"Verbunden mit {known.Name} über gespeicherte Adresse");
+                UpdateAllState();
+                return;
+            }
+            catch (OperationCanceledException) when (disposed || lifetime.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                AddLog($"Gespeicherte Adresse von {known.Name} nicht erreichbar: {ex.Message}");
+                SetStatus($"Gespeicherte Adresse nicht erreichbar – suche {known.Name} …");
+                try { await transport.DisconnectAsync(); } catch { }
+                connectedDeviceId = null;
+                connectedName = null;
+                connectedPlatform = null;
+            }
+        }
+
+        // Short search: try the transport path of the saved address first, then
+        // the other path when the address is unknown or the IP changed.
+        var firstKind = KindOfKnownAddress(known.LastAddress);
+        var paths = firstKind switch
+        {
+            TransportKind.Network => new[] { TransportKind.Network, TransportKind.Bluetooth },
+            TransportKind.Bluetooth => new[] { TransportKind.Bluetooth, TransportKind.Network },
+            _ => new[] { TransportKind.Network, TransportKind.Bluetooth }
+        };
+        BluetoothDeviceInfo? match = null;
+        foreach (var path in paths)
+        {
+            if (!IsUiAlive || disposed || lifetime.IsCancellationRequested)
+                return;
+            SetStatus($"Suche kurze Zeit nach {known.Name} über {PathLabel(path)} …");
+            try
+            {
+                await ScanAsync(path);
+            }
+            catch (Exception ex)
+            {
+                AddLog($"Kurze Suche nach {known.Name} über {PathLabel(path)} fehlgeschlagen: {ex.Message}");
+            }
+            match = (path == TransportKind.Network ? networkDevices : bluetoothDevices)
+                .FirstOrDefault(device => DeviceMatchesKnown(device, known));
+            if (match is not null)
+                break;
+        }
+
+        if (match is not null)
+        {
+            AddLog($"{known.Name} über kurze Suche gefunden – verbinde");
+            await ConnectAsync(match);
+            if (transport.IsConnected || connectedDeviceId is not null)
+            {
+                connectedPlatform = known.Platform;
+                lastRecordedSessionSignature = null;
+                UpdateAllState();
+            }
+            return;
+        }
+
+        if (!IsUiAlive)
+            return;
+        connectedDeviceId = null;
+        connectedName = null;
+        connectedPlatform = null;
+        SetConnection(null, "Gerät nicht erreichbar");
+        SetStatus($"{known.Name} ist nicht erreichbar");
+        AddLog($"Bekanntes Gerät {known.Name} nicht erreichbar");
+        NoticeDialog.Show(
+            this,
+            "Bekanntes Gerät",
+            "Gerät nicht erreichbar",
+            $"„{known.Name}“ konnte über die gespeicherte Adresse und eine kurze Suche nicht erreicht werden.",
+            "Prüfe, ob Ecosys auf dem anderen Gerät geöffnet ist und beide Geräte im selben WLAN sind. Du kannst es danach erneut in der Geräteleiste versuchen oder „Neues Gerät suchen“ öffnen.",
+            NoticeKind.Warning);
+        UpdateAllState();
+    }
+
+    /// <summary>
+    /// Stores a device only after the Rust Noise session is authenticated. If
+    /// the stored key differs, the new key replaces the old one only because the
+    /// user just confirmed the new SAS code (the warning was shown beforehand).
+    /// </summary>
+    private void RememberAuthenticatedKnownDeviceIfNeeded()
+    {
+        var peerId = transport.AuthenticatedPeerDeviceId;
+        var key = transport.AuthenticatedPeerStaticKey;
+        if (peerId is null || key is null || key.Length != 32)
+            return;
+        var signature = peerId + ":" + Convert.ToHexString(key);
+        if (string.Equals(lastRecordedSessionSignature, signature, StringComparison.Ordinal))
+            return;
+        lastRecordedSessionSignature = signature;
+
+        var existing = knownDevices.Find(peerId);
+        var keyStatus = knownDevices.KeyStatus(peerId, key);
+        var alias = existing is null ? FindKnownDeviceAlias(key) : null;
+        var fallbackPeer = peers.Find(peerId);
+        var name = existing?.Name
+            ?? alias?.Name
+            ?? connectedName
+            ?? fallbackPeer?.Name
+            ?? "Ecosys-Gerät";
+        var platformSource = !string.IsNullOrWhiteSpace(connectedPlatform)
+            ? connectedPlatform
+            : existing?.Platform ?? alias?.Platform ?? fallbackPeer?.Platform ?? "unbekannt";
+        var platform = platformSource.Trim().ToLowerInvariant();
+        var address = connectedDeviceId ?? alias?.LastAddress;
+        var replaceChangedKey = keyStatus == KnownDeviceKeyStatus.Changed || alias is not null;
+        // A changed key yields a new derived device ID. After the user confirmed
+        // the new SAS, replace the stale entry that shared the address/name.
+        var outcome = knownDevices.RememberConfirmed(
+            peerId,
+            name,
+            platform,
+            key,
+            address,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            replaceChangedKey);
+        if (alias is not null && outcome is KnownDeviceRememberOutcome.Added or KnownDeviceRememberOutcome.Updated or KnownDeviceRememberOutcome.Unchanged)
+            knownDevices.Forget(alias.Id);
+        if (outcome is KnownDeviceRememberOutcome.Added or KnownDeviceRememberOutcome.Updated)
+        {
+            AddLog(outcome == KnownDeviceRememberOutcome.Added
+                ? $"Bekanntes Gerät gespeichert: {name}"
+                : $"Bekanntes Gerät aktualisiert: {name}");
+            RefreshKnownDevices();
+        }
+        else if (outcome == KnownDeviceRememberOutcome.KeyChangedRequiresConfirmation)
+        {
+            // Should not happen after a confirmed SAS, but never overwrite the
+            // old key silently if it does.
+            AddLog($"Schlüssel von {name} wurde nicht automatisch ersetzt");
+        }
+    }
+
+    private void RenameKnownDevice(KnownDevice device)
+    {
+        using var dialog = new RenameDialog(device.Name);
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        var newName = dialog.NewName;
+        if (string.IsNullOrWhiteSpace(newName) || string.Equals(newName, device.Name, StringComparison.Ordinal))
+            return;
+        if (!knownDevices.Rename(device.Id, newName))
+        {
+            SetStatus("Umbenennen fehlgeschlagen");
+            AddLog($"Gerät {device.Name} konnte nicht umbenannt werden");
+            return;
+        }
+        AddLog($"Gerät umbenannt: {device.Name} → {newName}");
+        SetStatus($"Gerät umbenannt in {newName}");
+        RefreshKnownDevices();
+    }
+
+    private void ForgetKnownDevice(KnownDevice device)
+    {
+        using var dialog = new ConfirmDialog(
+            "Gerät entfernen",
+            $"„{device.Name}“ entfernen?",
+            "Das Gerät verschwindet aus der Geräteleiste und der Liste der bekannten Geräte. Die direkte Auswahl ist danach nicht mehr möglich; die Noise-Schlüsselbindung im Windows-Schutzspeicher bleibt unverändert.",
+            "Entfernen");
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+        if (!knownDevices.Forget(device.Id))
+        {
+            SetStatus("Entfernen fehlgeschlagen");
+            return;
+        }
+        AddLog($"Bekanntes Gerät entfernt: {device.Name}");
+        SetStatus($"{device.Name} entfernt");
+        RefreshKnownDevices();
+    }
+
     private void UpdateAllState()
     {
         if (disposed)
@@ -2248,6 +2534,10 @@ internal sealed class EcosysForm : Form
         if (fileChannelWasReady && !channelReady)
             fileTransfers?.OnSessionEnded();
         fileChannelWasReady = channelReady;
+        if (!channelReady)
+            lastRecordedSessionSignature = null;
+        else
+            RememberAuthenticatedKnownDeviceIfNeeded();
 
         if (clipboardSessionReady != channelReady)
         {
@@ -3428,6 +3718,10 @@ internal sealed class EcosysForm : Form
                     connectionTitle.Text = name;
                     connectionDetail.Text = $"{name} ({platform}) · Noise-authentifizierter Peer";
                     AddLog($"Sicheres Hello von {name} ({platform})");
+                    // Update a just-created known-device entry with the peer's
+                    // reported name/platform; a user-renamed entry keeps its name.
+                    lastRecordedSessionSignature = null;
+                    RememberAuthenticatedKnownDeviceIfNeeded();
                     SetStatus($"{name} ist sicher verbunden");
                     if (camera is not null && transport.CanSendSecurePayload)
                     {
@@ -3769,7 +4063,12 @@ internal sealed class EcosysForm : Form
             nativeNoise = new NativeNoise();
             noiseIdentityStore = new NoiseIdentityStore();
             noiseIdentity = noiseIdentityStore.LoadOrCreate(nativeNoise);
-            transport.ConfigureNoise(nativeNoise, noiseIdentity, noiseIdentityStore, RequestNoisePairingApprovalAsync);
+            transport.ConfigureNoise(
+                nativeNoise,
+                noiseIdentity,
+                noiseIdentityStore,
+                RequestNoisePairingApprovalAsync,
+                DescribeKnownDeviceKeyWarning);
             noiseAvailable = true;
             noiseSecurityDetail.Text =
                 "Noise-XX-Identität ist mit Windows DPAPI geschützt. Live-RFCOMM-, BLE- und WLAN-Pairing mit SAS-Bestätigung sind verfügbar. App-Frames bleiben gesperrt, bis die Sitzung authentifiziert ist.";
@@ -3784,7 +4083,63 @@ internal sealed class EcosysForm : Form
         UpdateAllState();
     }
 
-    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, CancellationToken cancellationToken)
+    /// <summary>
+    /// Returns a clear warning when the handshake key belongs to a stored known
+    /// device whose confirmed key differs. The handshake still requires an
+    /// explicit SAS confirmation on both devices.
+    /// </summary>
+    private string? DescribeKnownDeviceKeyWarning(byte[] remoteStaticKey)
+    {
+        if (remoteStaticKey is null || remoteStaticKey.Length != 32)
+            return null;
+        string? peerId;
+        try
+        {
+            peerId = NativeNoise.DeriveDeviceId(remoteStaticKey);
+        }
+        catch
+        {
+            return null;
+        }
+        var existing = knownDevices.Find(peerId);
+        if (existing is not null)
+        {
+            if (knownDevices.KeyStatus(peerId, remoteStaticKey) != KnownDeviceKeyStatus.Changed)
+                return null;
+            return KeyChangedWarning(existing.Name);
+        }
+
+        // The protocol device ID is derived from the Noise public key, so a new
+        // key yields a new ID. Compare the saved address and the display name to
+        // recognize a reinstalled or replaced known device and warn clearly.
+        var alias = FindKnownDeviceAlias(remoteStaticKey);
+        return alias is null ? null : KeyChangedWarning(alias.Name);
+    }
+
+    private KnownDevice? FindKnownDeviceAlias(byte[] remoteStaticKey)
+    {
+        var candidates = knownDevices.List();
+        if (!string.IsNullOrWhiteSpace(connectedDeviceId))
+        {
+            var byAddress = candidates.FirstOrDefault(device =>
+                string.Equals(device.LastAddress, connectedDeviceId, StringComparison.Ordinal) &&
+                !device.PublicKey.AsSpan().SequenceEqual(remoteStaticKey));
+            if (byAddress is not null)
+                return byAddress;
+        }
+        if (!string.IsNullOrWhiteSpace(connectedName))
+        {
+            return candidates.FirstOrDefault(device =>
+                string.Equals(device.Name, connectedName, StringComparison.OrdinalIgnoreCase) &&
+                !device.PublicKey.AsSpan().SequenceEqual(remoteStaticKey));
+        }
+        return null;
+    }
+
+    private static string KeyChangedWarning(string name) =>
+        $"Achtung: Der Sicherheitsschlüssel von „{name}“ hat sich geändert. Das kann bei einer Neuinstallation normal sein – oder bedeuten, dass ein anderes Gerät sich als „{name}“ ausgibt. Vergleiche den Code auf beiden Geräten und bestätige nur, wenn du das Gerät selbst neu eingerichtet hast.";
+
+    private Task<bool> RequestNoisePairingApprovalAsync(string pairingCode, string? warning, CancellationToken cancellationToken)
     {
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -3799,7 +4154,7 @@ internal sealed class EcosysForm : Form
                 }
 
                 var localFingerprint = noiseIdentity is null ? null : NfcToken.FingerprintOf(noiseIdentity.PublicKey);
-                using var dialog = new PairingDialog(pairingCode, cancellationToken, nfcPairingService, localFingerprint);
+                using var dialog = new PairingDialog(pairingCode, cancellationToken, nfcPairingService, localFingerprint, warning);
                 var result = dialog.ShowDialog(this);
                 completion.TrySetResult(result == DialogResult.Yes && !cancellationToken.IsCancellationRequested);
             }
@@ -3838,6 +4193,8 @@ internal sealed class EcosysForm : Form
         "Ecosys",
         "peers.json");
 
+    private static string KnownDevicesStorePath() => KnownDeviceStore.DefaultPath();
+
     private void SavePeers()
     {
         if (!peers.Save())
@@ -3847,9 +4204,18 @@ internal sealed class EcosysForm : Form
     private void RefreshPeers()
     {
         peersCard.Refresh(peers.List, null);
+        knownDevicesCard.Refresh(knownDevices.List(), connectedDeviceId);
         if (pages.TryGetValue(PageId.Devices, out var devicesPage))
             devicesPage.Relayout();
         UpdateDeviceBar();
+        RefreshDeviceSwitcherIfOpen();
+    }
+
+    private void RefreshKnownDevices()
+    {
+        knownDevicesCard.Refresh(knownDevices.List(), connectedDeviceId);
+        if (pages.TryGetValue(PageId.Devices, out var devicesPage))
+            devicesPage.Relayout();
         RefreshDeviceSwitcherIfOpen();
     }
 

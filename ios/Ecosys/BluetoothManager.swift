@@ -162,6 +162,13 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// Local history and legacy UI approvals. An approval is not cryptographic trust.
     @Published private(set) var knownPeers: [KnownPeer] = []
 
+    /// Confirmed known devices (Noise-key-bound) from the shared Rust store.
+    @Published private(set) var knownDevices: [KnownDevice] = []
+    /// Clear message for the UI when a known device cannot be reached or renamed.
+    @Published var knownDeviceMessage: String?
+    /// Explicit warning when a known device presents a different Noise key.
+    @Published var keyChangeWarning: String?
+
     /// User-facing text sends are enabled only while the authorized encrypted frame path is live.
     var canSend: Bool { canExchangeAuthenticatedFrames && secureNoiseSession != nil }
 
@@ -219,6 +226,14 @@ final class BluetoothManager: NSObject, ObservableObject {
     }
 
     private let peerStore: KnownPeers
+    private let knownDeviceStore: KnownDeviceStore?
+    private var pendingKnownDevice: KnownDevice?
+    private var pendingKnownAddress: String?
+    private var knownDeviceSearchStarted = false
+    private var knownDeviceFallbackWorkItem: DispatchWorkItem?
+    private var knownDeviceSearchWorkItem: DispatchWorkItem?
+    private var keyChangeWarningDeviceID: String?
+    private var keyChangeAliasDeviceID: String?
     private let trustRecency = IOSNoiseTrustRecencyStore()
     private var central: CBCentralManager!
     private var connected: CBPeripheral?
@@ -311,8 +326,10 @@ final class BluetoothManager: NSObject, ObservableObject {
     /// never compete for the same CoreBluetooth restoration slot.
     init(restoreIdentifiers: Bool = true) {
         peerStore = KnownPeers(json: UserDefaults.standard.string(forKey: BluetoothManager.peersKey))
+        knownDeviceStore = try? KnownDeviceStore()
         super.init()
         knownPeers = peerStore.list
+        knownDevices = knownDeviceStore?.list() ?? []
         if restoreIdentifiers {
             // The main app answers LAN discovery probes and accepts inbound
             // WLAN Noise sessions while it is active. The Share Extension
@@ -413,6 +430,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             }
             if added {
                 self.status = "\(self.networkDevices.count) Gerät(e) im Netzwerk gefunden"
+                self.tryConnectDiscoveredKnownDevice()
             }
             // The first scan can coincide with the iOS local-network permission
             // prompt. If nothing was found, probe once more while the search runs.
@@ -497,6 +515,11 @@ final class BluetoothManager: NSObject, ObservableObject {
         // Connecting stops both discovery paths; the device's own transport is
         // selected by its discovered path (LAN host or BLE peripheral).
         if isScanning { stopScan() }
+        if let target = pendingKnownDevice,
+           device.name.lowercased() != target.name.lowercased() {
+            cancelKnownDeviceAttempt()
+        }
+        knownDeviceMessage = nil
         if let host = device.lanHost, let port = device.lanPort {
             connectLAN(host: host, port: port, name: device.name)
             return
@@ -521,6 +544,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
             return
         }
+        pendingKnownAddress = "ble:\(peripheral.identifier.uuidString)"
         status = "Verbinde mit \(device.name)…"
         connected = peripheral
         txCharacteristic = nil
@@ -544,9 +568,309 @@ final class BluetoothManager: NSObject, ObservableObject {
         hasPeerSubscriber = false
         activePeripheralCentralID = nil
         activePeripheralCentral = nil
+        cancelKnownDeviceAttempt()
         resetNoiseState()
         connectedName = nil
+        knownDeviceMessage = nil
         status = "Bereit"
+    }
+
+    // MARK: - Confirmed known devices (direct connect)
+
+    /// Connects directly to a previously confirmed device. Only devices from the
+    /// known-device store can use this path; unknown devices still need the
+    /// explicit search and SAS confirmation. The stored address is tried first;
+    /// if it fails, a short search looks for the device at a new address.
+    func connectKnownDevice(_ device: KnownDevice) {
+        guard device.publicKey.count == 32 else { return }
+        if isScanning { stopScan() }
+        cancelKnownDeviceAttempt()
+        knownDeviceMessage = nil
+        if tryDirectConnectToKnownDevice(device) {
+            pendingKnownDevice = device
+            knownDeviceSearchStarted = false
+            scheduleKnownDeviceFallback(for: device)
+            return
+        }
+        pendingKnownDevice = device
+        beginShortKnownDeviceSearch(for: device)
+    }
+
+    func renameKnownDevice(_ device: KnownDevice, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            knownDeviceMessage = "Bitte einen Namen eingeben."
+            return
+        }
+        guard trimmed != device.name else { return }
+        guard let store = knownDeviceStore, store.rename(id: device.id, name: trimmed) else {
+            knownDeviceMessage = "Das Gerät konnte nicht umbenannt werden."
+            return
+        }
+        if let peer = peerStore.find(device.id) {
+            _ = peerStore.record(id: device.id, name: trimmed, platform: peer.platform, now: peer.lastSeen)
+            savePeers()
+            knownPeers = peerStore.list
+        }
+        knownDevices = store.list()
+        knownDeviceMessage = nil
+        status = "Gerät umbenannt in \(trimmed)"
+    }
+
+    /// Removes the known-device entry, the old Noise key pin and the history
+    /// entry. The next connection therefore requires a fresh SAS confirmation.
+    func forgetKnownDevice(_ device: KnownDevice) {
+        guard let store = knownDeviceStore else {
+            knownDeviceMessage = KnownDeviceStoreError.unavailable.localizedDescription
+            return
+        }
+        var keyRemovalError: Error?
+        _ = store.forget(id: device.id)
+        do {
+            try noiseIdentityStore.forgetTrustedKey(device.publicKey)
+        } catch {
+            keyRemovalError = error
+        }
+        _ = peerStore.forget(device.id)
+        savePeers()
+        knownPeers = peerStore.list
+        knownDevices = store.list()
+        if pendingKnownDevice?.id == device.id {
+            cancelKnownDeviceAttempt()
+        }
+        if let keyRemovalError {
+            knownDeviceMessage = "\(device.name) wurde aus der Liste entfernt, aber der Bestätigungsschlüssel konnte nicht gelöscht werden: \(keyRemovalError.localizedDescription)"
+        } else {
+            knownDeviceMessage = "\(device.name) wurde vergessen. Beim nächsten Verbinden ist wieder ein Sicherheitscode nötig."
+        }
+        status = "\(device.name) vergessen"
+    }
+
+    private func tryDirectConnectToKnownDevice(_ device: KnownDevice) -> Bool {
+        guard let address = device.lastAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !address.isEmpty else { return false }
+        if address.hasPrefix("lan:") {
+            let suffix = String(address.dropFirst("lan:".count))
+            guard let separator = suffix.lastIndex(of: ":"),
+                  let port = UInt16(suffix[suffix.index(after: separator)...]) else { return false }
+            let host = String(suffix[..<separator])
+            guard !host.isEmpty else { return false }
+            connectLAN(host: host, port: port, name: device.name)
+            return true
+        }
+        if address.hasPrefix("ble:"),
+           let uuid = UUID(uuidString: String(address.dropFirst("ble:".count))) {
+            let peripherals = central.retrievePeripherals(withIdentifiers: [uuid])
+            guard let peripheral = peripherals.first else { return false }
+            let discovered = EcosysDevice(
+                peripheral: peripheral,
+                name: device.name,
+                detail: "Bluetooth Low Energy",
+                icon: "antenna.radiowaves.left.and.right"
+            )
+            connect(to: discovered)
+            pendingKnownAddress = "ble:\(peripheral.identifier.uuidString)"
+            return true
+        }
+        return false
+    }
+
+    private func scheduleKnownDeviceFallback(for device: KnownDevice) {
+        knownDeviceFallbackWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingKnownDevice?.id == device.id, !self.isNoiseAuthenticated else { return }
+            self.handleKnownDeviceConnectionFailureIfNeeded()
+        }
+        knownDeviceFallbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9, execute: work)
+    }
+
+    private func handleKnownDeviceConnectionFailureIfNeeded() {
+        guard let target = pendingKnownDevice, !isNoiseAuthenticated else { return }
+        guard !knownDeviceSearchStarted else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingKnownDevice?.id == target.id, !self.isNoiseAuthenticated else { return }
+            self.beginShortKnownDeviceSearch(for: target)
+        }
+    }
+
+    private func beginShortKnownDeviceSearch(for device: KnownDevice) {
+        guard pendingKnownDevice?.id == device.id, !isNoiseAuthenticated else { return }
+        cancelKnownDeviceTimers()
+        knownDeviceSearchStarted = true
+        status = "Suche kurz nach \(device.name)…"
+        let address = device.lastAddress ?? ""
+        if address.hasPrefix("lan:") {
+            scanNetwork()
+        } else if address.hasPrefix("ble:") {
+            scanBluetooth()
+        } else {
+            scanNetwork()
+            scanBluetooth()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingKnownDevice?.id == device.id, !self.isNoiseAuthenticated else { return }
+            self.tryConnectDiscoveredKnownDevice()
+            guard self.pendingKnownDevice?.id == device.id, !self.isNoiseAuthenticated else { return }
+            self.failKnownDeviceUnreachable()
+        }
+        knownDeviceSearchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+    }
+
+    /// Matches only a discovered device with the stored known-device name.
+    private func tryConnectDiscoveredKnownDevice() {
+        guard let target = pendingKnownDevice, !isNoiseAuthenticated else { return }
+        let wanted = target.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !wanted.isEmpty else { return }
+        let lan = networkDevices.first {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
+        }
+        let ble = bluetoothDevices.first {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
+        }
+        guard let matched = lan ?? ble else { return }
+        let address = connectionAddress(for: matched)
+        cancelKnownDeviceTimers()
+        connect(to: matched)
+        // connect(to:) may cancel a previous attempt internally; keep the target
+        // alive for this explicit known-device connection.
+        pendingKnownDevice = target
+        pendingKnownAddress = address
+        knownDeviceSearchStarted = true
+        scheduleKnownDeviceSearchDeadline(for: target)
+    }
+
+    private func scheduleKnownDeviceSearchDeadline(for device: KnownDevice) {
+        knownDeviceSearchWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pendingKnownDevice?.id == device.id, !self.isNoiseAuthenticated else { return }
+            self.failKnownDeviceUnreachable()
+        }
+        knownDeviceSearchWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
+    private func failKnownDeviceUnreachable() {
+        let name = pendingKnownDevice?.name ?? "Das Gerät"
+        if isScanning { stopScan() }
+        cancelKnownDeviceTimers()
+        pendingKnownDevice = nil
+        pendingKnownAddress = nil
+        knownDeviceSearchStarted = false
+        let message = "„\(name)“ ist nicht erreichbar. Prüfe, ob Ecosys auf dem anderen Gerät geöffnet ist und beide Geräte im selben WLAN sind."
+        knownDeviceMessage = message
+        status = message
+    }
+
+    private func connectionAddress(for device: EcosysDevice) -> String? {
+        if let host = device.lanHost, let port = device.lanPort {
+            return "lan:\(host):\(port)"
+        }
+        if let peripheral = device.peripheral {
+            return "ble:\(peripheral.identifier.uuidString)"
+        }
+        return nil
+    }
+
+    private func cancelKnownDeviceTimers() {
+        knownDeviceFallbackWorkItem?.cancel()
+        knownDeviceFallbackWorkItem = nil
+        knownDeviceSearchWorkItem?.cancel()
+        knownDeviceSearchWorkItem = nil
+    }
+
+    private func cancelKnownDeviceAttempt() {
+        cancelKnownDeviceTimers()
+        pendingKnownDevice = nil
+        pendingKnownAddress = nil
+        knownDeviceSearchStarted = false
+    }
+
+    /// Stores or refreshes the known device only after Noise authorization.
+    private func rememberKnownDeviceAfterAuthorization(
+        peerDeviceID: String,
+        remoteStaticKey: Data,
+        replaceChangedKey: Bool
+    ) {
+        guard let store = knownDeviceStore else { return }
+        // A changed key yields a new derived device ID. Remembering the old
+        // entry lets us replace its key only after the confirmed SAS.
+        let alias = keyChangeAliasDeviceID.flatMap { id in store.list().first(where: { $0.id == id }) }
+        let existing = knownDevices.first(where: { $0.id == peerDeviceID })
+            ?? store.list().first(where: { $0.id == peerDeviceID })
+            ?? alias
+        let name = normalizedName(existing?.name)
+            ?? normalizedName(authenticatedPeerName)
+            ?? normalizedName(connectedName)
+            ?? "Unbekanntes Gerät"
+        let platform = normalizedPlatform(authenticatedPeerPlatform)
+            ?? existing?.platform
+            ?? "unbekannt"
+        let address = pendingKnownAddress ?? existing?.lastAddress
+        let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        let outcome = store.rememberConfirmed(
+            id: peerDeviceID,
+            name: name,
+            platform: platform,
+            publicKey: remoteStaticKey,
+            lastAddress: address,
+            lastConnectedAt: now,
+            replaceChangedKey: replaceChangedKey || alias != nil
+        )
+        if outcome == .keyChangedRequiresConfirmation {
+            keyChangeWarning = "Der Sicherheitsschlüssel von „\(name)“ hat sich geändert und wurde nicht gespeichert. Verbinde erneut und bestätige den neuen Sicherheitscode."
+        } else if let alias {
+            _ = store.forget(id: alias.id)
+            try? noiseIdentityStore.forgetTrustedKey(alias.publicKey)
+            _ = peerStore.forget(alias.id)
+            savePeers()
+            knownPeers = peerStore.list
+        }
+        knownDevices = store.list()
+        pendingKnownAddress = nil
+        if peerStore.record(id: peerDeviceID, name: name, platform: platform, now: now) {
+            savePeers()
+            knownPeers = peerStore.list
+        }
+    }
+
+    /// Called when an authenticated hello carries the peer's display name/platform.
+    private func refreshKnownDeviceFromHello() {
+        guard let store = knownDeviceStore,
+              let peerID = authenticatedPeerDeviceID,
+              let existing = store.list().first(where: { $0.id == peerID }),
+              isNoiseAuthenticated else { return }
+        let name = normalizedName(authenticatedPeerName) ?? existing.name
+        let platform = normalizedPlatform(authenticatedPeerPlatform) ?? existing.platform
+        let now = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        _ = store.rememberConfirmed(
+            id: peerID,
+            name: name,
+            platform: platform,
+            publicKey: existing.publicKey,
+            lastAddress: existing.lastAddress,
+            lastConnectedAt: now,
+            replaceChangedKey: false
+        )
+        knownDevices = store.list()
+        if peerStore.record(id: peerID, name: name, platform: platform, now: now) {
+            savePeers()
+            knownPeers = peerStore.list
+        }
+    }
+
+    private func normalizedName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func normalizedPlatform(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
     }
 
     // MARK: - Sending
@@ -576,6 +900,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             if !reportedPlatform.isEmpty, authenticatedPeerPlatform != reportedPlatform {
                 authenticatedPeerPlatform = reportedPlatform
             }
+            refreshKnownDeviceFromHello()
             status = "\(name) (\(platform)) ist Noise-authentifiziert."
             lastMessage = "Sicheres Hello von \(name) (\(platform))"
         case "text":
@@ -1085,6 +1410,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             pendingNoiseSession != nil || secureNoiseSession != nil {
             disconnect()
         }
+        pendingKnownAddress = "lan:\(host):\(port)"
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { return }
         guard pairingAttemptLimiter.tryAcquire(peerID: "lan:\(host):\(port)") else {
             status = "Zu viele Pairing-Versuche mit diesem Gerät. Bitte zehn Minuten warten."
@@ -1248,6 +1574,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             lastSecurityError = message
         }
         status = message
+        handleKnownDeviceConnectionFailureIfNeeded()
     }
 
     private func closeLANTransport() {
@@ -1285,6 +1612,9 @@ final class BluetoothManager: NSObject, ObservableObject {
 
     func rejectPairing() {
         let message = "SAS-Kopplung abgelehnt. Die Verbindung wurde getrennt."
+        cancelKnownDeviceAttempt()
+        keyChangeWarning = nil
+        keyChangeWarningDeviceID = nil
         guard let pending = pendingNoiseSession else {
             disconnect()
             lastSecurityError = message
@@ -1418,7 +1748,36 @@ final class BluetoothManager: NSObject, ObservableObject {
             let trustedKeys = try noiseIdentityStore.trustedStaticKeys()
             let isPinned = trustedKeys.contains(pending.remoteStaticKey)
             let nowMillis = Int64((Date().timeIntervalSince1970 * 1000).rounded())
-            let skipSAS = IOSNoiseTrustPolicy.canSkipSAS(
+            let derivedPeerID = try? IOSNoiseMessageEncoder.deviceID(fromStaticKey: pending.remoteStaticKey)
+            let knownKeyStatus = derivedPeerID.flatMap { id in
+                knownDeviceStore?.keyStatus(id: id, publicKey: pending.remoteStaticKey)
+            }
+            // The device ID is derived from the Noise key, so a changed key also
+            // yields a new ID. Detect that case through the known device we were
+            // asked to reach (direct connect) or its stored name/address.
+            let alias = knownKeyStatus == .changed
+                ? nil
+                : knownDeviceAliasWithChangedKey(for: pending.remoteStaticKey)
+            let keyChanged = knownKeyStatus == .changed || alias != nil
+            if keyChanged {
+                let knownName = (derivedPeerID.flatMap { id in
+                    knownDevices.first(where: { $0.id == id })
+                }?.name)
+                    ?? alias?.name
+                    ?? connectedName
+                    ?? pendingKnownDevice?.name
+                    ?? "dieses Gerät"
+                keyChangeWarningDeviceID = knownKeyStatus == .changed ? derivedPeerID : nil
+                keyChangeAliasDeviceID = alias?.id
+                keyChangeWarning = "Der Sicherheitsschlüssel von „\(knownName)“ hat sich geändert. Prüfe, ob das richtige Gerät verbunden ist. Vergleiche den neuen Sicherheitscode auf beiden Geräten und bestätige nur bei Übereinstimmung."
+            } else {
+                keyChangeWarningDeviceID = nil
+                keyChangeAliasDeviceID = nil
+                keyChangeWarning = nil
+            }
+            // A changed key never skips the visible SAS comparison, even when
+            // an old pin or a recent verification exists.
+            let skipSAS = !keyChanged && IOSNoiseTrustPolicy.canSkipSAS(
                 isPinned: isPinned,
                 lastVerifiedAtMillis: trustRecency.lastVerifiedMillis(for: pending.remoteStaticKey),
                 nowMillis: nowMillis
@@ -1434,9 +1793,13 @@ final class BluetoothManager: NSObject, ObservableObject {
                 authorizeNoiseSessionIfReady()
             } else {
                 pendingPairingCode = pending.pairingCode
-                status = isPinned
-                    ? "Bekanntes Gerät, letzte Bestätigung liegt länger zurück. Vergleiche den SAS-Code auf beiden Geräten."
-                    : "Neues Gerät. Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
+                if keyChanged {
+                    status = "Schlüssel geändert! Vergleiche den neuen SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
+                } else {
+                    status = isPinned
+                        ? "Bekanntes Gerät, letzte Bestätigung liegt länger zurück. Vergleiche den SAS-Code auf beiden Geräten."
+                        : "Neues Gerät. Vergleiche den SAS-Code auf beiden Geräten und bestätige nur bei Übereinstimmung."
+                }
             }
         } catch {
             failNoiseHandshake("Noise-XX-Abschluss fehlgeschlagen: \(error.localizedDescription)")
@@ -1451,6 +1814,7 @@ final class BluetoothManager: NSObject, ObservableObject {
             // Derive the consent identity from the authenticated Noise key before
             // any application frame can be sent. Rust owns the key-to-ID mapping.
             let peerDeviceID = try IOSNoiseMessageEncoder.deviceID(fromStaticKey: remoteStaticKey)
+            let replaceChangedKey = keyChangeWarningDeviceID == peerDeviceID || keyChangeAliasDeviceID != nil
             let session = try pending.authorize(using: noiseIdentityStore)
             pendingNoiseSession = nil
             secureNoiseSession = session
@@ -1463,10 +1827,53 @@ final class BluetoothManager: NSObject, ObservableObject {
             areApplicationFramesReady = true
             lastSecurityError = nil
             trustRecency.recordVerified(remoteStaticKey)
+            rememberKnownDeviceAfterAuthorization(
+                peerDeviceID: peerDeviceID,
+                remoteStaticKey: remoteStaticKey,
+                replaceChangedKey: replaceChangedKey
+            )
+            if replaceChangedKey {
+                keyChangeWarningDeviceID = nil
+                keyChangeAliasDeviceID = nil
+                keyChangeWarning = nil
+            }
+            if pendingKnownDevice != nil {
+                pendingKnownDevice = nil
+                pendingKnownAddress = nil
+                knownDeviceSearchStarted = false
+                cancelKnownDeviceTimers()
+                knownDeviceMessage = nil
+            }
             status = "Noise XX authentifiziert · verschlüsselte \(activeTransportName)-Frames bereit."
         } catch {
             failNoiseHandshake("Noise-XX-Autorisierung fehlgeschlagen: \(error.localizedDescription)")
         }
+    }
+
+    /// Finds a stored known device whose confirmed key differs from
+    /// `remoteStaticKey`. Used when the key change also changes the derived ID.
+    private func knownDeviceAliasWithChangedKey(for remoteStaticKey: Data) -> KnownDevice? {
+        if let target = pendingKnownDevice,
+           let stored = knownDevices.first(where: { $0.id == target.id }),
+           stored.publicKey != remoteStaticKey {
+            return stored
+        }
+        if let address = pendingKnownAddress,
+           let stored = knownDevices.first(where: {
+               $0.lastAddress == address && $0.publicKey != remoteStaticKey
+           }) {
+            return stored
+        }
+        let names = [normalizedName(connectedName), normalizedName(pendingKnownDevice?.name)]
+            .compactMap { $0 }
+        for name in names {
+            if let stored = knownDevices.first(where: {
+                $0.name == name && $0.publicKey != remoteStaticKey
+            }) {
+                return stored
+            }
+        }
+        return nil
     }
 
     private func failNoiseHandshake(_ message: String) {
@@ -1474,6 +1881,7 @@ final class BluetoothManager: NSObject, ObservableObject {
         lastSecurityError = message
         lastMessage = message
         status = message
+        handleKnownDeviceConnectionFailureIfNeeded()
     }
 
     private func resetNoiseState() {
@@ -1493,6 +1901,9 @@ final class BluetoothManager: NSObject, ObservableObject {
         authenticatedPeerDeviceID = nil
         authenticatedPeerName = nil
         authenticatedPeerPlatform = nil
+        keyChangeWarning = nil
+        keyChangeWarningDeviceID = nil
+        keyChangeAliasDeviceID = nil
         lastSecurityError = nil
         startedGATTInitiator = false
         resetTransportQueues()
@@ -1633,6 +2044,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
             detail: "Bluetooth Low Energy",
             icon: "antenna.radiowaves.left.and.right"
         ))
+        tryConnectDiscoveredKnownDevice()
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -1651,6 +2063,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
         let message = "Verbindung fehlgeschlagen\(error.map { ": \($0.localizedDescription)" } ?? "")"
         lastSecurityError = message
         status = message
+        handleKnownDeviceConnectionFailureIfNeeded()
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -1665,6 +2078,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
             : "Bluetooth-Verbindung getrennt: \(error!.localizedDescription)"
         lastSecurityError = message
         status = message
+        handleKnownDeviceConnectionFailureIfNeeded()
     }
 
     func centralManager(_ central: CBCentralManager, willRestoreState dict: [String : Any]) {

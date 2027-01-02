@@ -260,32 +260,35 @@ internal sealed class PairingDialog : EcosysDialog
         string pairingCode,
         CancellationToken cancellationToken,
         NfcPairingService? nfcService = null,
-        string? localFingerprint = null)
+        string? localFingerprint = null,
+        string? warning = null)
         : base("Sicheres Gerät koppeln", new Size(520, 426))
     {
         var nfcAvailable = nfcService is not null && !string.IsNullOrWhiteSpace(localFingerprint);
-        if (nfcAvailable)
-            ClientSize = new Size(520, 506);
+        var extra = warning is null ? 0 : 34;
+        if (nfcAvailable || extra > 0)
+            ClientSize = new Size(520, 426 + extra + (nfcAvailable ? 80 : 0));
+        var keyChanged = warning is not null;
         var badge = new IconBadge
         {
             Glyph = Glyph.ShieldCheck,
             Size = new Size(48, 48),
             Location = new Point(28, 64)
         };
-        badge.SetTone(StatusTone.Success);
+        badge.SetTone(keyChanged ? StatusTone.Error : StatusTone.Success);
 
         var eyebrow = new Label
         {
-            Text = "NEUES GERÄT",
+            Text = keyChanged ? "GEÄNDERTER SCHLÜSSEL" : "NEUES GERÄT",
             Font = Theme.Section,
-            ForeColor = Theme.Accent,
+            ForeColor = keyChanged ? Theme.Danger : Theme.Accent,
             BackColor = Color.Transparent,
             AutoSize = true,
             Location = new Point(90, 64)
         };
         var heading = new Label
         {
-            Text = "Sicherheitscode vergleichen",
+            Text = keyChanged ? "Sicherheitsschlüssel hat sich geändert" : "Sicherheitscode vergleichen",
             Font = Theme.Heading,
             ForeColor = Theme.Ink,
             BackColor = Color.Transparent,
@@ -296,21 +299,22 @@ internal sealed class PairingDialog : EcosysDialog
         };
         var body = new Label
         {
-            Text = "Öffne Ecosys auf dem anderen Gerät und vergleiche die Anzeige. Beide Geräte müssen exakt denselben Code zeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.",
+            Text = warning ?? "Öffne Ecosys auf dem anderen Gerät und vergleiche die Anzeige. Beide Geräte müssen exakt denselben Code zeigen und ihn bestätigen. Erst dann wird die Verbindung hergestellt.",
             Font = Theme.Body,
-            ForeColor = Theme.Muted,
+            ForeColor = keyChanged ? Theme.Danger : Theme.Muted,
             BackColor = Color.Transparent,
             AutoSize = false,
             Location = new Point(28, 132),
-            Size = new Size(464, 48)
+            Size = new Size(464, 48 + extra),
+            AccessibleRole = keyChanged ? AccessibleRole.Alert : AccessibleRole.StaticText
         };
 
         var codePanel = new GlassPanel
         {
             FillColor = Theme.Surface,
-            BorderColor = Theme.AccentSoftLine,
+            BorderColor = keyChanged ? Theme.DangerLine : Theme.AccentSoftLine,
             Radius = Theme.RadiusInner,
-            Location = new Point(28, 196),
+            Location = new Point(28, 196 + extra),
             Size = new Size(464, 92)
         };
         var code = new Label
@@ -327,16 +331,18 @@ internal sealed class PairingDialog : EcosysDialog
 
         var note = new Label
         {
-            Text = "Bestätige nur, wenn du die Verbindung selbst auf dem anderen Gerät gestartet hast.",
+            Text = keyChanged
+                ? "Bestätige nur, wenn du das Gerät selbst neu eingerichtet hast und den Code auf beiden Geräten siehst. Sonst lehne ab."
+                : "Bestätige nur, wenn du die Verbindung selbst auf dem anderen Gerät gestartet hast.",
             Font = Theme.BodySmall,
-            ForeColor = Theme.Faint,
+            ForeColor = keyChanged ? Theme.Danger : Theme.Faint,
             BackColor = Color.Transparent,
             AutoSize = false,
-            Location = new Point(28, 304),
+            Location = new Point(28, 304 + extra),
             Size = new Size(464, 36)
         };
 
-        var actionTop = nfcAvailable ? 436 : 360;
+        var actionTop = (nfcAvailable ? 436 : 360) + extra;
         var reject = RoundedButton.Secondary("Ablehnen");
         reject.Size = new Size(128, 42);
         reject.Location = new Point(ClientSize.Width - 28 - 196 - 12 - 128, actionTop);
@@ -366,7 +372,7 @@ internal sealed class PairingDialog : EcosysDialog
         {
             var nfcButton = RoundedButton.Secondary("Mit NFC authentifizieren", Glyph.Sync);
             nfcButton.Size = new Size(260, 42);
-            nfcButton.Location = new Point(28, 356);
+            nfcButton.Location = new Point(28, 356 + extra);
             nfcButton.AccessibleName = "Mit NFC authentifizieren";
             nfcButton.AccessibleDescription = "Startet den NFC-Lesevorgang. Halte das Android-Gerät mit aktivem NFC-Pairing-Modus an den NFC-Leser.";
 
@@ -378,7 +384,7 @@ internal sealed class PairingDialog : EcosysDialog
                 BackColor = Color.Transparent,
                 AutoSize = false,
                 AutoEllipsis = true,
-                Location = new Point(28, 406),
+                Location = new Point(28, 406 + extra),
                 Size = new Size(464, 20),
                 AccessibleName = "NFC-Status"
             };
@@ -940,5 +946,144 @@ internal sealed class SendTargetDialog : EcosysDialog
             button.OutlineColor = Theme.LineStrong;
         }
         button.Invalidate();
+    }
+}
+
+/// <summary>Small yes/no dialog for destructive or sensitive actions.</summary>
+internal sealed class ConfirmDialog : EcosysDialog
+{
+    public ConfirmDialog(string title, string heading, string message, string confirmLabel)
+        : base(title, new Size(520, 330))
+    {
+        var headingLabel = new Label
+        {
+            Text = heading,
+            Font = Theme.Heading,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(28, 66),
+            Size = new Size(464, 32)
+        };
+        var messageLabel = new Label
+        {
+            Text = message,
+            Font = Theme.Body,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(28, 110),
+            Size = new Size(464, 104)
+        };
+        var cancel = RoundedButton.Secondary("Abbrechen");
+        cancel.Size = new Size(128, 42);
+        cancel.Location = new Point(ClientSize.Width - 28 - 196 - 12 - 128, 264);
+        cancel.DialogResult = DialogResult.Cancel;
+        AcceptButton = cancel;
+        CancelButton = cancel;
+
+        var confirm = RoundedButton.Primary(confirmLabel, Glyph.Check);
+        confirm.Size = new Size(196, 42);
+        confirm.Location = new Point(ClientSize.Width - 28 - confirm.Width, 264);
+        confirm.DialogResult = DialogResult.OK;
+        confirm.AccessibleName = confirmLabel;
+
+        Controls.Add(headingLabel);
+        Controls.Add(messageLabel);
+        Controls.Add(cancel);
+        Controls.Add(confirm);
+        Shown += (_, _) => cancel.Focus();
+    }
+}
+
+/// <summary>Single-line text prompt used to rename a known device.</summary>
+internal sealed class RenameDialog : EcosysDialog
+{
+    private readonly TextBox editor = new();
+    private readonly Label error = new();
+
+    public string NewName => editor.Text.Trim();
+
+    public RenameDialog(string currentName)
+        : base("Gerät umbenennen", new Size(520, 300))
+    {
+        var heading = new Label
+        {
+            Text = "Anzeigename festlegen",
+            Font = Theme.Heading,
+            ForeColor = Theme.Ink,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Location = new Point(28, 66),
+            Size = new Size(464, 32)
+        };
+        var hint = new Label
+        {
+            Text = "Der Name gilt nur auf diesem Gerät und ändert nicht die Noise-Schlüsselbindung.",
+            Font = Theme.BodySmall,
+            ForeColor = Theme.Muted,
+            BackColor = Color.Transparent,
+            AutoSize = false,
+            Location = new Point(28, 104),
+            Size = new Size(464, 36)
+        };
+
+        editor.Text = currentName;
+        editor.MaxLength = 64;
+        editor.Font = Theme.Body;
+        editor.BackColor = Theme.Input;
+        editor.ForeColor = Theme.Ink;
+        editor.BorderStyle = BorderStyle.FixedSingle;
+        editor.Location = new Point(28, 152);
+        editor.Size = new Size(464, 32);
+        editor.AccessibleName = "Neuer Anzeigename";
+        editor.AccessibleDescription = "Maximal 64 Zeichen. Enter übernimmt den Namen.";
+
+        error.Text = "";
+        error.Font = Theme.BodySmall;
+        error.ForeColor = Theme.Danger;
+        error.BackColor = Color.Transparent;
+        error.AutoSize = false;
+        error.AutoEllipsis = true;
+        error.Location = new Point(28, 194);
+        error.Size = new Size(464, 20);
+        error.AccessibleRole = AccessibleRole.Alert;
+
+        var cancel = RoundedButton.Secondary("Abbrechen");
+        cancel.Size = new Size(128, 42);
+        cancel.Location = new Point(ClientSize.Width - 28 - 196 - 12 - 128, 234);
+        cancel.DialogResult = DialogResult.Cancel;
+        CancelButton = cancel;
+
+        var save = RoundedButton.Primary("Übernehmen", Glyph.Check);
+        save.Size = new Size(196, 42);
+        save.Location = new Point(ClientSize.Width - 28 - save.Width, 234);
+        save.AccessibleName = "Namen übernehmen";
+        save.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(editor.Text))
+            {
+                error.Text = "Bitte einen Namen eingeben.";
+                editor.Focus();
+                return;
+            }
+            DialogResult = DialogResult.OK;
+            Close();
+        };
+        AcceptButton = save;
+
+        Controls.Add(heading);
+        Controls.Add(hint);
+        Controls.Add(editor);
+        Controls.Add(error);
+        Controls.Add(cancel);
+        Controls.Add(save);
+        Shown += (_, _) =>
+        {
+            editor.Focus();
+            editor.SelectAll();
+        };
     }
 }
